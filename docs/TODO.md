@@ -1,6 +1,6 @@
 # Priorities
 
-- [ ] First official PyPI release: see `docs/first_release_plan.md`
+- [x] First official PyPI release: `v26.11.42`, see `docs/first_release_plan.md`
 
 - [x] Go through bug backlog: all items fixed. The two `tofix` cases of `test_dKinv` (univariate
       gamma sliced from a bivariate gamma) pass since the domain fixes; markers removed
@@ -19,7 +19,9 @@
 - [ ] Smaller items:
   - [ ] pff for multivariate
   - [ ] ppf after conditioning in multivariate or bivariate case
-  - [ ] endless divide by zero warnings in example_bootstrap_conditional.py
+  - [x] endless divide by zero warnings in example_bootstrap_conditional.py: the fallback
+        root finders now run quietly (`util.root_with_fallback`), and multivariate `dK_inv`
+        no longer accepts `lm`'s nonzero least-squares minimum as a saddle point
   - [ ] Conditioning syntax unclear, what do we condition on what
   - [ ] Broda, Paolella (2011)
     - [ ] Check the partial expectations in Broda, Paolella (2011)

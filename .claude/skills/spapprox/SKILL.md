@@ -90,6 +90,14 @@ genuinely need specific `x` values repeatedly, call
 `t` range and switches `_dK_inv` to `np.interp` plus a few Newton steps. `fit_ppf()` does the same for
 quantiles, and `clear_cache()` discards all of it.
 
+Vector root finding (multivariate `dK_inv`, the vectorized univariate `dK_inv` and
+`ppf`) goes through `util.root_with_fallback`: it tries the `scipy.optimize.root`
+methods in turn, accepts a result only if its residual is small (`lm` reports
+success at a nonzero least-squares minimum), passes `jac` only to `hybr`/`lm`, and
+silences the floating-point noise of failing methods. Multivariate `dK_inv` gives up
+after a converged `lm` with a nonzero residual: `K''` is positive definite, so that
+means there is no root (e.g. outside the convex hull of an empirical cgf's data).
+
 ## Module reference
 
 For depth beyond the summaries below, read the reference files -- they exist so
