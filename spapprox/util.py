@@ -9,10 +9,13 @@ evaluation methods accept array-like input and return output of the same contain
 import functools as ft
 import inspect
 import time
+import warnings
 from functools import reduce
 
 import numpy as np
 import pandas as pd
+import scipy.linalg as spl
+import scipy.optimize as spo
 
 
 class Timer:
@@ -176,3 +179,85 @@ def _lagrange_weights(nodes, x):
             for j, nj in enumerate(nodes)
         ]
     )
+
+
+#: Methods of :func:`scipy.optimize.root`, in the order :func:`root_with_fallback` tries them.
+ROOT_METHODS = (
+    "hybr",
+    "lm",
+    "broyden1",
+    "broyden2",
+    "anderson",
+    "linearmixing",
+    "diagbroyden",
+    "excitingmixing",
+    "krylov",
+    "df-sane",
+)
+
+# Methods of :func:`scipy.optimize.root` that use the Jacobian; the others warn when given one
+_ROOT_METHODS_WITH_JAC = ("hybr", "lm")
+
+
+def root_with_fallback(
+    fun, x0, jac=None, methods=None, accept=None, give_up=None, atol=1e-6, **kwargs
+):
+    r"""
+    Solve :math:`f(x)=0` with :func:`scipy.optimize.root`, trying several methods in turn.
+
+    A method's result is accepted if it reports success *and* the residual is small: methods
+    such as ``lm`` minimize the sum of squares and report success at a minimum that is not a
+    root. The Jacobian is passed only to the methods that use it.
+
+    When no root exists, the methods fail along the way with floating point errors (division
+    by zero, overflow, ...) and ill-conditioned matrices. These are expected and silenced: the caller learns of the
+    failure from the return value ``None``.
+
+    Parameters
+    ----------
+    fun : callable
+        The function :math:`f`, taking and returning an array.
+    x0 : array_like
+        Starting value.
+    jac : callable, optional
+        The Jacobian of :math:`f`.
+    methods : sequence of str, optional
+        Methods to try, in order. Default is :data:`ROOT_METHODS`.
+    accept : callable, optional
+        Takes the result of :func:`scipy.optimize.root` and returns whether to accept it.
+        Default: it reports success and :math:`\max_i |f_i(x)| \le` ``atol``.
+    give_up : callable, optional
+        Takes the method name and a result that was not accepted, and returns whether to stop
+        trying further methods, e.g., because the result shows that no root exists.
+    atol : float, optional
+        Absolute tolerance on the residual of the default ``accept``. Default is 1e-6.
+    **kwargs
+        Passed on to :func:`scipy.optimize.root`.
+
+    Returns
+    -------
+    scipy.optimize.OptimizeResult or None
+        The first accepted result, or ``None`` if every method failed.
+    """
+    if accept is None:
+
+        def accept(res):
+            return res.success and np.all(np.abs(fun(res.x)) <= atol)
+
+    methods = ROOT_METHODS if methods is None else methods
+    with (
+        np.errstate(divide="ignore", invalid="ignore", over="ignore"),
+        warnings.catch_warnings(),
+    ):
+        warnings.simplefilter("ignore", spl.LinAlgWarning)
+        for method in methods:
+            method_jac = jac if method in _ROOT_METHODS_WITH_JAC else None
+            try:
+                res = spo.root(fun, x0, jac=method_jac, method=method, **kwargs)
+            except Exception:
+                continue
+            if accept(res):
+                return res
+            if give_up is not None and give_up(method, res):
+                break
+    return None

@@ -72,7 +72,7 @@ from .cgfs import (
 from .domain import Domain
 from .kl import _kl_cdf as _kl_cdf_general
 from .mvn import _kolassa_orthant, _mvn_logtail
-from .util import PandasWrapper, _lagrange_weights, fib, type_wrapper
+from .util import PandasWrapper, _lagrange_weights, fib, root_with_fallback, type_wrapper
 
 try:
     import fastnorm
@@ -734,32 +734,17 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     raise Exception("Failed to solve the saddle point equation.")
                 t = np.asanyarray(res.root)
             else:
-                kwargs["x0"] = np.zeros(q.shape) if t0 is None else np.asanyarray(t0)
+                x0 = np.zeros(q.shape) if t0 is None else np.asanyarray(t0)
                 if "method" in kwargs:
-                    methods = [kwargs["method"]]
-                else:
-                    methods = [
-                        "hybr",
-                        "lm",
-                        "broyden1",
-                        "broyden2",
-                        "anderson",
-                        "linearmixing",
-                        "diagbroyden",
-                        "excitingmixing",
-                        "krylov",
-                        "df-sane",
-                    ]
-                for method in methods:
-                    kwargs["method"] = method
-                    with np.errstate(invalid="ignore"):
-                        try:
-                            res = spo.root(lambda t, q=q: self.cdf(t=t) - q, **kwargs)
-                        except Exception:
-                            continue
-                    if res.success and np.allclose(self.cdf(t=res.x), q, atol=ttol):
-                        t = np.asanyarray(res.x)
-                        break
+                    kwargs["methods"] = [kwargs.pop("method")]
+                res = root_with_fallback(
+                    lambda t, q=q: self.cdf(t=t) - q,
+                    x0,
+                    accept=lambda r: r.success and np.allclose(self.cdf(t=r.x), q, atol=ttol),
+                    **kwargs,
+                )
+                if res is not None:
+                    t = np.asanyarray(res.x)
                 else:
                     t = np.asanyarray(
                         [self.ppf(qq, t0=None if t0 is None else t0[i]) for i, qq in enumerate(q)]
