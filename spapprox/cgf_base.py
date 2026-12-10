@@ -58,7 +58,7 @@ except ImportError:
     has_numdifftools = False
 
 from .domain import Domain
-from .util import cov2corr, fib, type_wrapper
+from .util import cov2corr, fib, root_with_fallback, type_wrapper
 from .diff import (
     Gradient,
     Hessian,
@@ -743,32 +743,15 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     raise Exception("Failed to solve the saddle point equation.")
                 y = np.asanyarray(res.root)
             else:
-                kwargs["x0"] = np.zeros(x.shape) if t0 is None else np.asanyarray(t0)
+                x0 = np.zeros(x.shape) if t0 is None else np.asanyarray(t0)
                 kwargs.setdefault("jac", lambda t: np.diag(self.d2K(t, loc=0, scale=1)))
                 if "method" in kwargs:
-                    methods = [kwargs["method"]]
-                else:
-                    methods = [
-                        "hybr",
-                        "lm",
-                        "broyden1",
-                        "broyden2",
-                        "anderson",
-                        "linearmixing",
-                        "diagbroyden",
-                        "excitingmixing",
-                        "krylov",
-                        "df-sane",
-                    ]
-                for method in methods:
-                    kwargs["method"] = method
-                    try:
-                        res = spo.root(lambda t, x=x: self.dK(t, loc=0, scale=1) - x, **kwargs)
-                    except Exception:
-                        continue
-                    if res.success:
-                        y = np.asanyarray(res.x)
-                        break
+                    kwargs["methods"] = [kwargs.pop("method")]
+                res = root_with_fallback(
+                    lambda t, x=x: self.dK(t, loc=0, scale=1) - x, x0, **kwargs
+                )
+                if res is not None:
+                    y = np.asanyarray(res.x)
                 else:
                     y = np.asanyarray(
                         [
@@ -2227,37 +2210,21 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 if not np.allclose(scale.dot(scale_inv.dot(x - loc)), x - loc):
                     return np.full(self.dim, fillna)
             # Proceed with finding a solution numerically
-            kwargs["x0"] = np.zeros(x.shape) if t0 is None else np.asanyarray(t0)
+            x0 = np.zeros(x.shape) if t0 is None else np.asanyarray(t0)
             kwargs.setdefault("jac", lambda tt: self.d2K(tt, loc=loc, scale=scale))
             if "method" in kwargs:
-                methods = [kwargs["method"]]
-            else:
-                methods = [
-                    "hybr",
-                    "lm",
-                    "broyden1",
-                    "broyden2",
-                    "anderson",
-                    "linearmixing",
-                    "diagbroyden",
-                    "excitingmixing",
-                    "krylov",
-                    "df-sane",
-                ]
-            for method in methods:
-                kwargs["method"] = method
-                try:
-                    res = spo.root(
-                        lambda t, x=x: self.dK(t, loc=loc, scale=scale) - x,
-                        **kwargs,
-                    )
-                except Exception:
-                    continue
-                if res.success:
-                    t = np.asanyarray(res.x)
-                    break
-            else:
+                kwargs["methods"] = [kwargs.pop("method")]
+            # The equation is the gradient of the convex t -> K(t) - <t, x>, so its Jacobian is
+            # positive definite. When lm converges (J^T f = 0) to a point that is not a root, it
+            # was pushed off to infinity: there is no root, and the other methods are slow to
+            # find that out.
+            kwargs.setdefault("give_up", lambda method, res: method == "lm" and res.success)
+            res = root_with_fallback(
+                lambda t, x=x: self.dK(t, loc=loc, scale=scale) - x, x0, **kwargs
+            )
+            if res is None:
                 return np.full(self.dim, fillna)
+            t = np.asanyarray(res.x)
             # Verify whether found solution is in domain
             cond = np.squeeze(self.domain.is_in_domain(self._scale_t(t, scale=scale)))
         # Return

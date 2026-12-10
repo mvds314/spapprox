@@ -1,4 +1,5 @@
 import itertools
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -1451,3 +1452,20 @@ def test_conditional_bootstrap_of_mean():
     spa = MultivariateSaddlePointApprox(multivariate_sample_mean(multivariate_empirical(x), n))
     q = np.quantile(inside, [0.05, 0.5, 0.95])
     assert np.allclose(spa.conditional_cdf(q, [given], i=0), [0.05, 0.5, 0.95], atol=0.01)
+
+
+def test_dK_inv_outside_convex_hull_is_quiet():
+    # Beyond the convex hull of the data the saddle point equation has no solution: every
+    # fallback root finder fails, which should give NaN without a flood of warnings
+    rng = np.random.default_rng(0)
+    y = rng.exponential(size=10)
+    x = np.column_stack([np.log(y), y])
+    cgf = multivariate_empirical(x)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        t = cgf.dK_inv([x[:, 0].max() + 1.0, y.mean()])
+    assert not caught
+    assert np.isnan(t).all()
+    # A point inside the hull is still solved
+    x0 = x.mean(axis=0)
+    assert np.allclose(cgf.dK(cgf.dK_inv(x0)), x0)
