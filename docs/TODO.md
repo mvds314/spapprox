@@ -35,8 +35,9 @@
   - [ ] Check Gatto, Jammalamadaka (2006) for approximating the distribution of spacing
   - [ ] Check out Holcbat, Sowell (2022) on the empirical saddlepoint estimator -> reformat pdf first
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
-  - [ ] Work on distributions of quotients: `RatioSaddlePointApprox` done; the joint cgf of
-        two quadratic forms is open, see `docs/ratio_plan.md`
+  - [x] Work on distributions of quotients: `RatioSaddlePointApprox` and ratios of quadratic
+        forms (`multivariate_quadratic_form`), see `docs/ratio_plan.md` and
+        `docs/ratio_quadratic_forms_plan.md`
   - [ ] Add some examples and or exercises from Paolella (2007), also look at their Mixture example, and chapter 10
   - [ ] Butler, Wood (2004): look into truncated distributions
   - [ ] check out the Bayesian application in Davison, Mastropietro (2009)
@@ -1223,14 +1224,13 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `noncentral_chi2`, `weighted_chi2` and `quadratic_form` (with a linear term), see
         `docs/quadratic_forms_plan.md`; reproduces Tables 3.2-3.4. Kuonen's noncentral cgf is
         misprinted. Example: `examples/example_quadratic_form.py` (also Durbin-Watson). Open:
-    - [ ] ratios `R = Q1 / Q2` with a positive denominator as a feature: the cdf by
-          `P(R <= r) = P(Q1 - r Q2 <= 0)` (one eigendecomposition per `r`, as in the example),
-          the density by Broda and Paolella (2011) eq. (32.55) / Lieberman (1994); Butler
-          section 12.1.6. Applications: Durbin-Watson, serial correlation (Daniels 1956),
-          Kuonen section 3.5 (nonparametric regression tests)
+    - [x] ratios `R = Q1 / Q2` with a positive denominator as a feature:
+          `RatioSaddlePointApprox.from_quadratic_forms` detects the positive denominator; the
+          density is Daniels' (the first-order density of Broda and Paolella (2011) eq.
+          (32.55) / Lieberman (1994)). Durbin-Watson in `example_ratio_quadratic_forms.py`.
+          Open: serial correlation (Daniels 1956), Kuonen section 3.5
     - [x] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016),
-          `RatioSaddlePointApprox`; the joint cgf of `(Q1, Q2)` is still open, see
-          `docs/ratio_plan.md`
+          `RatioSaddlePointApprox` with `multivariate_quadratic_form`
     - [ ] other applications: Box-Pierce / Ljung-Box, variance component tests,
           Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
           Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no

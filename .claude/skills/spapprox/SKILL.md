@@ -58,13 +58,18 @@ Dependencies run strictly one way:
 Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the seven
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
-`multivariate_norm`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
+`multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`,
 `multinomial`, `bivariate_poisson`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
-domain, declared as its linear outer bound with `K` NaN beyond it.
+domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
+(the joint cgf of `Q_k = x^T A_k x + b_k^T x + c_k`, `x` normal; derivatives as traces, `O(n^3)`
+per point) declares no domain at all and is NaN where `I - 2 sum_k t_k A_k` is not positive
+definite. `RatioSaddlePointApprox.from_quadratic_forms(A, B, ...)` builds the ratio on it and
+sets `definite_pair` when the denominator has one sign. For sums over independent observations,
+use the forms of one observation with `multivariate_sample_mean`.
 
 ## The typical flow
 

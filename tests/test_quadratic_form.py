@@ -5,8 +5,12 @@ import pytest
 import scipy.stats as sps
 
 from spapprox import (
+    RatioSaddlePointApprox,
     UnivariateSaddlePointApprox,
     chi2,
+    multivariate_norm,
+    multivariate_quadratic_form,
+    multivariate_sample_mean,
     noncentral_chi2,
     quadratic_form,
     weighted_chi2,
@@ -216,3 +220,193 @@ def test_kuonen_saddle_point_column(form):
     sf = 1 - UnivariateSaddlePointApprox(weighted_chi2(w, h, d)).cdf(x=q, backend="BN")
     ours = 100 * (sf / ref - 1)
     assert np.all(np.abs(ours - rel) <= 0.05 + 100 * 2e-5 / ref), (ours, rel)
+
+
+# Several quadratic forms in the same normal vector, and their ratios, see
+# docs/ratio_quadratic_forms_plan.md
+
+
+def random_forms(d=2, n=4, seed=0):
+    rng = np.random.default_rng(seed)
+    C = rng.normal(size=(n, n))
+    return {
+        "A": rng.normal(size=(d, n, n)),
+        "mu": rng.normal(size=n),
+        "cov": C @ C.T / n,
+        "b": rng.normal(size=(d, n)),
+        "c": rng.normal(size=d),
+    }
+
+
+@pytest.mark.skipif(not has_numdifftools, reason="No numdifftools")
+@pytest.mark.parametrize("d", [2, 3])
+def test_multivariate_quadratic_form_derivatives(d):
+    cgf = multivariate_quadratic_form(**random_forms(d=d))
+    t = np.array([0.03, -0.05, 0.02][:d])
+    assert cgf.dK(t) == pytest.approx(nd.Gradient(cgf.K)(t), rel=1e-8)
+    assert cgf.d2K(t) == pytest.approx(nd.Hessian(cgf.K)(t), rel=1e-5)
+    jac = nd.Jacobian(cgf.d2K)(t).reshape(d, d, d)
+    assert cgf.d3K(t) == pytest.approx(jac, rel=1e-6, abs=1e-6 * np.max(np.abs(jac)))
+    # The cumulants are the derivatives at zero
+    z = np.zeros(d)
+    assert cgf.dK0 == pytest.approx(cgf.dK(z), rel=1e-12)
+    assert cgf.d2K0 == pytest.approx(cgf.d2K(z), rel=1e-12)
+    assert cgf.d3K0 == pytest.approx(cgf.d3K(z), rel=1e-12)
+
+
+def test_multivariate_quadratic_form_cumulants():
+    kw = random_forms()
+    A = (kw["A"] + np.swapaxes(kw["A"], 1, 2)) / 2
+    cgf = multivariate_quadratic_form(**kw)
+    for k in range(2):
+        k1, k2, k3 = trace_cumulants(A[k], kw["mu"], kw["cov"], kw["b"][k], kw["c"][k])
+        assert cgf.dK0[k] == pytest.approx(k1)
+        assert cgf.d2K0[k, k] == pytest.approx(k2)
+        assert cgf.d3K0[k, k, k] == pytest.approx(k3)
+    # Covariance of the two forms, against Monte Carlo
+    rng = np.random.default_rng(1)
+    x = rng.multivariate_normal(kw["mu"], kw["cov"], 400_000)
+    Q = np.einsum("ni,kij,nj->nk", x, A, x) + x @ kw["b"].T + kw["c"]
+    assert cgf.d2K0[0, 1] == pytest.approx(np.cov(Q.T)[0, 1], rel=0.03)
+
+
+def test_multivariate_quadratic_form_reduces_to_quadratic_form():
+    kw = random_forms()
+    cgf = multivariate_quadratic_form(**kw)
+    t = np.array([-0.04, -0.02, 0.0, 0.01, 0.03])
+    for k in range(2):
+        ref = quadratic_form(kw["A"][k], kw["mu"], kw["cov"], kw["b"][k], kw["c"][k])
+        assert cgf[k].K(t) == pytest.approx(ref.K(t), rel=1e-10)
+        assert cgf[k].dK(t) == pytest.approx(ref.dK(t), rel=1e-10)
+    # The linear combination X - rY is the quadratic form with matrix A - rB
+    r = 0.7
+    lin = cgf.ldot(np.array([1.0, -r]))
+    ref = quadratic_form(
+        kw["A"][0] - r * kw["A"][1], kw["mu"], kw["cov"], kw["b"][0] - r * kw["b"][1],
+        kw["c"][0] - r * kw["c"][1],
+    )
+    assert lin.K(t) == pytest.approx(ref.K(t), rel=1e-10)
+    assert lin.d3K(t) == pytest.approx(ref.d3K(t), rel=1e-10)
+    # d = 1
+    one = multivariate_quadratic_form(kw["A"][:1], kw["mu"], kw["cov"], kw["b"][:1], kw["c"][:1])
+    ref = quadratic_form(kw["A"][0], kw["mu"], kw["cov"], kw["b"][0], kw["c"][0])
+    assert one.K(t[:, None]) == pytest.approx(ref.K(t), rel=1e-10)
+
+
+def test_multivariate_quadratic_form_linear_is_normal():
+    kw = random_forms()
+    cgf = multivariate_quadratic_form(np.zeros((2, 4, 4)), kw["mu"], kw["cov"], kw["b"], kw["c"])
+    mean = kw["b"] @ kw["mu"] + kw["c"]
+    cov = kw["b"] @ kw["cov"] @ kw["b"].T
+    ref = multivariate_norm(loc=mean, scale=np.linalg.cholesky(cov))
+    t = np.array([[0.3, -0.2], [1.0, 2.0]])
+    assert cgf.K(t) == pytest.approx(ref.K(t), rel=1e-10)
+    assert cgf.d2K(t) == pytest.approx(ref.d2K(t), rel=1e-10)
+
+
+def test_multivariate_quadratic_form_domain_and_validation():
+    cgf = multivariate_quadratic_form([np.eye(2), np.diag([1.0, -1.0])])
+    # Finite where I - 2M is positive definite: t1 + t2 < 1/2 and t1 - t2 < 1/2
+    assert np.isfinite(cgf.K(np.array([0.2, -0.1])))
+    assert np.isnan(cgf.K(np.array([0.4, 0.2])))
+    assert np.all(np.isnan(cgf.dK(np.array([0.4, 0.2]))))
+    # A singular covariance
+    cgf = multivariate_quadratic_form([np.eye(2), np.ones((2, 2))], cov=np.diag([1.0, 0.0]))
+    assert cgf.d2K0 == pytest.approx(np.full((2, 2), 2.0))  # both forms are x_1^2
+    with pytest.raises(ValueError, match="degenerate"):
+        multivariate_quadratic_form([np.eye(2), np.zeros((2, 2))])
+    with pytest.raises(ValueError, match="square"):
+        multivariate_quadratic_form(np.ones((2, 2, 3)))
+    with pytest.raises(ValueError, match="b should"):
+        multivariate_quadratic_form([np.eye(2), np.eye(2)], b=np.ones(2))
+
+
+@pytest.mark.parametrize(
+    "B, b, c, sign",
+    [
+        (np.eye(3), None, 0.0, 1),
+        (-np.eye(3), None, 0.0, -1),
+        (np.diag([1.0, -1.0, 0.0]), None, 0.0, 0),
+        # w1^2 + w1 + c has minimum c - 1/4
+        (np.diag([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0], 1.0, 1),
+        (np.diag([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0], 0.0, 0),
+        # A linear term outside the range of B is unbounded
+        (np.diag([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0], 5.0, 0),
+    ],
+)
+def test_ratio_of_quadratic_forms_sign(B, b, c, sign):
+    bb = None if b is None else np.array([np.zeros(3), b])
+    R = RatioSaddlePointApprox.from_quadratic_forms(np.eye(3), B, b=bb, c=[0.0, c])
+    expected = None if sign == 0 else (np.inf, 1 if sign > 0 else 0)
+    assert R.definite_pair == expected
+
+
+def durbin_watson(n=20):
+    X = np.column_stack([np.ones(n), np.arange(n)])
+    M = np.eye(n) - X @ np.linalg.solve(X.T @ X, X.T)
+    A = 2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1)
+    A[0, 0] = A[-1, -1] = 1
+    return A, M
+
+
+def test_durbin_watson_ratio():
+    """D = e^T A e / e^T e for the residuals e = M eps, i.e., x = e ~ N(0, M), singular."""
+    A, M = durbin_watson()
+    n = len(A)
+    R = RatioSaddlePointApprox.from_quadratic_forms(A, np.eye(n), cov=M)
+    assert R.definite_pair == (np.inf, 1)
+    d = np.array([1.0, 1.5, 2.0, 2.5, 3.0])
+    # The cdf equals that of the quadratic form M (A - dI) M at zero
+    ref = [
+        UnivariateSaddlePointApprox(quadratic_form(M @ (A - di * np.eye(n)) @ M)).cdf(x=0)
+        for di in d
+    ]
+    assert np.asarray(R.cdf(d)) == pytest.approx(ref, abs=1e-10)
+
+    def exact_cdf(di):
+        return 1 - imhof_sf(0.0, np.linalg.eigvalsh(M @ (A - di * np.eye(n)) @ M), tol=1e-9)
+
+    assert np.asarray(R.cdf(d)) == pytest.approx([exact_cdf(di) for di in d], abs=2e-3)
+    # The density, against the derivative of the exact cdf
+    h = 1e-3
+    exact_pdf = [(exact_cdf(di + h) - exact_cdf(di - h)) / (2 * h) for di in d]
+    # First order, not normalized: about 2% off at n = 20
+    assert np.asarray(R.pdf(d)) == pytest.approx(exact_pdf, rel=0.03, abs=1e-3)
+
+
+def weak_instrument(n=10, pi=0.3, beta=1.0, rho=0.8):
+    """Per observation (z, x, y), x = pi z + v, y = beta x + u, corr(u, v) = rho."""
+    T = np.array([[1.0, 0.0, 0.0], [pi, 1.0, 0.0], [beta * pi, beta, 1.0]])
+    S = T @ np.array([[1.0, 0.0, 0.0], [0.0, 1.0, rho], [0.0, rho, 1.0]]) @ T.T
+    E1, E2 = np.zeros((3, 3)), np.zeros((3, 3))
+    E1[0, 2] = E2[0, 1] = 1  # z y and z x
+    return E1, E2, S, n
+
+
+def test_weak_instrument_ratio():
+    """
+    The IV estimator sum z_i y_i / sum z_i x_i: both forms are indefinite, and the denominator
+    is negative 18% of the time.
+    """
+    E1, E2, S, n = weak_instrument()
+    one = RatioSaddlePointApprox(
+        multivariate_sample_mean(multivariate_quadratic_form([E1, E2], cov=S), n)
+    )
+    assert one.definite_pair is None
+    r = np.array([-2.0, 0.5, 1.2, 2.0, 4.0])
+    F, f = np.asarray(one.cdf(r)), np.asarray(one.pdf(r))
+    # The forms of all n observations at once give the same
+    full = RatioSaddlePointApprox.from_quadratic_forms(
+        np.kron(np.eye(n), E1), np.kron(np.eye(n), E2), cov=np.kron(np.eye(n), S)
+    )
+    assert np.asarray(full.cdf(r)) == pytest.approx(F, abs=1e-8)
+    assert np.asarray(full.pdf(r)) == pytest.approx(f, rel=1e-8)
+    # Against simulation
+    rng = np.random.default_rng(1)
+    xi = rng.multivariate_normal(np.zeros(3), S, (200_000, n))
+    den = np.sum(xi[..., 0] * xi[..., 1], axis=1)
+    bh = np.sum(xi[..., 0] * xi[..., 2], axis=1) / den
+    assert one._prob_Y_negative("LR") == pytest.approx(np.mean(den < 0), abs=5e-3)
+    assert F == pytest.approx([np.mean(bh < rr) for rr in r], abs=0.012)
+    sim_pdf = [np.mean(np.abs(bh - rr) < 0.05) / 0.1 for rr in r]
+    assert f == pytest.approx(sim_pdf, rel=0.08, abs=3e-3)
