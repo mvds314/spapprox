@@ -199,6 +199,12 @@ mutated in place, and the derived CGF must keep the values it was built with.
 - `from_univariate(*cgfs)` (classmethod) -- stack **independent** univariate CGFs,
   using $K_X(t) = \sum_i K_{X_i}(t_i)$.
 - `from_cgfs(*cgfs)` (classmethod) -- the general version accepting a mix.
+- `cgfs.multivariate_quadratic_form(A, mu, cov, b, c)` -- the joint cgf of `d` quadratic
+  forms in the same normal vector (`A` of shape `(d, n, n)`), via `_rotate_quadratic_forms`
+  (shared with `quadratic_form`): `K = tau^T gamma - log det(I - 2M) / 2 + v^T (I - 2M)^{-1} v / 2`
+  with `M = sum tau_k A~_k`, closed-form `dK`, `d2K`, `d3K` from one `eigh` of `I - 2M` per
+  point; `gamma` is passed as `loc`. No domain is declared: NaN outside. Marginals equal
+  `quadratic_form`, and `ldot([1, -r])` equals `quadratic_form(A_1 - r A_2, ...)`.
 - `cgfs.multivariate_sample_mean(cgf, n)` -- the mean of `n` i.i.d. copies: multiplies the raw
   callables and raw cumulant caches by `n`, maps `dK_inv` to `dK_inv(x / n)`, and divides
   `scale` by `n`; `loc` and the (standardized) domain are unchanged.

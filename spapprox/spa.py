@@ -71,6 +71,8 @@ from scipy.interpolate import RegularGridInterpolator
 from .cgfs import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
+    _rotate_quadratic_forms,
+    multivariate_quadratic_form,
     univariate_sample_mean,
 )
 from .domain import Domain
@@ -4275,6 +4277,67 @@ class RatioSaddlePointApprox:
         self.cgf = cgf
         self.definite_pair = definite_pair
 
+    @classmethod
+    def from_quadratic_forms(cls, A, B, mu=None, cov=None, b=None, c=None, **kwargs):
+        r"""
+        Approximation for a ratio of quadratic forms in normal variables,
+
+        .. math::
+            R = \frac{x^TAx+b_1^Tx+c_1}{x^TBx+b_2^Tx+c_2}, \qquad x\sim N(\mu,\Sigma),
+
+        with the joint cgf of :func:`multivariate_quadratic_form`. If the denominator has one
+        sign, ``definite_pair`` is set to ``(np.inf, 1)`` (positive) or ``(np.inf, 0)``
+        (negative), unless given. In the standardized form of :func:`quadratic_form`,
+        :math:`Q_2=w^T\tilde Bw+a^Tw+\gamma`, the denominator is nonnegative if and only if
+        :math:`\tilde B` is positive semidefinite, :math:`a` lies in its range and
+        :math:`\gamma-a^T\tilde B^+a/4\geq 0`, the minimum of :math:`Q_2`.
+
+        Examples are the Durbin-Watson statistic and serial correlation coefficients
+        (positive denominators), and the instrumental variables estimator
+        :math:`\sum_iz_iy_i/\sum_iz_ix_i` with a random instrument (a denominator of either
+        sign), see ``examples/example_ratio_quadratic_forms.py``.
+
+        Parameters
+        ----------
+        A, B : array_like
+            Square matrices of the numerator and the denominator.
+        mu, cov : array_like, optional
+            Mean and covariance matrix of :math:`x`, see :func:`multivariate_quadratic_form`.
+        b : array_like, optional
+            The vectors :math:`(b_1, b_2)` of the linear terms, shape ``(2, n)``.
+        c : array_like, optional
+            The constants :math:`(c_1, c_2)`.
+        **kwargs
+            Passed on to the constructor, e.g., ``definite_pair``.
+        """
+        AB = np.stack([np.asanyarray(A, dtype=float), np.asanyarray(B, dtype=float)])
+        cgf = multivariate_quadratic_form(AB, mu=mu, cov=cov, b=b, c=c)
+        if "definite_pair" not in kwargs:
+            sign = cls._quadratic_form_sign(AB, mu, cov, b, np.zeros(2) if c is None else c)
+            kwargs["definite_pair"] = None if sign == 0 else (np.inf, 1 if sign > 0 else 0)
+        return cls(cgf, **kwargs)
+
+    @staticmethod
+    def _quadratic_form_sign(AB, mu, cov, b, c, rtol=1e-10):
+        r"""
+        1 if the denominator :math:`Q_2` of :meth:`from_quadratic_forms` is nonnegative almost
+        surely, -1 if it is nonpositive, 0 otherwise.
+        """
+        At, a, gamma = _rotate_quadratic_forms(AB, mu, cov, b, c)
+        for sign in (1, -1):
+            Bt, at, g = sign * At[1], sign * a[1], sign * gamma[1]
+            lam, P = np.linalg.eigh(Bt)
+            tol = rtol * max(np.max(np.abs(lam), initial=0), np.max(np.abs(at), initial=0), 1)
+            if lam.min(initial=0) < -tol:
+                continue
+            coef = P.T @ at
+            pos = lam > tol
+            if np.any(np.abs(coef[~pos]) > tol):
+                continue  # a linear term outside the range of B: unbounded below
+            if g - np.sum(coef[pos] ** 2 / lam[pos]) / 4 >= -tol:
+                return sign
+        return 0
+
     @property
     def _outer(self):
         r"""The outer saddle point :math:`(\hat s,\hat t)`, solving :math:`K'(\hat s,\hat t)=0`."""
@@ -4362,7 +4425,10 @@ class RatioSaddlePointApprox:
         backend : str, optional
             Backend of :meth:`BivariateSaddlePointApprox.cdf` for :math:`P(W<0,Y<0)`:
             'Kolassa' (default, as in [1] Theorem 5), 'KL' or 'Wang'. Not used for a definite
-            pair.
+            pair. 'KL' and 'Wang' also evaluate the cgf of :math:`(W,Y)` at the projections
+            :math:`(\hat s,0)` and :math:`(0,\hat t+r\hat s)` of its saddle point, which may
+            lie outside the domain of a cgf with a bounded domain, e.g., of quadratic forms:
+            then they return NaN, while 'Kolassa' only needs the saddle point itself.
         univariate_backend : str, optional
             Backend of :meth:`UnivariateSaddlePointApprox.cdf` for :math:`P(W<0)` and
             :math:`P(Y<0)`: 'LR' (default) or 'BN'.
