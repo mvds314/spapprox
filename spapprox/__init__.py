@@ -40,6 +40,7 @@ from .spa import (
     EstimatingEquationSaddlePointApprox,
     MultivariateEstimatingEquationSaddlePointApprox,
     MultivariateSaddlePointApprox,
+    RatioSaddlePointApprox,
     UnivariateSaddlePointApprox,
     UnivariateSaddlePointApproxMean,
 )
@@ -83,6 +84,7 @@ __all__ = [
     "optimal_tilt",
     "poisson",
     "quadratic_form",
+    "RatioSaddlePointApprox",
     "Timer",
     "univariate_empirical",
     "univariate_sample_mean",

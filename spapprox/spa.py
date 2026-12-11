@@ -29,6 +29,9 @@ Classes
     jackknifed M-estimator (Daniels, 1983; Booth and Butler, 1990).
 :class:`MultivariateEstimatingEquationSaddlePointApprox`
     the same for a vector-valued root.
+:class:`RatioSaddlePointApprox`
+    distribution of a ratio :math:`X/Y` whose denominator may take both signs (Broda and
+    Kan, 2016).
 
 Every ``pdf`` and ``cdf`` accepts either ``x`` or the saddle point ``t``. Given ``t``,
 ``x=K'(t)`` is computed directly; given ``x``, the saddle point equation must be solved
@@ -52,6 +55,7 @@ References
 [10] Butler (2007) - Saddlepoint Approximations with Applications
 [11] Kolassa, Li (2010) - Multivariate saddlepoint approximations in tail probability and
      conditional inference
+[12] Broda, Kan (2016) - On distributions of ratios
 """
 
 import operator
@@ -4133,3 +4137,368 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             delattr(self, attr)
         if hasattr(self, "_last_s"):
             del self._last_s
+
+
+def _increasing_root(f, x0=0.0, max_doublings=64):
+    r"""
+    Root of an increasing function ``f``, such as the derivative :math:`K'` of a convex cgf
+    along a line, or ``nan`` if there is none.
+
+    The bracket is expanded from ``x0`` by doubling steps. ``f`` returns ``nan`` outside the
+    domain of the cgf; the boundary is then located by bisection. If ``f`` keeps its sign up
+    to the boundary of the domain, or for ``max_doublings`` doublings, there is no root, e.g.,
+    because zero lies outside the support. This is much cheaper than failing in a general root
+    finder.
+    """
+    fa = float(f(x0))
+    if not np.isfinite(fa):
+        return np.nan
+    if fa == 0:
+        return float(x0)
+    direction = 1.0 if fa < 0 else -1.0
+    a, step = float(x0), 1.0
+    for _ in range(max_doublings):
+        b = x0 + direction * step
+        fb = float(f(b))
+        if not np.isfinite(fb):
+            break
+        if np.sign(fb) != np.sign(fa):
+            return spo.brentq(f, min(a, b), max(a, b), xtol=1e-14, rtol=1e-14)
+        a, fa, step = b, fb, 2 * step
+    else:
+        return np.nan
+    # The domain ends between a (finite) and b (nan): bisect for a sign change before it
+    for _ in range(200):
+        m = 0.5 * (a + b)
+        if m in (a, b):
+            break
+        fm = float(f(m))
+        if not np.isfinite(fm):
+            b = m
+        elif np.sign(fm) != np.sign(fa):
+            return spo.brentq(f, min(a, m), max(a, m), xtol=1e-14, rtol=1e-14)
+        else:
+            a, fa = m, fm
+    return np.nan
+
+
+class RatioSaddlePointApprox:
+    r"""
+    Saddle point approximation of the distribution of a ratio :math:`R=X/Y`, from the joint
+    cgf :math:`K(s,t)=\log\mathbb{E}\exp(sX+tY)`, also when the denominator :math:`Y` takes
+    both signs (the Fieller-Creasy setting), following Broda and Kan (2016).
+
+    With :math:`W=X-rY`, the cdf follows from the identity, [1] Lemma 2,
+
+    .. math::
+        P(R<r) = P(W<0) + P(Y<0) - 2P(W<0,Y<0),
+
+    where :math:`(W,Y)` is the linear map :math:`\begin{pmatrix}1&-r\\0&1\end{pmatrix}` of
+    :math:`(X,Y)`. The univariate probabilities use :meth:`UnivariateSaddlePointApprox.cdf`
+    and the bivariate one :meth:`BivariateSaddlePointApprox.cdf`, which together give
+    Theorem 5 of [1] (with Lugannani-Rice instead of Robinson (1982) for the univariate
+    terms). The saddle point of :math:`(W,Y)` at :math:`(0,0)` is
+    :math:`(\hat s,\hat t+r\hat s)`, where the outer saddle point :math:`(\hat s,\hat t)`
+    solves :math:`K'(\hat s,\hat t)=0` and does not depend on :math:`r`.
+
+    The density is [1] Theorem 3, eq. (17),
+
+    .. math::
+        f(r) \approx \phi(\tilde w_0)\,\tilde g_0\left[1-2\left\{\Phi(\hat w)
+        +\frac{\phi(\hat w)}{\hat w}\right\}\right],\qquad
+        \tilde g_0 = \frac{K_2(\tilde s_0,-r\tilde s_0)}
+        {\sqrt{c_r^\top K''(\tilde s_0,-r\tilde s_0)c_r}},
+
+    with :math:`c_r=(1,-r)^\top`, the inner saddle point :math:`\tilde s_0` of :math:`W` at
+    zero, :math:`c_r^\top K'(\tilde s_0,-r\tilde s_0)=0`,
+    :math:`\tilde w_0=\mathrm{sgn}(\tilde s_0)\sqrt{-2K(\tilde s_0,-r\tilde s_0)}` and
+    :math:`\hat w=\mathrm{sgn}(\hat t+r\hat s)
+    \sqrt{-2\{K(\hat s,\hat t)-K(\tilde s_0,-r\tilde s_0)\}}`. The factor in front of the
+    brackets is the density of Daniels (1954), valid for a positive denominator; the brackets
+    correct for :math:`P(Y<0)>0`. At :math:`r_0=-\hat t/\hat s`, where :math:`\hat w=0`, the
+    limit [1] eq. (18) is used, and for zero means, :math:`\hat s=\hat t=0`, eq. (19), the
+    density of a ratio of correlated normals. Both the cdf and the density are exact if
+    :math:`(X,Y)` is jointly normal.
+
+    For a ratio of means :math:`\bar X/\bar Y` of :math:`n` i.i.d. copies, pass the cgf of
+    the means, e.g., :func:`multivariate_sample_mean`; the formulas above then contain
+    :math:`n` implicitly.
+
+    **Definite pairs.** If some :math:`X-\beta Y` has one sign almost surely, i.e.,
+    :math:`P(X-\beta Y<0)=\delta\in\{0,1\}`, then :math:`K` has no minimum and the outer
+    saddle point does not exist. Then [1] Lemma 1 gives
+
+    .. math::
+        P(R<r) = 2\delta H(r-\beta) + (1-2\delta)\left\{P(Y<0)+\mathrm{sgn}(r-\beta)P(W<0)
+        \right\},
+
+    with :math:`H` the Heaviside function, and the density is the absolute value of the one
+    of Daniels (1954). A positive denominator is the case :math:`\beta=\infty`,
+    :math:`\delta=1`. Bootstrap data :math:`(x_i,y_i)` form a definite pair if the origin
+    lies outside the interior of their convex hull.
+
+    Parameters
+    ----------
+    cgf : MultivariateCumulantGeneratingFunction
+        The bivariate cgf of :math:`(X,Y)`, numerator first.
+    definite_pair : tuple of float, optional
+        :math:`(\beta,\delta)` for a definite pair, :math:`P(X-\beta Y<0)=\delta`, with
+        :math:`\delta\in\{0,1\}` and :math:`\beta` real or :math:`\pm\infty`, e.g.,
+        ``(np.inf, 1)`` for a positive denominator. Required when the outer saddle point
+        does not exist. Default is ``None``.
+
+    Notes
+    -----
+    For a positive denominator, :class:`EstimatingEquationSaddlePointApprox` with
+    :math:`S(r)=X-rY` gives the same cdf, and the same density up to normalization.
+
+    See ``examples/example_ratio.py``.
+
+    References
+    ----------
+    [1] Broda, Kan (2016) - On distributions of ratios
+    [2] Daniels (1954) - Saddlepoint approximations in statistics
+    [3] Kolassa (2003) - Multivariate saddlepoint tail probability approximations
+    """
+
+    def __init__(self, cgf, definite_pair=None):
+        if not (isinstance(cgf, MultivariateCumulantGeneratingFunction) and cgf.dim == 2):
+            raise TypeError("cgf must be the bivariate cgf of (X, Y)")
+        if definite_pair is not None:
+            beta, delta = definite_pair
+            beta = float(beta)
+            if np.isnan(beta):
+                raise ValueError("beta must be a real number or +-inf")
+            if delta not in (0, 1):
+                raise ValueError("delta must be 0 or 1")
+            definite_pair = (beta, int(delta))
+        self.cgf = cgf
+        self.definite_pair = definite_pair
+
+    @property
+    def _outer(self):
+        r"""The outer saddle point :math:`(\hat s,\hat t)`, solving :math:`K'(\hat s,\hat t)=0`."""
+        if not hasattr(self, "_outer_cache"):
+            with np.errstate(all="ignore"):
+                st = np.asarray(self.cgf.dK_inv(np.zeros(2)), dtype=float)
+            if not np.all(np.isfinite(st)):
+                st = None
+                if self.definite_pair is None:
+                    raise ValueError(
+                        "The saddle point equation K'(s, t) = 0 has no solution, so (X, Y) is "
+                        "a definite pair: some X - beta Y has one sign almost surely. Pass "
+                        "definite_pair=(beta, delta) with delta = P(X - beta Y < 0) in {0, 1}, "
+                        "e.g., (np.inf, 1) for a positive denominator. For data (x_i, y_i) "
+                        "this happens if the origin lies outside the interior of their convex "
+                        "hull."
+                    )
+            self._outer_cache = st
+        return self._outer_cache
+
+    @staticmethod
+    def _transform(r):
+        return np.array([[1.0, -r], [0.0, 1.0]])
+
+    def _inner(self, r):
+        r"""
+        The cgf of :math:`W=X-rY` and its saddle point :math:`\tilde s_0` at zero, ``nan`` if
+        zero lies outside the support of :math:`W`.
+        """
+        W = self.cgf.ldot(np.array([1.0, -r]))
+        with np.errstate(all="ignore"):
+            s0 = _increasing_root(lambda s: W.dK(s, fillna=np.nan))
+        return W, s0
+
+    def _prob_W_negative(self, W, s0, backend):
+        if np.isfinite(s0):
+            return float(UnivariateSaddlePointApprox(W).cdf(t=s0, backend=backend))
+        # Zero lies outside the support of W, so W has the sign of its mean
+        return 1.0 if W.dK0 < 0 else 0.0
+
+    def _prob_Y_negative(self, backend):
+        key = f"_prob_Y_negative_{backend}_cache"
+        if not hasattr(self, key):
+            if self.definite_pair is not None and np.isinf(self.definite_pair[0]):
+                # P(X - beta Y < 0) = delta for beta = +inf means P(Y > 0) = delta
+                beta, delta = self.definite_pair
+                p = 1.0 - delta if beta > 0 else float(delta)
+            else:
+                Y = self.cgf.ldot(np.array([0.0, 1.0]))
+                with np.errstate(all="ignore"):
+                    t0 = _increasing_root(lambda t: Y.dK(t, fillna=np.nan))
+                if np.isfinite(t0):
+                    p = float(UnivariateSaddlePointApprox(Y).cdf(t=t0, backend=backend))
+                else:
+                    p = 1.0 if Y.dK0 < 0 else 0.0
+            setattr(self, key, p)
+        return getattr(self, key)
+
+    def _cdf_at(self, r, backend, univariate_backend, **solver_kwargs):
+        if np.isnan(r):
+            return np.nan
+        if np.isinf(r):
+            return 1.0 if r > 0 else 0.0
+        W, s0 = self._inner(r)
+        pW = self._prob_W_negative(W, s0, univariate_backend)
+        pY = self._prob_Y_negative(univariate_backend)
+        if self.definite_pair is not None:
+            beta, delta = self.definite_pair
+            return 2 * delta * np.heaviside(r - beta, 0.5) + (1 - 2 * delta) * (
+                pY + np.sign(r - beta) * pW
+            )
+        sh, th = self._outer
+        WY = BivariateSaddlePointApprox(self.cgf.ldot(self._transform(r)))
+        pWY = WY.cdf(t=np.array([sh, th + r * sh]), backend=backend, **solver_kwargs)
+        return pW + pY - 2 * float(pWY)
+
+    def cdf(self, r, backend="Kolassa", univariate_backend="LR", fillna=np.nan, **solver_kwargs):
+        r"""
+        Saddle point approximation of :math:`P(R<r)`.
+
+        Parameters
+        ----------
+        r : array_like
+            Values of the ratio.
+        backend : str, optional
+            Backend of :meth:`BivariateSaddlePointApprox.cdf` for :math:`P(W<0,Y<0)`:
+            'Kolassa' (default, as in [1] Theorem 5), 'KL' or 'Wang'. Not used for a definite
+            pair.
+        univariate_backend : str, optional
+            Backend of :meth:`UnivariateSaddlePointApprox.cdf` for :math:`P(W<0)` and
+            :math:`P(Y<0)`: 'LR' (default) or 'BN'.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to :meth:`BivariateSaddlePointApprox.cdf`.
+        """
+        wrapper = PandasWrapper(r)
+        r = np.asarray(r, dtype=float)
+        y = np.array(
+            [
+                self._cdf_at(rr, backend, univariate_backend, **solver_kwargs)
+                for rr in r.ravel()
+            ],
+            dtype=float,
+        ).reshape(r.shape)
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    #: Below this value of :math:`|\hat w|` the limit (18) replaces (17), which suffers from
+    #: cancellation in :math:`K(\hat s,\hat t)-K(\tilde s_0,-r\tilde s_0)` there
+    _singularity_tol = 1e-5
+
+    def _pdf_at(self, r):
+        if not np.isfinite(r):
+            return 0.0 if np.isinf(r) else np.nan
+        W, s0 = self._inner(r)
+        if not np.isfinite(s0):
+            # Outside the support of R (or no solution for a non-definite pair)
+            return 0.0 if self.definite_pair is not None else np.nan
+        c = np.array([1.0, -r])
+        st0 = s0 * c
+        K0 = float(W.K(s0))
+        w0 = np.sign(s0) * np.sqrt(max(-2.0 * K0, 0.0))
+        g0 = float(self.cgf.dK(st0)[1]) / np.sqrt(float(W.d2K(s0)))
+        daniels = sps.norm.pdf(w0) * g0
+        if self.definite_pair is not None:
+            return abs(daniels)
+        sh, th = self._outer
+        if max(abs(sh), abs(th)) == 0 or np.allclose(self.cgf.dK0, 0):
+            # Zero means, eq. (19): the density of a ratio of correlated normals
+            S = np.asarray(self.cgf.d2K0, dtype=float)
+            return np.sqrt(np.linalg.det(S)) / (np.pi * (c @ S @ c))
+        Khat = float(self.cgf.K(np.array([sh, th])))
+        w = np.sign(th + r * sh) * np.sqrt(max(-2.0 * (Khat - K0), 0.0))
+        if abs(w) < self._singularity_tol:
+            # Removable singularity at r0 = -t^/s^, eq. (18)
+            H = np.asarray(self.cgf.d2K(np.array([sh, th])), dtype=float)
+            return np.sqrt(2 / np.pi) * sps.norm.pdf(w0) * np.sqrt(np.linalg.det(H)) / (c @ H @ c)
+        return daniels * (1.0 - 2.0 * (sps.norm.cdf(w) + sps.norm.pdf(w) / w))
+
+    def pdf(self, r, normalize_pdf=False, fillna=np.nan):
+        r"""
+        Saddle point approximation of the density of :math:`R`.
+
+        Parameters
+        ----------
+        r : array_like
+            Values of the ratio.
+        normalize_pdf : bool, optional
+            Whether to normalize the density to integrate to one over the real line, by
+            numerical integration. Default is ``False``, as in [1]: the density is exact for
+            normal :math:`(X,Y)`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        """
+        wrapper = PandasWrapper(r)
+        r = np.asarray(r, dtype=float)
+        with np.errstate(all="ignore"):
+            y = np.array([self._pdf_at(rr) for rr in r.ravel()], dtype=float).reshape(r.shape)
+        if normalize_pdf:
+            y = y / self._pdf_normalization
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    @property
+    def _pdf_normalization(self):
+        if not hasattr(self, "_pdf_normalization_cache"):
+            with np.errstate(all="ignore"):
+                val, _ = quad(
+                    lambda r: np.nan_to_num(self._pdf_at(r)), -np.inf, np.inf, limit=200
+                )
+            self._pdf_normalization_cache = val
+        return self._pdf_normalization_cache
+
+    def _center(self):
+        # Ratio of the means, or 0 if the denominator has mean zero
+        mx, my = np.asarray(self.cgf.dK0, dtype=float)
+        return mx / my if my != 0 and np.isfinite(mx / my) else 0.0
+
+    def ppf(self, q, bracket=None, backend="Kolassa", univariate_backend="LR", fillna=np.nan):
+        r"""
+        Inverse of :meth:`cdf`, by Brent's method.
+
+        Parameters
+        ----------
+        q : array_like
+            Probabilities.
+        bracket : tuple of float, optional
+            Interval of :math:`r` containing the quantiles. By default, an interval around
+            the ratio of the means is widened until it does.
+        backend, univariate_backend : str, optional
+            As in :meth:`cdf`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        """
+        wrapper = PandasWrapper(q)
+        q = np.asarray(q, dtype=float)
+        if np.any((q < 0) | (q > 1)):
+            raise ValueError("q must lie in [0, 1]")
+
+        def F(r):
+            return self._cdf_at(r, backend, univariate_backend)
+
+        y = np.full(q.size, np.nan)
+        for k, qq in enumerate(q.ravel()):
+            if bracket is not None:
+                a, b = float(bracket[0]), float(bracket[1])
+            else:
+                c = self._center()
+                a, b, width = c, c, 1.0 + abs(c)
+                for _ in range(64):
+                    a, b = c - width, c + width
+                    if F(a) < qq < F(b):
+                        break
+                    width *= 2
+            fa, fb = F(a) - qq, F(b) - qq
+            if np.isfinite(fa) and np.isfinite(fb) and fa * fb < 0:
+                y[k] = spo.brentq(lambda r: F(r) - qq, a, b, xtol=1e-10)
+        y = np.where(np.isnan(y), fillna, y).reshape(q.shape)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def clear_cache(self):
+        """
+        Clear the outer saddle point, :math:`P(Y<0)` and the pdf normalization.
+        """
+        for attr in [k for k in vars(self) if k.endswith("_cache")]:
+            delattr(self, attr)
