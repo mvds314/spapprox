@@ -17,6 +17,7 @@ MultivariateEstimatingEquationSaddlePointApprox   (standalone, vector tau)
 - [Univariate pdf](#univariate-pdf)
 - [Univariate cdf: LR and BN backends](#univariate-cdf-lr-and-bn-backends)
 - [ppf](#ppf)
+- [Partial expectation and expected shortfall](#partial-expectation-and-expected-shortfall)
 - [Normalization](#normalization)
 - [Speeding things up: infer_t_range, fit_*, clear_cache](#speeding-things-up-infer_t_range-fit_-clear_cache)
 - [Sample mean](#sample-mean)
@@ -86,9 +87,14 @@ is removable, and both are patched with the same limit:
 
 $$F(x) \approx \frac{1}{2} + \frac{K'''(0)}{6\sqrt{2\pi}\,K''(0)^{3/2}}$$
 
-selected via `np.where(~np.isclose(t, 0), retval, ...)`. This is why `d3K0` must
-be available for any CGF you intend to take a cdf of, and why the whole
-raw/transformed cumulant caching machinery in `cgf_base.py` exists.
+Near $t=0$ the formulas cancel catastrophically, so `_interpolate_cdf_near_zero` replaces
+$|t|<h$ by the quadratic through the values at $\pm h$ and this limit. The half-width
+`_singular_width(_cdf_singular_width)` is $0.01/\sqrt{K''(0)}$, divided by
+$\max(1,|\rho_3|)$: the expansions are in $\rho_3 t\sqrt{K''(0)}$, and without the division a
+very skewed variable (a rare default with a large exposure, $\rho_3\sim 10^4$) had a window
+reaching deep into its tail, with NaN at the nodes. This is why `d3K0` must be available for
+any CGF you intend to take a cdf of, and why the whole raw/transformed cumulant caching
+machinery in `cgf_base.py` exists.
 
 Note the implementations compute the singular expression anyway (inside
 `np.errstate(divide="ignore", invalid="ignore")`) and discard it -- vectorized
@@ -122,6 +128,34 @@ widening with Fibonacci scalings `1 - 1/fib(i)`.
 `q == 0` and `q == 1` short-circuit to `support()`: the limits of $K'(t)$ at the
 bounds of the domain of $K$, found by stepping $t$ geometrically towards each bound
 and Aitken-extrapolating; divergence gives `-inf`/`inf`. Cached in `_support_cache`.
+
+## Partial expectation and expected shortfall
+
+```python
+approx.partial_expectation(x=None, t=None, tail="lower", backend="Martin", fillna=np.nan)
+approx.expected_shortfall(q, tail="upper", backend="Martin", fillna=np.nan, t0=None, ttol=1e-4)
+```
+
+$G(x)=E[X1_{X\leq x}]$ (`tail="lower"`) or $H(x)=E[X1_{X>x}]$ (`"upper"`, computed directly
+with the LR survival function, no cancellation in $\mu-G$). `"Martin"` is Martin (2006),
+Broda-Paolella (32.19), written as $\hat G=\mu\hat F_{LR}(x)-\phi(w)(x-\mu)/u$: its only
+singularity at $t=0$ is the cdf's, and $(x-\mu)/u\to\sqrt{K''(0)}$, both via
+`_interpolate_cdf_near_zero`. `"BW"` adds Butler-Wood (2004)'s $\phi(w)((x-\mu)/w^3-1/(tu))$
+(B-P (32.20), Kwok (5.22c) for the upper tail). That term cancels as $1/t^2$ and its limit,
+$\sqrt{K''(0)}(\rho_4-\rho_3^2)/24$, needs the fourth cumulant, which no CGF provides; so it is
+interpolated by a cubic through $t=\pm h,\pm2h$ (`_interpolate_near_zero_cubic`, width
+`_pe_singular_width=0.05`). Both are exact for the normal. BW is far more accurate: gamma(3)
+max error ~0.4% vs ~2% (upper tail); B-P's $Q=S+S^2$ ES within 1% vs ~10%.
+
+`expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the
+saddle point $t$, so no second root solve), then $H(\text{VaR})/(1-q)$ (upper, losses) or
+$G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`. The second-order formula of
+Broda-Paolella (2009c) / Kwok (5.22b) needs the fourth derivative of $K$ and is not implemented.
+
+Examples: `example_expected_shortfall.py` (B-P Figs. 32.3-32.4), `example_delta_gamma_var.py`
+(ES column), `example_credit_portfolio_es.py` (Kwok Table 5.1, Vasicek model, conditional on the
+factor: per Gauss-Hermite node a sum of scaled `binomial`s, swept in `t` and interpolated on a
+common loss grid; the unconditional cgf fails because of the atom at zero).
 
 ## Normalization
 
