@@ -223,7 +223,9 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
 
 ### `spa.py` -- the approximations
 
-- `UnivariateSaddlePointApprox(cgf)` -- `pdf`, `cdf`, `ppf`.
+- `UnivariateSaddlePointApprox(cgf)` -- `pdf`, `cdf`, `ppf`, and for risk measures
+  `partial_expectation` (`E[X 1{X <= x}]` or the upper tail; Martin (2006) or Butler-Wood
+  (2004), `backend="BW"`) and `expected_shortfall(q)`.
 - `UnivariateSaddlePointApproxMean(cgf, sample_size)` -- sample mean; thin
   subclass wiring in `univariate_sample_mean`.
 - `MultivariateSaddlePointApprox(cgf)` -- `pdf`, marginals (`spa[i]`,
