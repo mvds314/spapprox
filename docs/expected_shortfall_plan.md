@@ -51,12 +51,15 @@ Continuous variables only. Kwok applies the continuous formulas to lattice losse
   in Fig. 32.4. `examples/example_expected_shortfall.py`.
 - Delta-gamma portfolio of #61: ES within 0.1% of Monte Carlo. `example_delta_gamma_var.py`.
 - Kwok and Zheng (2018), Table 5.1, Vasicek model: the unconditional cgf (by quadrature over
-  the factor) is correct but the loss has an atom at zero, and LR returns a cdf of 1.66. Conditional
-  on the factor, as in Huang et al. (2007), VaR 194.8 / 60.5 / 28.0 vs Kwok's 194.47 / 60.43 /
-  27.95; ES 314.0 / 146.0 / 93.6 vs Kwok's 311.77 / 145.44 / 93.28. Our own Monte Carlo
-  (10^7) gives `E[L | L >= VaR]` = 314.05 at 99%; the lattice makes the ES definition matter
-  by 1-4%, and the saddle point ES lies between `E[L | L >= VaR]` and Kwok's (5.23).
-  `examples/example_credit_portfolio_es.py`.
+  the factor) is correct but the loss has an atom at zero, and LR returns a cdf of 1.66.
+  Conditional on the factor, as in Huang et al. (2007): VaR 194.8 / 60.5 / 28.0 vs Kwok's
+  194.47 / 60.43 / 27.95; ES 314.0 / 146.0 / 93.6 vs Kwok's 311.77 / 145.44 / 93.28. The exact
+  loss distribution (recursion over obligors on the quadrature nodes) gives `E[L | L >= VaR]` =
+  313.72 / 145.17 / 91.24 and the coherent discrete ES (5.23) 315.16 / 147.13 / 95.11; the
+  saddle point ES lies between the two at every level. Kwok and Zheng call this portfolio
+  Example 4 of Huang et al., but Huang's Example 4 (from Glasserman 2006) has factor loading
+  0.5, i.e. correlation 0.25: its ES contributions match 0.25 (largest 3.671 exact vs 3.68
+  printed), not 0.5 (4.735). `examples/example_credit_portfolio_es.py`.
 
 ## Bug found on the way
 
