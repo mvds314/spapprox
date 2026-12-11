@@ -1,8 +1,8 @@
 # Plan: distributions of ratios
 
 Status: step 1 done (`RatioSaddlePointApprox`, `tests/test_ratio.py`,
-`examples/example_ratio.py`); step 2 (`bivariate_quadratic_form`) planned in
-`docs/ratio_quadratic_forms_plan.md`, as `multivariate_quadratic_form`.
+`examples/example_ratio.py`); step 2 done as `multivariate_quadratic_form`, see
+`docs/ratio_quadratic_forms_plan.md`.
 
 Findings while implementing:
 
