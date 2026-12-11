@@ -1,6 +1,6 @@
 # Plan: quadratic forms in normal variables
 
-Status: in progress. API: `weighted_chi2` for the canonical form, `quadratic_form` built on it.
+Status: done. API: `weighted_chi2` for the canonical form, `quadratic_form` built on it.
 
 Goal: saddle point approximations for the distribution of a quadratic form in normal variables,
 
