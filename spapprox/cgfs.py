@@ -12,6 +12,10 @@ standardized variable :math:`Z`, and the object represents :math:`X=\text{scale}
 with :math:`K_X(t)=K_Z(\text{scale}\cdot t)+\text{loc}\cdot t`; the base class applies the
 transformation. The parametrizations follow ``scipy.stats`` where possible.
 
+:func:`quadratic_form` gives the distribution of a quadratic form in normal variables, by way
+of its canonical form :func:`weighted_chi2`, a weighted sum of :func:`noncentral_chi2`
+variables, see ``examples/example_quadratic_form.py``.
+
 Two factories are transformations rather than distributions: :func:`univariate_empirical`,
 the cgf of drawing uniformly from a sample, and :func:`univariate_sample_mean`, the cgf of the
 mean of i.i.d. copies. Composed, they give the bootstrap distribution of a sample mean, see
@@ -463,6 +467,289 @@ def chi2(df=1):
         The cgf, see :func:`gamma`.
     """
     return gamma(a=df / 2, scale=2)
+
+
+def noncentral_chi2(df=1, nc=0):
+    r"""
+    Noncentral chi-squared distribution with ``df`` degrees of freedom and noncentrality
+    ``nc``, as ``scipy.stats.ncx2(df, nc)``.
+
+    The distribution of :math:`\sum_{i=1}^{\text{df}}(Z_i+\nu_i)^2` with :math:`Z_i` standard
+    normal and :math:`\text{nc}=\sum_i\nu_i^2`. Its cgf is exact and in closed form,
+
+    .. math::
+        K(t) = -\frac{\text{df}}{2}\log(1-2t) + \frac{\text{nc}\, t}{1-2t}, \qquad t<1/2.
+
+    With :math:`\theta=1/(1-2t)`, :math:`K'(t)=\text{df}\,\theta+\text{nc}\,\theta^2` is a
+    quadratic in :math:`\theta`, so the saddle point equation has an analytic solution.
+
+    Parameters
+    ----------
+    df : float, optional
+        Degrees of freedom, positive. Default is 1.
+    nc : float, optional
+        Noncentrality, nonnegative. Default is 0, the central :func:`chi2`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.noncentral_chi2(df=3, nc=2)
+    >>> float(cgf.dK0), float(cgf.d2K0)
+    (5.0, 14.0)
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1995) - Continuous Univariate Distributions, Vol. 2,
+        Chapter 29
+    """
+    if not df > 0:
+        raise ValueError("df should be positive")
+    if not nc >= 0:
+        raise ValueError("nc should be nonnegative")
+
+    def dK_inv(x, df=df, nc=nc):
+        x = np.asanyarray(x, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # Positive root of nc * th**2 + df * th - x = 0, written to avoid cancellation
+            th = x / df if nc == 0 else 2 * x / (df + np.sqrt(df**2 + 4 * nc * x))
+            return np.where(x > 0, (1 - 1 / th) / 2, np.nan)
+
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t, df=df, nc=nc: -df / 2 * np.log(1 - 2 * t) + nc * t / (1 - 2 * t),
+        dK=lambda t, df=df, nc=nc: df / (1 - 2 * t) + nc / (1 - 2 * t) ** 2,
+        dK_inv=dK_inv,
+        d2K=lambda t, df=df, nc=nc: 2 * df / (1 - 2 * t) ** 2 + 4 * nc / (1 - 2 * t) ** 3,
+        d3K=lambda t, df=df, nc=nc: 8 * df / (1 - 2 * t) ** 3 + 24 * nc / (1 - 2 * t) ** 4,
+        dK0=df + nc,
+        d2K0=2 * df + 4 * nc,
+        d3K0=8 * df + 24 * nc,
+        domain=Domain(l=0.5),
+    )
+
+
+def weighted_chi2(weights, df=1, nc=0):
+    r"""
+    Weighted sum of independent noncentral chi-squared variables,
+    :math:`Q=\sum_i \lambda_i X_i` with :math:`X_i\sim\chi^2(h_i, \delta_i)`, as in
+    ``noncentral_chi2(h_i, delta_i)``.
+
+    This is the canonical form of a quadratic form in normal variables, see
+    :func:`quadratic_form`, and the form in which Imhof (1961) and Kuonen (1999) state their
+    examples. The weights may have either sign. The cgf is exact and in closed form,
+
+    .. math::
+        K(t) = \sum_i\left[-\frac{h_i}{2}\log(1-2t\lambda_i)
+        + \frac{\delta_i\lambda_i t}{1-2t\lambda_i}\right],
+        \qquad \frac{1}{2\min_i\lambda_i}<t<\frac{1}{2\max_i\lambda_i},
+
+    where a bound is absent if no weight has the corresponding sign. The approximation is
+    the same as for a matrix :func:`quadratic_form`; see there for the derivatives.
+
+    Parameters
+    ----------
+    weights : array_like
+        The weights :math:`\lambda_i`, not all zero.
+    df : float or array_like, optional
+        Degrees of freedom :math:`h_i`, positive, broadcast against ``weights``. Default is 1.
+    nc : float or array_like, optional
+        Noncentralities :math:`\delta_i`, nonnegative, broadcast against ``weights``. Default
+        is 0.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and cumulants.
+
+    Examples
+    --------
+    Kuonen's (1999) form :math:`Q_1=0.6\chi^2_1+0.3\chi^2_1+0.1\chi^2_1`:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.weighted_chi2([0.6, 0.3, 0.1])
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)
+    (1.0, 0.92)
+
+    References
+    ----------
+    [1] Imhof (1961) - Computing the distribution of quadratic forms in normal variables
+    [2] Kuonen (1999) - Saddlepoint approximations for distributions of quadratic forms in
+        normal variables
+    """
+    weights = np.atleast_1d(np.asanyarray(weights, dtype=float))
+    if weights.ndim != 1:
+        raise ValueError("weights should be one-dimensional")
+    df, nc = (np.broadcast_to(np.asanyarray(v, dtype=float), weights.shape) for v in (df, nc))
+    if not np.all(df > 0):
+        raise ValueError("df should be positive")
+    if not np.all(nc >= 0):
+        raise ValueError("nc should be nonnegative")
+    # lam * chi2(h, delta) = lam * ((Z_1 + sqrt(delta))^2 + Z_2^2 + ... + Z_h^2)
+    #                      = lam * sum Z_j^2 + 2 * lam * sqrt(delta) * Z_1 + lam * delta
+    return _quadratic_form_cgf(
+        lam=weights, h=df, beta2=4 * weights**2 * nc, gamma=float(np.sum(weights * nc))
+    )
+
+
+def quadratic_form(A, mu=None, cov=None, b=None, c=0):
+    r"""
+    Quadratic form in normal variables, :math:`Q=x^TAx+b^Tx+c` with
+    :math:`x\sim N(\mu,\Sigma)`.
+
+    Write :math:`x=\mu+Lw` with :math:`w\sim N(0,I)` and :math:`LL^T=\Sigma`, and
+    diagonalize :math:`L^TAL=P\Lambda P^T`. Then
+
+    .. math::
+        Q = \gamma + \sum_i\left(\lambda_iw_i^2+\beta_iw_i\right), \qquad
+        \beta=P^TL^T(2A\mu+b), \quad \gamma=\mu^TA\mu+b^T\mu+c,
+
+    with :math:`w_i` independent standard normal, and the cgf is exact and in closed form,
+
+    .. math::
+        K(t) = \gamma t + \sum_i\left[-\frac{1}{2}\log(1-2t\lambda_i)
+        + \frac{\beta_i^2t^2}{2(1-2t\lambda_i)}\right],
+        \qquad \frac{1}{2\min_i\lambda_i}<t<\frac{1}{2\max_i\lambda_i},
+
+    where a bound is absent if no eigenvalue has the corresponding sign. With
+    :math:`\theta_i=1/(1-2t\lambda_i)` the derivatives are
+
+    .. math::
+        K'(t) &= \gamma + \sum_i\left[\lambda_i\theta_i + \beta_i^2t\theta_i^2(1-t\lambda_i)
+        \right], \\
+        K''(t) &= \sum_i\left[2\lambda_i^2\theta_i^2+\beta_i^2\theta_i^3\right], \qquad
+        K'''(t) = \sum_i\left[8\lambda_i^3\theta_i^3+6\lambda_i\beta_i^2\theta_i^4\right].
+
+    A zero eigenvalue contributes a normal term, so :math:`A` and :math:`\Sigma` may be
+    singular. Without the linear term this is :func:`weighted_chi2` with weights
+    :math:`\lambda_i` and noncentralities :math:`(\beta_i/(2\lambda_i))^2`. Applications
+    include the Durbin-Watson and other tests of serial correlation, variance component tests
+    and delta-gamma approximations of portfolio losses. A ratio of quadratic forms with a
+    positive denominator reduces to a quadratic form,
+    :math:`P(x^TAx/x^TBx\le r)=P(x^T(A-rB)x\le 0)`.
+
+    Parameters
+    ----------
+    A : array_like
+        Square matrix of the quadratic term; only its symmetric part :math:`(A+A^T)/2` matters.
+    mu : array_like, optional
+        Mean of :math:`x`. Default is zero.
+    cov : array_like, optional
+        Covariance matrix of :math:`x`, symmetric positive semidefinite. Default is the
+        identity.
+    b : array_like, optional
+        Vector of the linear term. Default is zero.
+    c : float, optional
+        Constant. Default is 0.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and cumulants.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> cgf = spa.quadratic_form(np.diag([0.6, 0.3, 0.1]))
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)
+    (1.0, 0.92)
+
+    See ``examples/example_quadratic_form.py``.
+
+    References
+    ----------
+    [1] Kuonen (1999) - Saddlepoint approximations for distributions of quadratic forms in
+        normal variables
+    [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 12.1.6
+    [3] Broda, Paolella (2011) - Saddlepoint approximations: a review and some new
+        applications, Section 5
+    """
+    A = np.atleast_2d(np.asanyarray(A, dtype=float))
+    n = A.shape[0]
+    if A.shape != (n, n):
+        raise ValueError("A should be a square matrix")
+    A = (A + A.T) / 2
+
+    def vector(v, name):
+        v = np.zeros(n) if v is None else np.atleast_1d(np.asanyarray(v, dtype=float))
+        if v.shape != (n,):
+            raise ValueError(f"{name} should be a vector of length {n}")
+        return v
+
+    mu, b = vector(mu, "mu"), vector(b, "b")
+    if cov is None:
+        L = np.eye(n)
+    else:
+        cov = np.atleast_2d(np.asanyarray(cov, dtype=float))
+        if cov.shape != (n, n):
+            raise ValueError(f"cov should be a {n}x{n} matrix")
+        if not np.allclose(cov, cov.T):
+            raise ValueError("cov should be symmetric")
+        s, V = np.linalg.eigh(cov)
+        if s.min() < -1e-10 * max(s.max(), 1):
+            raise ValueError("cov should be positive semidefinite")
+        L = V * np.sqrt(np.clip(s, 0, None))
+    lam, P = np.linalg.eigh(L.T @ A @ L)
+    beta = P.T @ (L.T @ (2 * A @ mu + b))
+    gamma = float(mu @ A @ mu + b @ mu + c)
+    return _quadratic_form_cgf(lam=lam, h=np.ones(n), beta2=beta**2, gamma=gamma)
+
+
+def _quadratic_form_cgf(lam, h, beta2, gamma):
+    r"""
+    Cgf of :math:`\gamma+\sum_i(\lambda_iS_i+\beta_iw_i)`, with :math:`S_i\sim\chi^2(h_i)` and
+    :math:`w_i` standard normal, all independent; see :func:`quadratic_form`.
+    """
+    lam, h, beta2 = (np.asanyarray(v, dtype=float) for v in (lam, h, beta2))
+    scale = np.max(np.abs(lam), initial=0)
+    # Eigenvalues at rounding level are zero; they would only push a domain bound to ~1e15
+    lam = np.where(np.abs(lam) <= 1e-12 * scale, 0, lam)
+    keep = (lam != 0) | (beta2 > 0)
+    lam, h, beta2 = lam[keep], h[keep], beta2[keep]
+    if len(lam) == 0:
+        raise ValueError("The quadratic form is degenerate: it is a constant")
+    hl = h * lam
+
+    def theta(t):
+        t = np.asanyarray(t, dtype=float)[..., None]
+        with np.errstate(divide="ignore"):
+            return t, 1 / (1 - 2 * t * lam)
+
+    def K(t):
+        t, th = theta(t)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.sum(h / 2 * np.log(th) + beta2 * t**2 * th / 2, axis=-1)
+
+    def dK(t):
+        t, th = theta(t)
+        return np.sum(hl * th + beta2 * t * th**2 * (1 - t * lam), axis=-1)
+
+    def d2K(t):
+        _, th = theta(t)
+        return np.sum(2 * hl * lam * th**2 + beta2 * th**3, axis=-1)
+
+    def d3K(t):
+        _, th = theta(t)
+        return np.sum(8 * hl * lam**2 * th**3 + 6 * lam * beta2 * th**4, axis=-1)
+
+    lmin, lmax = lam.min(), lam.max()
+    return UnivariateCumulantGeneratingFunction(
+        K=K,
+        dK=dK,
+        d2K=d2K,
+        d3K=d3K,
+        dK0=float(np.sum(hl)),
+        d2K0=float(np.sum(2 * hl * lam + beta2)),
+        d3K0=float(np.sum(8 * hl * lam**2 + 6 * lam * beta2)),
+        loc=gamma,
+        domain=Domain(
+            g=1 / (2 * lmin) if lmin < 0 else None, l=1 / (2 * lmax) if lmax > 0 else None
+        ),
+    )
 
 
 def jensen_multivariate_gamma(a=1, sigma=None, dim=None):
