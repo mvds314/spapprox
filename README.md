@@ -119,7 +119,7 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 
 | Univariate | Multivariate | Transformations |
 |---|---|---|
-| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial` | `multivariate_norm`, `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean` |
+| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial` | `multivariate_norm`, `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean` |
 
 Any other cgf can be supplied directly with `UnivariateCumulantGeneratingFunction` or
 `MultivariateCumulantGeneratingFunction`. Derivatives you do not supply are computed
@@ -185,6 +185,9 @@ needs `statsmodels`.
 | [`example_bootstrap_conditional_coverage.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional_coverage.py) | coverage of Monte Carlo (pivotal, nonpivotal), saddle point and normal conditional intervals (Booth, Hall and Wood, 1992, Table 2) |
 | [`example_jackknife_estimating_equation.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_jackknife_estimating_equation.py) | delete-m jackknife |
 | [`example_permutation_one_sample.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_permutation_one_sample.py), [`example_permutation_two_sample.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_permutation_two_sample.py) | permutation tests |
+| [`example_quadratic_form.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_quadratic_form.py) | quadratic forms in normal variables (Kuonen, 1999) and the Durbin-Watson statistic |
+| [`example_delta_gamma_var.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_delta_gamma_var.py) | delta-gamma Value-at-Risk of an option portfolio (a quadratic form with a linear term) |
+| [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |
 | [`example_Wang1990.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Wang1990.py), [`example_Kolassa2003.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Kolassa2003.py) | bivariate and multivariate cdf, reproducing published tables |
 | [`example_BarndorffNielsenCox1979.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_BarndorffNielsenCox1979.py) | double saddle point conditional pmf and cdf (with a cgf by quadrature) and conditional likelihood, reproducing published tables |
@@ -201,7 +204,9 @@ needs `statsmodels`.
   derivative with `numdifftools` differentiates numerically twice and is slow.
 - The pdf is normalized by numerical integration by default, which can be expensive. Pass
   `normalize_pdf=False`, or a known `pdf_normalization` to the constructor, to avoid it.
-- The distribution of a quotient of random variables is not implemented yet.
+- The distribution of a quotient of random variables is not implemented yet. A ratio of
+  quadratic forms with a positive denominator reduces to a quadratic form, see
+  `example_quadratic_form.py`.
 
 ## Related software
 
@@ -231,12 +236,16 @@ needs `statsmodels`.
 - Fasiolo, M., Wood, S. N., Hartig, F. and Bravington, M. V. (2018). An extended empirical
   saddlepoint approximation for intractable likelihoods. *Electronic Journal of Statistics*,
   12(1), 1544-1578.
+- Imhof, J. P. (1961). Computing the distribution of quadratic forms in normal variables.
+  *Biometrika*, 48, 419-426.
 - Kolassa, J. E. (1996). Higher-order approximations to conditional distribution functions.
   *Annals of Statistics*, 24, 353-364.
 - Kolassa, J. E. (2003). Multivariate saddlepoint tail probability approximations. *Annals
   of Statistics*, 31, 274-286.
 - Kolassa, J. E. and Li, J. (2010). Multivariate saddlepoint approximations in tail
   probability and conditional inference. *Bernoulli*, 16, 1191-1207.
+- Kuonen, D. (1999). Saddlepoint approximations for distributions of quadratic forms in
+  normal variables. *Biometrika*, 86, 929-935.
 - Lugannani, R. and Rice, S. (1980). Saddle point approximation for the distribution of the
   sum of independent random variables. *Advances in Applied Probability*, 12, 475-490.
 - Skovgaard, I. M. (1987). Saddlepoint expansions for conditional distributions. *Journal of
