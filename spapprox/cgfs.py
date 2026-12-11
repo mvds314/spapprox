@@ -14,7 +14,9 @@ transformation. The parametrizations follow ``scipy.stats`` where possible.
 
 :func:`quadratic_form` gives the distribution of a quadratic form in normal variables, by way
 of its canonical form :func:`weighted_chi2`, a weighted sum of :func:`noncentral_chi2`
-variables, see ``examples/example_quadratic_form.py``.
+variables, see ``examples/example_quadratic_form.py``. :func:`multivariate_quadratic_form` gives
+the joint distribution of several quadratic forms in the same normal vector, e.g., for a ratio
+of two, see ``examples/example_ratio_quadratic_forms.py``.
 
 Two factories are transformations rather than distributions: :func:`univariate_empirical`,
 the cgf of drawing uniformly from a sample, and :func:`univariate_sample_mean`, the cgf of the
@@ -669,33 +671,13 @@ def quadratic_form(A, mu=None, cov=None, b=None, c=0):
         applications, Section 5
     """
     A = np.atleast_2d(np.asanyarray(A, dtype=float))
-    n = A.shape[0]
-    if A.shape != (n, n):
+    if A.ndim != 2 or A.shape[0] != A.shape[1]:
         raise ValueError("A should be a square matrix")
-    A = (A + A.T) / 2
-
-    def vector(v, name):
-        v = np.zeros(n) if v is None else np.atleast_1d(np.asanyarray(v, dtype=float))
-        if v.shape != (n,):
-            raise ValueError(f"{name} should be a vector of length {n}")
-        return v
-
-    mu, b = vector(mu, "mu"), vector(b, "b")
-    if cov is None:
-        L = np.eye(n)
-    else:
-        cov = np.atleast_2d(np.asanyarray(cov, dtype=float))
-        if cov.shape != (n, n):
-            raise ValueError(f"cov should be a {n}x{n} matrix")
-        if not np.allclose(cov, cov.T):
-            raise ValueError("cov should be symmetric")
-        s, V = np.linalg.eigh(cov)
-        if s.min() < -1e-10 * max(s.max(), 1):
-            raise ValueError("cov should be positive semidefinite")
-        L = V * np.sqrt(np.clip(s, 0, None))
-    lam, P = np.linalg.eigh(L.T @ A @ L)
-    beta = P.T @ (L.T @ (2 * A @ mu + b))
-    gamma = float(mu @ A @ mu + b @ mu + c)
+    n = A.shape[0]
+    At, a, gamma = _rotate_quadratic_forms(A[None], mu, cov, None if b is None else [b], [c])
+    lam, P = np.linalg.eigh(At[0])
+    beta = P.T @ a[0]
+    gamma = float(gamma[0])
     return _quadratic_form_cgf(lam=lam, h=np.ones(n), beta2=beta**2, gamma=gamma)
 
 
@@ -749,6 +731,196 @@ def _quadratic_form_cgf(lam, h, beta2, gamma):
         domain=Domain(
             g=1 / (2 * lmin) if lmin < 0 else None, l=1 / (2 * lmax) if lmax > 0 else None
         ),
+    )
+
+
+def _rotate_quadratic_forms(A, mu, cov, b, c):
+    r"""
+    Standardize the quadratic forms :math:`Q_k=x^TA_kx+b_k^Tx+c_k`, :math:`x\sim N(\mu,\Sigma)`,
+    to :math:`Q_k=w^T\tilde A_kw+a_k^Tw+\gamma_k` with :math:`w\sim N(0,I)`: with
+    :math:`x=\mu+Lw` and :math:`LL^T=\Sigma` from the eigendecomposition of :math:`\Sigma`
+    (so a singular :math:`\Sigma` works),
+
+    .. math::
+        \tilde A_k = L^T\frac{A_k+A_k^T}{2}L, \qquad a_k = L^T(2A_k\mu+b_k), \qquad
+        \gamma_k = \mu^TA_k\mu+b_k^T\mu+c_k.
+
+    ``A`` has shape ``(d, n, n)``, ``b`` shape ``(d, n)`` or is ``None``, ``c`` length ``d``.
+    Returns ``(At, a, gamma)``.
+    """
+    A = np.asanyarray(A, dtype=float)
+    if A.ndim != 3 or A.shape[1] != A.shape[2]:
+        raise ValueError("A should be a square matrix, or a stack of square matrices")
+    d, n = A.shape[0], A.shape[-1]
+    A = (A + np.swapaxes(A, -1, -2)) / 2
+    mu = np.zeros(n) if mu is None else np.atleast_1d(np.asanyarray(mu, dtype=float))
+    if mu.shape != (n,):
+        raise ValueError(f"mu should be a vector of length {n}")
+    if b is None:
+        b = np.zeros((d, n))
+    else:
+        b = np.asanyarray(b, dtype=float)
+        if b.shape != (d, n):
+            raise ValueError(f"b should have shape {(d, n)}" if d > 1 else f"b should be a vector of length {n}")
+    c = np.broadcast_to(np.asanyarray(c, dtype=float), (d,))
+    if cov is None:
+        L = np.eye(n)
+    else:
+        cov = np.atleast_2d(np.asanyarray(cov, dtype=float))
+        if cov.shape != (n, n):
+            raise ValueError(f"cov should be a {n}x{n} matrix")
+        if not np.allclose(cov, cov.T):
+            raise ValueError("cov should be symmetric")
+        s, V = np.linalg.eigh(cov)
+        if s.min() < -1e-10 * max(s.max(), 1):
+            raise ValueError("cov should be positive semidefinite")
+        L = V * np.sqrt(np.clip(s, 0, None))
+    At = np.einsum("ji,kjl,lm->kim", L, A, L)
+    a = (2 * np.einsum("kij,j->ki", A, mu) + b) @ L
+    gamma = np.einsum("i,kij,j->k", mu, A, mu) + b @ mu + c
+    return At, a, gamma
+
+
+def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
+    r"""
+    Joint distribution of several quadratic forms in the same normal vector,
+    :math:`Q_k=x^TA_kx+b_k^Tx+c_k`, :math:`k=1,\ldots,d`, with :math:`x\sim N(\mu,\Sigma)`.
+
+    Standardized as in :func:`quadratic_form`, :math:`Q_k=w^T\tilde A_kw+a_k^Tw+\gamma_k` with
+    :math:`w\sim N(0,I)`. With :math:`M=\sum_k\tau_k\tilde A_k` and
+    :math:`v=\sum_k\tau_ka_k`, the cgf is exact and in closed form,
+
+    .. math::
+        K(\tau) = \tau^T\gamma - \frac{1}{2}\log\det(I-2M) + \frac{1}{2}v^T(I-2M)^{-1}v,
+
+    finite where :math:`I-2M` is positive definite, a convex set. Unless the
+    :math:`\tilde A_k` commute, there is no joint eigendecomposition, but with
+    :math:`G=(I-2M)^{-1}`, :math:`B_k=G\tilde A_k`, :math:`u=Gv`,
+    :math:`z_k=a_k+2\tilde A_ku` and :math:`y_k=Gz_k`, the derivatives are
+
+    .. math::
+        \partial_iK &= \gamma_i + \mathrm{tr}\,B_i + a_i^Tu + u^T\tilde A_iu, \\
+        \partial_{ij}K &= 2\,\mathrm{tr}(B_iB_j) + z_i^Ty_j, \\
+        \partial_{ijk}K &= 4\left[\mathrm{tr}(B_iB_jB_k)+\mathrm{tr}(B_iB_kB_j)\right]
+        + 2\left[y_j^T\tilde A_iy_k + y_i^T\tilde A_ky_j + y_i^T\tilde A_jy_k\right],
+
+    and the cumulants follow at :math:`\tau=0`, where :math:`G=I`, :math:`u=0` and
+    :math:`z_k=y_k=a_k`. No domain is declared: the cgf evaluates to NaN where :math:`I-2M`
+    is not positive definite. Each evaluation costs :math:`O(n^3)`.
+
+    The main use is a ratio :math:`Q_1/Q_2` with :class:`RatioSaddlePointApprox`, see
+    :meth:`RatioSaddlePointApprox.from_quadratic_forms`. If the forms are sums over
+    independent observations, build the cgf of one observation and pass it to
+    :func:`multivariate_sample_mean`: a ratio of sums is a ratio of means, and the matrices
+    stay small.
+
+    Parameters
+    ----------
+    A : array_like
+        Stack of :math:`d` square matrices, shape ``(d, n, n)``; only the symmetric parts
+        matter.
+    mu : array_like, optional
+        Mean of :math:`x`. Default is zero.
+    cov : array_like, optional
+        Covariance matrix of :math:`x`, symmetric positive semidefinite. Default is the
+        identity.
+    b : array_like, optional
+        The vectors of the linear terms, shape ``(d, n)``. Default is zero.
+    c : array_like, optional
+        The constants, length ``d``. Default is zero.
+
+    Returns
+    -------
+    MultivariateCumulantGeneratingFunction
+        The cgf of :math:`(Q_1,\ldots,Q_d)`, with analytic derivatives and cumulants.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> cgf = spa.multivariate_quadratic_form([np.diag([1.0, 0.0]), np.eye(2)])
+    >>> cgf.dK0.tolist(), cgf.d2K0.tolist()
+    ([1.0, 2.0], [[2.0, 2.0], [2.0, 4.0]])
+
+    See ``examples/example_ratio_quadratic_forms.py``.
+
+    References
+    ----------
+    [1] Butler (2007) - Saddlepoint Approximations with Applications, Section 12.1.6
+    [2] Broda, Kan (2016) - On distributions of ratios
+    """
+    A = np.asanyarray(A, dtype=float)
+    if A.ndim == 2:
+        A = A[None]
+    d = A.shape[0]
+    At, a, gamma = _rotate_quadratic_forms(A, mu, cov, b, np.zeros(d) if c is None else c)
+    n = At.shape[-1]
+    # A form whose matrix and linear term are zero up to rounding is a constant
+    scale = max(np.max(np.abs(At), initial=0), np.max(np.abs(a), initial=0))
+    for k in range(d):
+        if max(np.max(np.abs(At[k]), initial=0), np.max(np.abs(a[k]), initial=0)) <= (
+            1e-12 * scale
+        ):
+            raise ValueError(f"Quadratic form {k} is degenerate: it is a constant")
+    eye = np.eye(n)
+
+    def solve(t):
+        r"""Eigenvalues of :math:`I-2M`, the domain mask, :math:`G` and :math:`u`."""
+        t = np.asanyarray(t, dtype=float)
+        e, V = np.linalg.eigh(eye - 2 * np.einsum("...k,kij->...ij", t, At))
+        ok = np.all(e > 0, axis=-1)
+        e = np.where(ok[..., None], e, 1.0)
+        G = np.einsum("...ij,...j,...kj->...ik", V, 1 / e, V)
+        u = np.einsum("...ij,...j->...i", G, t @ a)
+        return t, ok, e, G, u
+
+    def derivatives(t):
+        _, ok, _, G, u = solve(t)
+        B = np.einsum("...ij,kjl->...kil", G, At)
+        z = a + 2 * np.einsum("kij,...j->...ki", At, u)
+        y = np.einsum("...ij,...kj->...ki", G, z)
+        return ok, u, B, z, y
+
+    def K(t):
+        t, ok, e, _, u = solve(t)
+        val = -np.sum(np.log(e), axis=-1) / 2 + np.einsum("...i,...i->...", t @ a, u) / 2
+        return np.where(ok, val, np.nan)
+
+    def dK(t):
+        ok, u, B, _, _ = derivatives(t)
+        val = (
+            np.einsum("...kii->...k", B)
+            + np.einsum("ki,...i->...k", a, u)
+            + np.einsum("...i,kij,...j->...k", u, At, u)
+        )
+        return np.where(ok[..., None], val, np.nan)
+
+    def d2K(t):
+        ok, _, B, z, y = derivatives(t)
+        val = 2 * np.einsum("...kij,...lji->...kl", B, B) + np.einsum("...ki,...li->...kl", z, y)
+        return np.where(ok[..., None, None], val, np.nan)
+
+    def third(B, y):
+        tr3 = np.einsum("...iab,...jbc,...kca->...ijk", B, B, B)
+        yAy = np.einsum("...ja,iab,...kb->...ijk", y, At, y)  # y_j^T A_i y_k
+        return 4 * (tr3 + np.swapaxes(tr3, -1, -2)) + 2 * (
+            yAy + np.einsum("...ijk->...kji", yAy) + np.einsum("...ijk->...jik", yAy)
+        )
+
+    def d3K(t):
+        ok, _, B, _, y = derivatives(t)
+        return np.where(ok[..., None, None, None], third(B, y), np.nan)
+
+    return MultivariateCumulantGeneratingFunction(
+        K=K,
+        dK=dK,
+        d2K=d2K,
+        d3K=d3K,
+        dK0=np.einsum("kii->k", At),
+        d2K0=2 * np.einsum("kij,lji->kl", At, At) + a @ a.T,
+        d3K0=third(At, a),
+        dim=d,
+        loc=gamma,
     )
 
 

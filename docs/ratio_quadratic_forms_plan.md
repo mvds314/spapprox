@@ -1,6 +1,18 @@
 # Plan: ratios of quadratic forms in normal variables
 
-Status: plan. Step 2 of `docs/ratio_plan.md`.
+Status: done (`multivariate_quadratic_form`, `RatioSaddlePointApprox.from_quadratic_forms`,
+tests in `tests/test_quadratic_form.py`, `examples/example_ratio_quadratic_forms.py`). Step 2
+of `docs/ratio_plan.md`.
+
+Findings while implementing:
+
+- The `KL` NaNs are not a bug: Kolassa and Li (and Wang) evaluate the cgf of `(W, Y)` at the
+  projections `(s^, 0)` and `(0, t^ + r s^)` of the saddle point, and for quadratic forms these
+  lie outside the bounded domain for many `r`. Documented in `RatioSaddlePointApprox.cdf` and
+  the README; `"Kolassa"` stays the default.
+- No domain declaration was needed: NaN outside, as planned.
+- Durbin-Watson (`n = 20`): the cdf equals the one-form reduction to 1e-14 and Imhof within
+  2e-3; the density is within 2.1% of the derivative of Imhof's exact cdf.
 
 Goal: the joint cgf of several quadratic forms in the same normal vector,
 

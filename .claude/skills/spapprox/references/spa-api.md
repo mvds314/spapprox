@@ -391,6 +391,13 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
   `pdf = 0` and `P(W<0)` is 0 or 1 by the sign of the mean of `W`.
 - `ppf` widens a bracket around `E X / E Y` (or 0) and uses Brent's method; pass `bracket`
   for bounded supports.
+- `from_quadratic_forms(A, B, mu, cov, b, c)` (classmethod): the ratio of two quadratic forms
+  with the cgf of `multivariate_quadratic_form`. `_quadratic_form_sign` decides whether the
+  denominator has one sign (positive semidefinite rotated matrix, linear term in its range,
+  nonnegative minimum) and then sets `definite_pair=(np.inf, 1)` (or `(np.inf, 0)`).
+- `backend="KL"` and `"Wang"` evaluate the `(W, Y)` cgf at the projections `(s^, 0)` and
+  `(0, t^ + r s^)`, which can lie outside a bounded domain (quadratic forms): they return NaN
+  there. `"Kolassa"` needs only the saddle point.
 - Checks (tested): exact for normal pairs (pdf, cdf, also at `r0` and for zero means); equal
   to `EstimatingEquationSaddlePointApprox` with `S(r) = X - rY` for a positive denominator;
   Broda and Kan's Table 2 (sleep data, a definite pair) between the exact `P(R<r)` and
