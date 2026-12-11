@@ -36,7 +36,7 @@
   - [ ] Check out Holcbat, Sowell (2022) on the empirical saddlepoint estimator -> reformat pdf first
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
   - [ ] Work on distributions of quotients: `RatioSaddlePointApprox` done; the joint cgf of
-        two quadratic forms is open, see `docs/ratio_plan.md`
+        quadratic forms is planned in `docs/ratio_quadratic_forms_plan.md`
   - [ ] Add some examples and or exercises from Paolella (2007), also look at their Mixture example, and chapter 10
   - [ ] Butler, Wood (2004): look into truncated distributions
   - [ ] check out the Bayesian application in Davison, Mastropietro (2009)
