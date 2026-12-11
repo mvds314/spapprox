@@ -1213,15 +1213,23 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
   Infoscience). Chapter 5 ("Bootstrap distributions") was listed here as "saddlepoint
   approximation of the EDF"; its sections 5.1 and 5.3 (bootstrap of the mean, estimating
   equations, Huber M-estimates) are covered by `EstimatingEquationSaddlePointApprox`. Open:
-  - [ ] quadratic forms in normal variables (chapter 3; Kuonen 1999, Biometrika):
-        `Q = x^T A x`, `x ~ N(mu, Sigma)`, is a weighted sum of noncentral chi2 variables with a
-        closed-form cgf `K(t) = sum_i [-log(1 - 2 t l_i) / 2 + t l_i d_i^2 / (1 - 2 t l_i)]`, domain
-        `t < 1 / (2 max l_i)` (and the mirror bound for negative `l_i`). Mostly a factory
-        (`quadratic_form(A, mu, Sigma)`, plus `noncentral_chi2`). Applications: Durbin-Watson,
-        Box-Pierce / Ljung-Box, variance component tests, Cramer-von Mises / Anderson-Darling
-        (infinite weighted chi2 sums, truncated), delta-gamma VaR, and the nonparametric
-        regression tests of section 3.5. Ratios `P(Q1 / Q2 <= r) = P(Q1 - r Q2 <= 0)` give the
-        first quotient of random variables (README future work)
+  - [x] quadratic forms in normal variables (chapter 3; Kuonen 1999, Biometrika): done,
+        `noncentral_chi2`, `weighted_chi2` and `quadratic_form` (with a linear term), see
+        `docs/quadratic_forms_plan.md`; reproduces Tables 3.2-3.4. Kuonen's noncentral cgf is
+        misprinted. Example: `examples/example_quadratic_form.py` (also Durbin-Watson). Open:
+    - [ ] ratios `R = Q1 / Q2` with a positive denominator as a feature: the cdf by
+          `P(R <= r) = P(Q1 - r Q2 <= 0)` (one eigendecomposition per `r`, as in the example),
+          the density by Broda and Paolella (2011) eq. (32.55) / Lieberman (1994); Butler
+          section 12.1.6. Applications: Durbin-Watson, serial correlation (Daniels 1956),
+          Kuonen section 3.5 (nonparametric regression tests)
+    - [ ] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016)
+    - [ ] other applications: Box-Pierce / Ljung-Box, variance component tests,
+          Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
+          Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no
+          effect, Kuonen section 3.5.1 (`examples/example_test_no_effect.py`, on simulated
+          data: his Great Barrier Reef subsample is not listed); open: expected shortfall
+          (needs a saddle point partial expectation), section 3.5.2 (test for linearity)
+    - [ ] Imhof's exact method as a public function (now `tests/quadratic_form_data.py`)
   - [ ] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per
         resample count `r` of `x_j`), the plain saddle point approximation is unimodal. Use
@@ -1364,8 +1372,8 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
 - [ ] compare speed and robustness, e.g. close to the domain boundary and for dependent
       components, where our numerical derivatives are weakest
 - [ ] features they have and we lack: higher-order expansions, ratios and Studentized means
-      (`ratio_density`, `studentized_tailprob`), quadratic forms in normal variables, noncentral
-      chi-squared and Wishart cgfs, conditional distributions with more tail components
+      (`ratio_density`, `studentized_tailprob`), Wishart cgfs (quadratic forms in normal
+      variables and noncentral chi-squared: done), conditional distributions with more tail components
 - [ ] consider automatic differentiation instead of (or alongside) numdifftools/findiff for
       cgfs without analytic derivatives
 - [ ] features we have and they lack, worth highlighting in the README: estimating equations
