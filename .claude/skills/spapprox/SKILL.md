@@ -44,7 +44,7 @@ spapprox/
 +-- domain.py     (587 loc)   Domain: where K is finite
 +-- cgf_base.py  (1919 loc)   CGF base + Univariate/Multivariate classes  <- the heart
 +-- cgfs.py       (830 loc)   concrete distribution factories
-+-- spa.py        (799 loc)   the saddle point approximation classes
++-- spa.py       (4504 loc)   the saddle point approximation classes
 +-- bootstrap.py  (487 loc)   Monte Carlo conditional bootstrap, Booth, Hall & Wood (1992)
 `-- __init__.py               public API re-exports
 tests/            test_cgfs, test_mvar_cgfs, test_diff, test_domain, test_spa
@@ -55,7 +55,7 @@ Dependencies run strictly one way:
 `util / diff / domain -> cgf_base -> cgfs -> spa` (and `mvn -> kl -> spa`). Nothing in `diff.py` or
 `domain.py` knows about CGFs; keep it that way when adding code.
 
-Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the five
+Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the seven
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
 `multivariate_norm`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
@@ -236,6 +236,11 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
 - `MultivariateEstimatingEquationSaddlePointApprox(psi, x, weights, given=None)` --
   vector `tau`, weighted structure only: joint pdf, `fit_pdf` grid, marginal
   pdf/cdf/ppf, `mean`, `cov`.
+- `RatioSaddlePointApprox(cgf, definite_pair=None)` -- ratio `X / Y` from the bivariate
+  cgf of `(X, Y)`, denominator of either sign (Broda and Kan, 2016). The cdf is assembled
+  from existing cdfs, `P(W<0) + P(Y<0) - 2 P(W<0, Y<0)` with `W = X - rY`; the density is
+  its own formula. Needs `definite_pair=(beta, delta)` when `K` has no minimum (e.g. a
+  positive denominator: `(np.inf, 1)`). Not a `SaddlePointApprox` subclass: `R` has no cgf.
 
 `cdf` has two interchangeable backends selected by `backend=`: `"LR"`
 (Lugannani-Rice, the default) and `"BN"` (Barndorff-Nielsen). Both are singular

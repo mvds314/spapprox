@@ -26,7 +26,7 @@
   - [ ] Broda, Paolella (2011)
     - [ ] Check the partial expectations in Broda, Paolella (2011)
     - [ ] check student t exmaple 3
-    - [ ] Check the quadratic forms (in Gaussian variables)
+    - [x] Check the quadratic forms (in Gaussian variables): done, see `docs/quadratic_forms_plan.md`
     - [ ] Reproduce risk factors example
   - [ ] Sort out extended empirical saddlepoint approximation
     - [ ] How does it work?
@@ -35,7 +35,8 @@
   - [ ] Check Gatto, Jammalamadaka (2006) for approximating the distribution of spacing
   - [ ] Check out Holcbat, Sowell (2022) on the empirical saddlepoint estimator -> reformat pdf first
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
-  - [ ] Work on distributions of quotients
+  - [ ] Work on distributions of quotients: `RatioSaddlePointApprox` done; the joint cgf of
+        two quadratic forms is open, see `docs/ratio_plan.md`
   - [ ] Add some examples and or exercises from Paolella (2007), also look at their Mixture example, and chapter 10
   - [ ] Butler, Wood (2004): look into truncated distributions
   - [ ] check out the Bayesian application in Davison, Mastropietro (2009)
@@ -43,7 +44,12 @@
   - [ ] Chekc Kuonen 2005 for more advanced bootstrapping
   - [ ] Check Schennach (2005) for another Bayesian application
   - [ ] Sort out: Holcblat (2018) - On the empirical saddlepoint approximation with application to asset pricing
-  - [ ] Sort out: Broda, Kan - On the distribution of ratios
+  - [x] Sort out: Broda, Kan - On the distribution of ratios: skill `broda-kan-ratios`, and
+        `RatioSaddlePointApprox`, see `docs/ratio_plan.md`
+  - [ ] `EstimatingEquationSaddlePointApprox.cdf`/`pdf`/`ppf` lose the pandas type: they
+        build the `PandasWrapper` after `np.asarray` (fixed in `RatioSaddlePointApprox`)
+  - [ ] Detect a definite pair and its `beta` in `RatioSaddlePointApprox`, at least for
+        `multivariate_empirical` (a linear program on the data)
   - [ ] Reproduce Kuonen 2001 with package
 
 # Bug backlog
@@ -1222,7 +1228,9 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           the density by Broda and Paolella (2011) eq. (32.55) / Lieberman (1994); Butler
           section 12.1.6. Applications: Durbin-Watson, serial correlation (Daniels 1956),
           Kuonen section 3.5 (nonparametric regression tests)
-    - [ ] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016)
+    - [x] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016),
+          `RatioSaddlePointApprox`; the joint cgf of `(Q1, Q2)` is still open, see
+          `docs/ratio_plan.md`
     - [ ] other applications: Box-Pierce / Ljung-Box, variance component tests,
           Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
           Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no
