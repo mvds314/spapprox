@@ -93,6 +93,9 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 - **Univariate approximations** (`UnivariateSaddlePointApprox`): pdf, cdf (Lugannani-Rice or
   Barndorff-Nielsen) and ppf. `UnivariateSaddlePointApproxMean` approximates the
   distribution of a sample mean.
+- **Risk measures:** `partial_expectation` approximates `E[X 1{X <= x}]` (or the upper tail)
+  following Martin (2006) or Butler and Wood (2004), and `expected_shortfall(q)` the
+  expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`.
 - **Discrete (lattice) variables:** pass the span of the lattice, e.g. `cdf(x, delta=1)` or
   `pdf(x, delta=1)`, for the continuity-corrected cdf or the probability mass function.
 - **Multivariate approximations** (`MultivariateSaddlePointApprox`,
@@ -194,7 +197,9 @@ needs `statsmodels`.
 | [`example_quadratic_form.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_quadratic_form.py) | quadratic forms in normal variables (Kuonen, 1999) and the Durbin-Watson statistic |
 | [`example_ratio_quadratic_forms.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ratio_quadratic_forms.py) | ratios of quadratic forms: the Durbin-Watson density and an instrumental variables estimator with a weak instrument |
 | [`example_ratio.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ratio.py) | ratios with a denominator of either sign: a bootstrapped ratio of means and generalized confidence intervals (Broda and Kan, 2016) |
-| [`example_delta_gamma_var.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_delta_gamma_var.py) | delta-gamma Value-at-Risk of an option portfolio (a quadratic form with a linear term) |
+| [`example_delta_gamma_var.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_delta_gamma_var.py) | delta-gamma Value-at-Risk and expected shortfall of an option portfolio (a quadratic form with a linear term) |
+| [`example_expected_shortfall.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_expected_shortfall.py) | partial expectation and expected shortfall of a quadratic portfolio with one risk factor, against exact values (Broda and Paolella, 2012) |
+| [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor (Kwok and Zheng, 2018) |
 | [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |
 | [`example_Wang1990.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Wang1990.py), [`example_Kolassa2003.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Kolassa2003.py) | bivariate and multivariate cdf, reproducing published tables |
@@ -241,6 +246,10 @@ needs `statsmodels`.
 - Booth, J. G. and Butler, R. W. (1990). Randomization distributions and saddlepoint
   approximations in generalized linear models. *Biometrika*, 77, 787-796.
 - Broda, S. A. and Kan, R. (2016). On distributions of ratios. *Biometrika*, 103, 205-218.
+- Broda, S. A. and Paolella, M. S. (2012). Saddlepoint approximations: a review and some new
+  applications. In *Handbook of Computational Statistics*, 2nd ed., Springer, 953-983.
+- Butler, R. W. and Wood, A. T. A. (2004). Saddlepoint approximation for moment generating
+  functions of truncated random variables. *Annals of Statistics*, 32, 2712-2730.
 - Butler, R. W. (2007). *Saddlepoint Approximations with Applications*. Cambridge University
   Press.
 - Daniels, H. E. (1983). Saddlepoint approximations for estimating equations. *Biometrika*,
@@ -248,6 +257,9 @@ needs `statsmodels`.
 - Fasiolo, M., Wood, S. N., Hartig, F. and Bravington, M. V. (2018). An extended empirical
   saddlepoint approximation for intractable likelihoods. *Electronic Journal of Statistics*,
   12(1), 1544-1578.
+- Huang, X., Oosterlee, C. W. and van der Weide, J. A. M. (2007). Higher-order saddlepoint
+  approximations in the Vasicek portfolio credit loss model. *Journal of Computational
+  Finance*, 11(1), 93-113.
 - Imhof, J. P. (1961). Computing the distribution of quadratic forms in normal variables.
   *Biometrika*, 48, 419-426.
 - Kolassa, J. E. (1996). Higher-order approximations to conditional distribution functions.
@@ -258,8 +270,12 @@ needs `statsmodels`.
   probability and conditional inference. *Bernoulli*, 16, 1191-1207.
 - Kuonen, D. (1999). Saddlepoint approximations for distributions of quadratic forms in
   normal variables. *Biometrika*, 86, 929-935.
+- Kwok, Y. K. and Zheng, W. (2018). *Saddlepoint Approximation Methods in Financial
+  Engineering*. SpringerBriefs in Quantitative Finance, Springer.
 - Lugannani, R. and Rice, S. (1980). Saddle point approximation for the distribution of the
   sum of independent random variables. *Advances in Applied Probability*, 12, 475-490.
+- Martin, R. (2006). The saddlepoint method and portfolio optionalities. *Risk*, December,
+  93-95.
 - Skovgaard, I. M. (1987). Saddlepoint expansions for conditional distributions. *Journal of
   Applied Probability*, 24, 875-887.
 - Wang, S. (1990). Saddlepoint approximations for bivariate distributions. *Journal of

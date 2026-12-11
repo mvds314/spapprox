@@ -150,6 +150,9 @@ class SaddlePointApprox(ABC):
     # in which cdf approximations are interpolated rather than evaluated directly.
     # The direct formulas suffer from catastrophic cancellation as t -> 0.
     _cdf_singular_width = 1e-2
+    # The same for the Butler-Wood correction of the partial expectation, which cancels
+    # to a higher order (1 / t^2), so it gets a wider window.
+    _pe_singular_width = 5e-2
 
     def __init__(self, cgf, pdf_normalization=None):
         assert isinstance(
@@ -406,23 +409,38 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             u = self._lattice_u(t, delta, correction)
             return sps.norm.cdf(w + np.log(u / w) / w)
 
+    def _singular_width(self, width):
+        r"""
+        Half-width in :math:`t` of the window around :math:`t=0` that is interpolated:
+        ``width`` in standardized units :math:`t\sqrt{K''(0)}`, divided by
+        :math:`\max(1, |\rho_3|)` with :math:`\rho_3=K'''(0)/K''(0)^{3/2}`. The expansions
+        around :math:`t=0` are in powers of :math:`\rho_3 t\sqrt{K''(0)}`, so a very skewed
+        variable leaves the singular region much sooner, and a window in standardized units
+        alone can reach far into its tail.
+        """
+        rho3 = self.cgf.d3K0 / np.power(self.cgf.d2K0, 3 / 2)
+        return width / np.sqrt(self.cgf.d2K0) / max(1.0, abs(rho3))
+
     def _interpolate_cdf_near_zero(self, formula, x, t, limit):
         r"""
         Evaluate ``formula(x, t)``, but replace values with :math:`|t|<h` by quadratic
         interpolation through :math:`(-h, F(-h))`, :math:`(0, \text{limit})` and
         :math:`(h, F(h))`, where :math:`F` is the formula as a function of :math:`t`
-        and :math:`h` is ``_cdf_singular_width`` in standardized units.
+        and :math:`h` is ``_cdf_singular_width``, see :meth:`_singular_width`.
         """
         x, t = np.asanyarray(x), np.asanyarray(t)
         retval = formula(x, t)
-        h = self._cdf_singular_width / np.sqrt(self.cgf.d2K0)
+        h = self._singular_width(self._cdf_singular_width)
         near = np.abs(t) < h
         if np.any(near):
             nodes = np.array([-h, h])
             fm, fp = formula(self.cgf.dK(nodes), nodes)
-            interp = (
-                limit + (fp - fm) / (2 * h) * t + (fp - 2 * limit + fm) / (2 * h**2) * np.square(t)
-            )
+            with np.errstate(invalid="ignore"):  # NaN at the nodes gives NaN, then fillna
+                interp = (
+                    limit
+                    + (fp - fm) / (2 * h) * t
+                    + (fp - 2 * limit + fm) / (2 * h**2) * np.square(t)
+                )
             retval = np.where(near, interp, retval)
         return retval
 
@@ -660,6 +678,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     t0 = np.asanyarray(t0)[~edge]
                 out[~edge] = self.ppf(q[~edge], fillna=fillna, t0=t0, ttol=ttol, **kwargs)
             return out
+        return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, **kwargs))
+
+    def _ppf_t(self, q, t0=None, ttol=1e-4, **kwargs):
+        r"""
+        Saddle point :math:`t` of the quantile, the solution of :math:`\hat F(K'(t))=q`, for
+        ``q`` strictly between 0 and 1, see :meth:`ppf`.
+        """
+        q = np.asanyarray(q)
         if hasattr(self, "_cdf_cache") and hasattr(self, "_ppf_t_cache"):
             t = np.interp(q, self._cdf_cache, self._ppf_t_cache)
         else:
@@ -753,9 +779,226 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     t = np.asanyarray(res.x)
                 else:
                     t = np.asanyarray(
-                        [self.ppf(qq, t0=None if t0 is None else t0[i]) for i, qq in enumerate(q)]
+                        [
+                            self._ppf_t(qq, t0=None if t0 is None else t0[i])
+                            for i, qq in enumerate(q)
+                        ]
                     )
-        return self.cgf.dK(t)
+        return t
+
+    def partial_expectation(
+        self, x=None, t=None, tail="lower", backend="Martin", fillna=np.nan, **solver_kwargs
+    ):
+        r"""
+        Saddle point approximation of the partial expectation
+        :math:`G(x)=\mathbb{E}[X 1_{X\leq x}]` (``tail="lower"``) or
+        :math:`H(x)=\mathbb{E}[X 1_{X>x}]=\mu-G(x)` (``tail="upper"``), with
+        :math:`\mu=K'(0)`.
+
+        The first-order approximation of Martin (2006), Broda and Paolella (2011), (32.19), is
+
+        .. math::
+            \hat G(x) = \mu\Phi(w) + \phi(w)\left(\frac{\mu}{w}-\frac{x}{u}\right)
+            = \mu \hat F(x) - \phi(w)\frac{x-\mu}{u},
+
+        with :math:`w`, :math:`u` and the Lugannani-Rice cdf :math:`\hat F` as in :meth:`cdf`.
+        It is exact for the normal distribution. The second form shows that the only
+        singularity at :math:`t=0` is that of the cdf, while :math:`(x-\mu)/u` tends to
+        :math:`\sqrt{K''(0)}`. The upper tail uses :math:`1-\hat F(x)` instead of
+        :math:`\hat F(x)` and the opposite sign of the second term.
+
+        The approximation of Butler and Wood (2004), Broda and Paolella (2011), (32.20),
+        ``backend="BW"``, adds a correction:
+
+        .. math::
+            \tilde G(x) = \hat G(x) + \phi(w)\left(\frac{x-\mu}{w^3} - \frac{1}{tu}\right),
+
+        and :math:`\tilde H(x) = \hat H(x) - \phi(w)(\ldots)` for the upper tail, Kwok and
+        Zheng (2018), (5.22c). Formally it is of first order as well, but it is often as
+        accurate as the second-order approximation, see Broda and Paolella (2011), Section
+        32.6. Its correction has a finite limit at :math:`t=0` that depends on the fourth
+        cumulant, so near :math:`t=0` it is interpolated by a cubic through
+        :math:`t=\pm h,\pm 2h`, with :math:`h` given by ``_pe_singular_width`` in standardized
+        units.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            The values at which to evaluate the partial expectation.
+        t : array_like, optional (either x or t must be provided)
+            Solution of the saddle point equation. If not provided, it will be computed using
+            numerical root finding.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`\mathbb{E}[X 1_{X\leq x}]`, ``"upper"`` for
+            :math:`\mathbb{E}[X 1_{X>x}]`. The upper tail is computed directly, without
+            cancellation in :math:`\mu-G(x)` far in the right tail.
+        backend : str, optional
+            ``"Martin"`` (default) for (32.19), ``"BW"`` for the Butler and Wood (2004)
+            version (32.20).
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        float or array_like
+            The approximate partial expectation, of the container type of ``x``.
+
+        Notes
+        -----
+        Only continuous variables are supported. Kwok and Zheng (2018), Section 5.2.3, apply
+        the continuous formulas to lattice valued portfolio losses with good results.
+
+        Summaries of (32.19) circulate with errors: we found it given as
+        :math:`\mu\Phi(w)+\phi(w)(w-x)/u`, :math:`\mu\Phi(w)+\phi(w)(w/u-\mu/u)` and
+        :math:`\mu\Phi(w)+\phi(w)(w\mu/u-x/u)`, and the exact formula (32.18) with
+        :math:`M'(0)/(2\pi)` instead of :math:`M'(0)/2`. None of these reduce to the exact
+        normal result. Broda and Paolella (2011), p. 960, print both correctly. The form used
+        here agrees with Kwok and Zheng (2018), (5.22a), and is exact for the normal
+        distribution, which the tests check.
+
+        References
+        ----------
+        [1] Martin (2006) - The saddlepoint method and portfolio optionalities. Risk Magazine.
+
+        [2] Butler, Wood (2004) - Saddlepoint approximation for moment generating functions of
+            truncated random variables. The Annals of Statistics.
+
+        [3] Broda, Paolella (2011) - Saddlepoint approximations: a review and some new
+            applications. Handbook of Computational Statistics, Section 32.3.
+
+        [4] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.1.
+        """
+        assert x is not None or t is not None
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend not in ("Martin", "BW"):
+            raise ValueError("backend must be either 'Martin' or 'BW'")
+        if x is None:
+            x = self.cgf.dK(t)
+        elif t is None:
+            t = self._dK_inv(x, **solver_kwargs)
+        wrapper = PandasWrapper(x)
+        y = self._partial_expectation(np.asanyarray(x), np.asanyarray(t), tail, backend)
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def _partial_expectation(self, x, t, tail="lower", backend="Martin"):
+        mu = self.cgf.dK0
+        sigma = np.sqrt(self.cgf.d2K0)
+        limit = self._cdf_limit_term() / np.sqrt(2 * np.pi)
+        sign = 1 if tail == "lower" else -1
+
+        def w_u(x, t):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
+                return w, t * np.sqrt(self.cgf.d2K(t))
+
+        def prob(x, t):  # Lugannani-Rice cdf or survival function
+            w, u = w_u(x, t)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - 1 / u)
+
+        def ratio(x, t):  # (x - mu) / u
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return (x - mu) / w_u(x, t)[1]
+
+        with np.errstate(invalid="ignore"):
+            phi = sps.norm.pdf(w_u(x, t)[0])
+        p = self._interpolate_cdf_near_zero(prob, x, t, 1 / 2 + sign * limit)
+        r = self._interpolate_cdf_near_zero(ratio, x, t, sigma)
+        with np.errstate(invalid="ignore"):
+            retval = mu * p - sign * phi * r
+        if backend == "BW":
+
+            def correction(x, t):
+                w, u = w_u(x, t)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    return (x - mu) / w**3 - 1 / (t * u)
+
+            c = self._interpolate_near_zero_cubic(correction, x, t)
+            with np.errstate(invalid="ignore"):
+                retval = retval + sign * phi * c
+        return retval
+
+    def _interpolate_near_zero_cubic(self, formula, x, t):
+        r"""
+        Evaluate ``formula(x, t)``, but replace values with :math:`|t|<2h` by the cubic through
+        the values at :math:`t=\pm h,\pm 2h`, where :math:`h` is ``_pe_singular_width``, see
+        :meth:`_singular_width`. For a formula whose limit at :math:`t=0` is not readily
+        available.
+        """
+        retval = formula(x, t)
+        h = self._singular_width(self._pe_singular_width)
+        near = np.abs(t) < 2 * h
+        if np.any(near):
+            nodes = np.array([-2, -1, 1, 2]) * h
+            values = formula(self.cgf.dK(nodes), nodes)
+            if np.all(np.isfinite(values)):
+                coef = np.polyfit(nodes / h, values, 3)
+            else:
+                coef = np.full(4, np.nan)
+            retval = np.where(near, np.polyval(coef, t / h), retval)
+        return retval
+
+    @type_wrapper(xloc=1)
+    def expected_shortfall(
+        self, q, tail="upper", backend="Martin", fillna=np.nan, t0=None, ttol=1e-4, **kwargs
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall at level ``q``.
+
+        For ``tail="upper"`` (default) :math:`X` is a loss, the value-at-risk is the quantile
+        :math:`\text{VaR}_q=F^{-1}(q)`, e.g., with :math:`q=0.99`, and
+
+        .. math::
+            \text{ES}_q = \mathbb{E}[X\mid X > \text{VaR}_q]
+            = \frac{\mathbb{E}[X 1_{X>\text{VaR}_q}]}{1-q},
+
+        Broda and Paolella (2011), (32.67), Kwok and Zheng (2018), (5.19a). For
+        ``tail="lower"`` :math:`X` is a return or profit, and
+        :math:`\text{ES}_q=\mathbb{E}[X\mid X\leq F^{-1}(q)]`, e.g., with :math:`q=0.01`. The
+        quantile is :meth:`ppf`, the tail expectation :meth:`partial_expectation`, both with
+        the saddle point of the quantile, so no extra root finding is needed.
+
+        Parameters
+        ----------
+        q : array_like
+            The levels, strictly between 0 and 1.
+        tail : str, optional
+            ``"upper"`` (default) or ``"lower"``, see above.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"BW"``, see :meth:`partial_expectation`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        t0, ttol, **kwargs
+            Passed on to the quantile solver, see :meth:`ppf`.
+
+        Returns
+        -------
+        float or array_like
+            The approximate expected shortfall.
+
+        References
+        ----------
+        [1] Martin (2006) - The saddlepoint method and portfolio optionalities. Risk Magazine.
+
+        [2] Broda, Paolella (2011) - Saddlepoint approximations: a review and some new
+            applications. Handbook of Computational Statistics, Section 32.6.
+
+        [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.
+        """
+        if not np.all((0 < q) & (q < 1)):
+            raise ValueError("q must lie strictly between 0 and 1")
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, **kwargs))
+        pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend)
+        y = pe / (1 - q) if tail == "upper" else pe / q
+        return np.where(np.isnan(y), fillna, y)
 
     def support(self):
         r"""
