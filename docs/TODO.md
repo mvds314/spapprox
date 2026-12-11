@@ -1224,8 +1224,11 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           Kuonen section 3.5 (nonparametric regression tests)
     - [ ] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016)
     - [ ] other applications: Box-Pierce / Ljung-Box, variance component tests,
-          Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated),
-          delta-gamma VaR (Kwok)
+          Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
+          Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no
+          effect, Kuonen section 3.5.1 (`examples/example_test_no_effect.py`, on simulated
+          data: his Great Barrier Reef subsample is not listed); open: expected shortfall
+          (needs a saddle point partial expectation), section 3.5.2 (test for linearity)
     - [ ] Imhof's exact method as a public function (now `tests/quadratic_form_data.py`)
   - [ ] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per
