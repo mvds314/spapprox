@@ -27,8 +27,11 @@ With `mu = K'(0)` and `w`, `u` as in the cdf:
 The upper tail `H(x) = E[X 1{X > x}]` is computed directly, with the LR survival function, to
 avoid the cancellation in `mu - G(x)` far in the right tail.
 
-The literature skills garble (32.19): `broda-paolella-review` gives `phi(w) (w / u - mu / u)`
-and `phi(w) (w - x) / u`. Kwok's (5.22a) and the normal case confirm the form above.
+The `broda-paolella-review` literature skill misstated (32.19) in three different ways
+(`phi(w) (w - x) / u`, `phi(w) (w / u - mu / u)`, `phi(w) (w mu / u - x / u)`) and (32.18)
+with `M'(0) / (2 pi)` for `M'(0) / 2`. The paper (p. 960) prints both correctly; Kwok's
+(5.22a) and the normal case confirm the form above. The skill is fixed, and the
+`partial_expectation` docstring warns about the wrong forms.
 
 ## API
 

@@ -850,6 +850,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         Only continuous variables are supported. Kwok and Zheng (2018), Section 5.2.3, apply
         the continuous formulas to lattice valued portfolio losses with good results.
 
+        Summaries of (32.19) circulate with errors: we found it given as
+        :math:`\mu\Phi(w)+\phi(w)(w-x)/u`, :math:`\mu\Phi(w)+\phi(w)(w/u-\mu/u)` and
+        :math:`\mu\Phi(w)+\phi(w)(w\mu/u-x/u)`, and the exact formula (32.18) with
+        :math:`M'(0)/(2\pi)` instead of :math:`M'(0)/2`. None of these reduce to the exact
+        normal result. Broda and Paolella (2011), p. 960, print both correctly. The form used
+        here agrees with Kwok and Zheng (2018), (5.22a), and is exact for the normal
+        distribution, which the tests check.
+
         References
         ----------
         [1] Martin (2006) - The saddlepoint method and portfolio optionalities. Risk Magazine.
