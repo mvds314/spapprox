@@ -24,10 +24,13 @@
         no longer accepts `lm`'s nonzero least-squares minimum as a saddle point
   - [ ] Conditioning syntax unclear, what do we condition on what
   - [ ] Broda, Paolella (2011)
-    - [ ] Check the partial expectations in Broda, Paolella (2011)
+    - [x] Check the partial expectations in Broda, Paolella (2011): `partial_expectation`
+          (Martin and Butler-Wood) and `expected_shortfall`, see `docs/expected_shortfall_plan.md`.
+          Open: the second-order version (needs `d4K`)
     - [ ] check student t exmaple 3
     - [x] Check the quadratic forms (in Gaussian variables): done, see `docs/quadratic_forms_plan.md`
-    - [ ] Reproduce risk factors example
+    - [x] Reproduce risk factors example: `examples/example_expected_shortfall.py` (Figs.
+          32.3-32.4)
   - [ ] Sort out extended empirical saddlepoint approximation
     - [ ] How does it work?
     - [ ] What is the relation with Bayesian statistics?
@@ -35,6 +38,10 @@
   - [ ] Check Gatto, Jammalamadaka (2006) for approximating the distribution of spacing
   - [ ] Check out Holcbat, Sowell (2022) on the empirical saddlepoint estimator -> reformat pdf first
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
+    - [x] VaR and CVaR of a credit portfolio, Table 5.1: `examples/example_credit_portfolio_es.py`
+          (Vasicek model, conditional on the factor)
+    - [ ] Table 5.2, CreditRisk+, Gordy's ES via the cgf `K + log K' - log K'(0)`, lattice ES
+          (5.23), copulas
   - [x] Work on distributions of quotients: `RatioSaddlePointApprox` and ratios of quadratic
         forms (`multivariate_quadratic_form`), see `docs/ratio_plan.md` and
         `docs/ratio_quadratic_forms_plan.md`
@@ -1235,8 +1242,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
           Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no
           effect, Kuonen section 3.5.1 (`examples/example_test_no_effect.py`, on simulated
-          data: his Great Barrier Reef subsample is not listed); open: expected shortfall
-          (needs a saddle point partial expectation), section 3.5.2 (test for linearity)
+          data: his Great Barrier Reef subsample is not listed) and expected shortfall
+          (`expected_shortfall`); open: section 3.5.2 (test for linearity)
     - [ ] Imhof's exact method as a public function (now `tests/quadratic_form_data.py`)
   - [ ] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per

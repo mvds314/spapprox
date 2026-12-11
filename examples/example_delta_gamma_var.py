@@ -8,15 +8,17 @@ order in the changes ``dS ~ N(0, Sigma)`` of the underlying prices,
 ``dV = delta^T dS + dS^T Gamma dS / 2``, with ``delta`` and ``Gamma`` the portfolio's
 Black-Scholes delta and gamma. The loss ``L = -dV`` is a quadratic form with a linear term,
 ``quadratic_form(A=-Gamma / 2, cov=Sigma, b=-delta)``, and the VaR at level ``alpha`` is its
-``alpha`` quantile, from ``ppf``.
+``alpha`` quantile, from ``ppf``, and the expected shortfall ``E[L | L > VaR]`` comes from
+``expected_shortfall``, here with the Butler and Wood (2004) partial expectation.
 
 Compared with Monte Carlo simulation of the same delta-gamma model, and with the delta-normal
 VaR that ignores ``Gamma``. The portfolio is short gamma, so its loss distribution has a long
 right tail that the delta-normal VaR misses.
 
 References: Broda and Paolella (2011), Saddlepoint approximations: a review and some new
-applications, Section 6; Kwok and Zheng (2018), Saddlepoint Approximation Methods in Financial
-Engineering.
+applications, Section 6; Butler and Wood (2004), Saddlepoint approximation for moment
+generating functions of truncated random variables; Kwok and Zheng (2018), Saddlepoint
+Approximation Methods in Financial Engineering.
 """
 
 import matplotlib.pyplot as plt
@@ -61,13 +63,24 @@ rng = np.random.default_rng(0)
 dS = rng.multivariate_normal(np.zeros(3), Sigma, size=1_000_000)
 L = -(dS @ delta + np.einsum("ij,j,ij->i", dS, gamma, dS) / 2)
 
-print(f"Mean loss {loss.mean:.2f}, standard deviation {loss.std:.2f} (Monte Carlo: {L.mean():.2f}, {L.std():.2f})")
-print(f"{'alpha':>6} {'saddle point':>13} {'Monte Carlo':>12} {'delta-normal':>13}")
+print(
+    f"Mean loss {loss.mean:.2f}, standard deviation {loss.std:.2f} (Monte Carlo: {L.mean():.2f}, {L.std():.2f})"
+)
+sd_dn = np.sqrt(delta @ Sigma @ delta)
+print(f"{'':6} {'VaR':>36} | {'ES':>36}")
+header = f"{'saddle point':>12} {'Monte Carlo':>11} {'delta-normal':>12}"
+print(f"{'alpha':>6} {header} | {header}")
 for alpha in [0.95, 0.99, 0.999]:
     var_spa = approx.ppf(alpha)
     var_mc = np.quantile(L, alpha)
-    var_dn = np.sqrt(delta @ Sigma @ delta) * sps.norm.ppf(alpha)
-    print(f"{alpha:6.3f} {var_spa:13.2f} {var_mc:12.2f} {var_dn:13.2f}")
+    var_dn = sd_dn * sps.norm.ppf(alpha)
+    es_spa = approx.expected_shortfall(alpha, backend="BW")
+    es_mc = L[L > var_mc].mean()
+    es_dn = sd_dn * sps.norm.pdf(sps.norm.ppf(alpha)) / (1 - alpha)
+    print(
+        f"{alpha:6.3f} {var_spa:12.2f} {var_mc:11.2f} {var_dn:12.2f}"
+        f" | {es_spa:12.2f} {es_mc:11.2f} {es_dn:12.2f}"
+    )
 
 fig, ax = plt.subplots(facecolor="w")
 x = np.linspace(np.quantile(L, 0.001), np.quantile(L, 0.9995), 200)
