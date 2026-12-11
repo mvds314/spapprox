@@ -114,6 +114,10 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   `MultivariateEstimatingEquationSaddlePointApprox`): the distribution of the root of a
   randomly weighted estimating equation (Daniels, 1983; Booth and Butler, 1990). This covers
   the multinomial and Dirichlet bootstrap, the delete-m jackknife and permutation tests.
+- **Ratios** (`RatioSaddlePointApprox`): the density, cdf and quantiles of a ratio `X / Y`
+  from the joint cgf of `(X, Y)`, also when the denominator takes both signs (Broda and Kan,
+  2016), e.g., a bootstrapped ratio of means or a generalized confidence interval for a ratio
+  of regression coefficients. Exact for normal `(X, Y)`.
 
 ### Available cgfs
 
@@ -186,6 +190,7 @@ needs `statsmodels`.
 | [`example_jackknife_estimating_equation.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_jackknife_estimating_equation.py) | delete-m jackknife |
 | [`example_permutation_one_sample.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_permutation_one_sample.py), [`example_permutation_two_sample.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_permutation_two_sample.py) | permutation tests |
 | [`example_quadratic_form.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_quadratic_form.py) | quadratic forms in normal variables (Kuonen, 1999) and the Durbin-Watson statistic |
+| [`example_ratio.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ratio.py) | ratios with a denominator of either sign: a bootstrapped ratio of means and generalized confidence intervals (Broda and Kan, 2016) |
 | [`example_delta_gamma_var.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_delta_gamma_var.py) | delta-gamma Value-at-Risk of an option portfolio (a quadratic form with a linear term) |
 | [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |
@@ -204,9 +209,11 @@ needs `statsmodels`.
   derivative with `numdifftools` differentiates numerically twice and is slow.
 - The pdf is normalized by numerical integration by default, which can be expensive. Pass
   `normalize_pdf=False`, or a known `pdf_normalization` to the constructor, to avoid it.
-- The distribution of a quotient of random variables is not implemented yet. A ratio of
-  quadratic forms with a positive denominator reduces to a quadratic form, see
-  `example_quadratic_form.py`.
+- Ratios need the joint cgf of numerator and denominator. There is no factory yet for the
+  joint cgf of two quadratic forms, see `docs/ratio_plan.md`; a ratio of quadratic forms with
+  a positive denominator reduces to a quadratic form, see `example_quadratic_form.py`.
+- For a definite pair (some `X - beta Y` of one sign, e.g., a positive denominator),
+  `RatioSaddlePointApprox` needs `beta` from the user; it does not detect it.
 
 ## Related software
 
@@ -229,6 +236,7 @@ needs `statsmodels`.
   standardized signed log likelihood ratio. *Biometrika*, 73, 307-322.
 - Booth, J. G. and Butler, R. W. (1990). Randomization distributions and saddlepoint
   approximations in generalized linear models. *Biometrika*, 77, 787-796.
+- Broda, S. A. and Kan, R. (2016). On distributions of ratios. *Biometrika*, 103, 205-218.
 - Butler, R. W. (2007). *Saddlepoint Approximations with Applications*. Cambridge University
   Press.
 - Daniels, H. E. (1983). Saddlepoint approximations for estimating equations. *Biometrika*,

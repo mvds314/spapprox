@@ -1,6 +1,20 @@
 # Plan: distributions of ratios
 
-Status: plan.
+Status: step 1 done (`RatioSaddlePointApprox`, `tests/test_ratio.py`,
+`examples/example_ratio.py`); step 2 (`bivariate_quadratic_form`) open.
+
+Findings while implementing:
+
+- The sleep data bootstrap distribution has atoms (`P(R = 0) = 0.3%`), so "exact" depends on
+  `<` versus `<=`. Enumerated in integer arithmetic, the approximation lies between
+  `P(R < r)` and `P(R <= r)` at every `r` of Table 2. The paper's exact column falls in the same
+  gaps.
+- With Lugannani-Rice univariate terms the estrogen interval is `(0.1348, 0.3622)`, equal to
+  Monte Carlo with the printed inputs to four digits; Cox's is `(-3.338, 15.659)` against the
+  paper's exact `(-3.310, 15.680)` (the paper's own approximation gave `(-2.240, 15.370)`).
+- `UnivariateCumulantGeneratingFunction.dK_inv` raises a bare `Exception` after about 0.4 s
+  when 0 lies outside the support; the class uses its own bracketing root finder for the
+  monotone 1-d equations instead.
 
 Goal: the density, cdf and quantiles of a ratio `R = X / Y` from the joint cgf of `(X, Y)`,
 also when the denominator takes both signs (the Fieller-Creasy setting), following Broda and
