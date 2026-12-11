@@ -21,6 +21,8 @@ MultivariateEstimatingEquationSaddlePointApprox   (standalone, vector tau)
 - [Speeding things up: infer_t_range, fit_*, clear_cache](#speeding-things-up-infer_t_range-fit_-clear_cache)
 - [Sample mean](#sample-mean)
 - [Multivariate and bivariate](#multivariate-and-bivariate)
+- [Estimating equations](#estimating-equations)
+- [Ratios](#ratios)
 
 ## The base class
 
@@ -360,3 +362,36 @@ $$f(\tau) \approx \Big|\det \textstyle\sum_i K_W'(a_i)\,\partial\psi_i/\partial\
   `marginal_cdf`, `marginal_ppf`, `mean` and `cov` use the table.
 - Checks (tested): `p=1` equals the scalar class's unnormalized pdf; the vector mean under
   Poisson weights given $n$ equals the multivariate empirical-mean density (the cut).
+
+## Ratios
+
+`RatioSaddlePointApprox(cgf, definite_pair=None)` approximates the distribution of
+`R = X / Y` from the bivariate cgf of `(X, Y)` (numerator first), following Broda and Kan
+(2016); plan and checks in `docs/ratio_plan.md`. For a ratio of means pass the cgf of the
+means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
+
+- **cdf**: Lemma 2, `P(R<r) = P(W<0) + P(Y<0) - 2 P(W<0, Y<0)`, `W = X - rY`. The two
+  univariate terms are `UnivariateSaddlePointApprox.cdf` (`univariate_backend`, LR or BN)
+  of `cgf.ldot([1, -r])` and `cgf.ldot([0, 1])`, the joint one
+  `BivariateSaddlePointApprox(cgf.ldot([[1, -r], [0, 1]])).cdf(t=(s^, t^ + r s^))`
+  (`backend`, Kolassa by default, as in the paper's Theorem 5). The outer saddle point
+  `(s^, t^)`, `K'(s^, t^) = 0`, does not depend on `r` and is cached (`_outer`), so no
+  2-d root finding happens per `r`.
+- **pdf**: Theorem 3, eq. (17): Daniels' density times a correction for `P(Y<0) > 0`, with
+  the limit (18) at the removable singularity `r0 = -t^/s^` (switch at
+  `|w^| < _singularity_tol`) and (19) for zero means. Not normalized by default.
+- **Definite pairs**: if some `X - beta Y` has one sign almost surely, `K` has no minimum and
+  `cgf.dK_inv(0)` returns NaN; without `definite_pair=(beta, delta)` this raises a
+  `ValueError` that explains it. With it, Lemma 1 uses only the univariate terms and the pdf
+  is `|Daniels|`. `beta = +-inf` means a denominator of one sign. Bootstrap data are a
+  definite pair if the origin lies outside the interior of their convex hull.
+- The inner saddle points (of `W` and of `Y` at 0) are solved by `_increasing_root`, which
+  brackets the monotone `dK` by doubling and bisects to the domain boundary; it returns NaN
+  quickly outside the support, where `dK_inv` would raise after 0.4 s. Outside the support
+  `pdf = 0` and `P(W<0)` is 0 or 1 by the sign of the mean of `W`.
+- `ppf` widens a bracket around `E X / E Y` (or 0) and uses Brent's method; pass `bracket`
+  for bounded supports.
+- Checks (tested): exact for normal pairs (pdf, cdf, also at `r0` and for zero means); equal
+  to `EstimatingEquationSaddlePointApprox` with `S(r) = X - rY` for a positive denominator;
+  Broda and Kan's Table 2 (sleep data, a definite pair) between the exact `P(R<r)` and
+  `P(R<=r)`; Bebu et al.'s generalized confidence intervals against Monte Carlo.
