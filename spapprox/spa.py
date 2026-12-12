@@ -1669,38 +1669,16 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         w = np.sign(tau[i]) * np.sqrt(max(w2, 0.0))
         return w, tau[i], np.exp((logdet - logdet0) / 2)
 
-    def _d4K_central(self, t):
-        """
-        Fourth derivative tensor of K as a finite difference of the analytic ``d3K``.
-
-        A fourth order stencil is used, as the truncation error of a three point stencil is
-        amplified close to the singularity of the conditional cdf. Close to the boundary of
-        the domain, it falls back to a three point or one-sided difference.
-        """
-        t = np.asarray(t, dtype=float)
-        T4 = np.empty((self.dim,) * 4)
-        for m in range(self.dim):
-            h = 1e-3 * max(1.0, abs(t[m]))
-            e = np.zeros(self.dim)
-            e[m] = h
-            f = {j: np.asarray(self.cgf.d3K(t + j * e)) for j in (-2, -1, 1, 2)}
-            if all(np.isfinite(v).all() for v in f.values()):
-                T4[..., m] = (8 * (f[1] - f[-1]) - (f[2] - f[-2])) / (12 * h)
-                continue
-            mid = np.asarray(self.cgf.d3K(t))
-            up = f[1] if np.isfinite(f[1]).all() else mid
-            down = f[-1] if np.isfinite(f[-1]).all() else mid
-            T4[..., m] = (up - down) / (((up is not mid) + (down is not mid)) * h)
-        return T4
-
     def _conditional_invariants(self, t, J=None):
         r"""
         Return :math:`(\rho_4,\rho_{13}^2,\rho_{23}^2)` of Kolassa (1996) of the
         cumulant generating function at ``t``, restricted to the components ``J`` if given.
+        The fourth derivative tensor comes from
+        :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d4K`.
         """
         H = np.asarray(self.cgf.d2K(t))
         T3 = np.asarray(self.cgf.d3K(t))
-        T4 = self._d4K_central(t)
+        T4 = np.asarray(self.cgf.d4K(t), dtype=float)
         if J is not None:
             H, T3, T4 = H[np.ix_(J, J)], T3[np.ix_(J, J, J)], T4[np.ix_(J, J, J, J)]
         Hi = np.linalg.inv(H)
@@ -1785,7 +1763,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         where :math:`\hat\rho` are the invariants of the joint cgf at :math:`\hat\tau`,
         :math:`\tilde\rho` those of the marginal cgf of :math:`X_J` at :math:`\tau_0`,
         and :math:`k^{ij}` is the inverse of :math:`K''(\hat\tau)`. It needs the fourth
-        derivative of the cgf, which is computed as a finite difference of ``d3K``.
+        derivative tensor of the cgf, :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d4K`:
+        exact if the cgf supplies it, as all multivariate factories do, otherwise a finite
+        difference of ``d3K``.
 
         For several variables of interest, ``i=[a, b, ...]``, the lower orthant probability
         :math:`P(X_I\leq x_I\mid X_J=x_J)` is approximated following Kolassa and Li (2010),

@@ -1,6 +1,6 @@
 # Fourth derivative tensor of a multivariate cgf
 
-Status: plan, revised after review (see Review at the end).
+Status: done, as planned after review (see Review at the end).
 
 ## Goal
 

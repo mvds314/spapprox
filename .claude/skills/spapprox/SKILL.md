@@ -266,8 +266,9 @@ precomputed `pdf_normalization=` to the constructor when you have one.
 `diff.py` wraps `findiff` (**version >= 0.11, using the `Diff` API -- `FinDiff` is
 deprecated**). `PartialDerivative` builds a small finite-difference grid around
 the requested point and applies a findiff operator; `TensorDerivative` and its
-subclasses `Gradient`, `Hessian`, `Tressian` assemble full derivative tensors of
-order 1/2/3. `transform_rank3_tensor` and `block_diag_3d` exist because a
+subclasses `Gradient`, `Hessian`, `Tressian`, `Quadressian` assemble full derivative
+tensors of order 1/2/3/4. `transform_rank3_tensor`/`transform_rank4_tensor` and
+`block_diag_3d`/`block_diag_4d` exist because a
 `loc`/`scale` transform has to be pushed through a rank-3 derivative tensor,
 which numpy has no one-liner for.
 
