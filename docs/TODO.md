@@ -1366,7 +1366,11 @@ where the approximation is undefined, now give NaN instead of garbage.
 - [ ] follow-ups of `docs/d4K_plan.md`, planned in `docs/second_order_followups_plan.md`:
   - [ ] VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et al.
         2007; Kim and Kim 2015), first and second order
-  - [ ] Daniels' second-order lattice cdf
+  - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see
+        the plan's Outcome
+  - [ ] ppf for a lattice variable: `ppf(q, delta=...)` fails at any order (it solves the
+        continuous saddle point equation); it should return the smallest lattice point with
+        `cdf >= q`
   - [ ] second-order multivariate density
   - [x] the curvature-based difference step for the univariate `d4K` fallback: adopted, as a
         cap on the old step (the curvature step alone is far too large where `K''` is tiny,
