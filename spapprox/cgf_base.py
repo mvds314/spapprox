@@ -203,7 +203,7 @@ class CumulantGeneratingFunction(ABC):
 
     @scale.setter
     def scale(self, scale):
-        for att in ["_dK0_cache", "_d2K0_cache", "_d3K0_cache"]:
+        for att in ["_dK0_cache", "_d2K0_cache", "_d3K0_cache", "_d4K0_cache"]:
             if hasattr(self, att):
                 delattr(self, att)
         self._scale = scale
@@ -432,6 +432,13 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
     dK_inv : callable, optional
         Inverse of `dK`, unscaled and untranslated. If not provided, the saddle point
         equation is solved numerically, see :meth:`dK_inv`.
+    d4K : callable, optional
+        Fourth derivative of the cumulant generating function, unscaled and untranslated.
+        If not provided, it is computed numerically, see :meth:`d4K`. Only the second-order
+        approximations need it.
+    d4K0 : float, optional
+        If provided, the fourth derivative of the cumulant generating function at 0, i.e.,
+        :math:`K''''(0)`, also unscaled and untranslated.
     **kwargs
         Passed on to :class:`CumulantGeneratingFunction`, i.e., ``numdiff_backend``.
 
@@ -469,8 +476,12 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         d2K0=None,
         d3K0=None,
         domain=None,
+        d4K=None,
+        d4K0=None,
         **kwargs,
     ):
+        self._d4K = d4K
+        self._d4K0_raw_cache = d4K0
         super().__init__(
             K,
             loc=loc,
@@ -909,6 +920,120 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             self._d3K0_raw_cache = self.d3K(0, loc=0, scale=1)
         return self._d3K0_raw_cache
 
+    @type_wrapper(xloc=1)
+    def d4K(self, t, fillna=np.nan, loc=None, scale=None):
+        r"""
+        Fourth derivative of the cumulant generating function,
+        :math:`K_X''''(t)=\text{scale}^4 K_Z''''(\text{scale}\cdot t)`.
+
+        If ``d4K`` was not supplied, it is computed numerically. With an analytic ``d3K``,
+        as a five point central difference of :meth:`d3K`, with step
+        :math:`10^{-3}\max(1,|t|)` in the standardized variable, falling back to a three point
+        or one-sided difference close to the boundary of the domain. Otherwise :math:`K` is
+        differentiated four times with the numerical differentiation backend, which is far
+        less accurate.
+
+        Parameters
+        ----------
+        t : array_like
+            Points at which to evaluate.
+        fillna : float, optional
+            Value returned outside the domain. Default is NaN.
+        loc : float, optional
+            Ignored, the fourth derivative does not depend on the location.
+        scale : float, optional
+            Override the scale of the object for this evaluation.
+
+        Returns
+        -------
+        float or array_like
+            :math:`K''''(t)`, of the same shape as ``t``.
+        """
+        # Initialize
+        if self._d4K is None:
+            if self._has_analytic_d3K():
+                self._d4K = self._d4K_from_d3K
+            elif self._numdiff_backend == "findiff":
+                self._d4K = PartialDerivative(lambda tt: self.K(tt, loc=0, scale=1), 4)
+            elif self._numdiff_backend == "numdifftools":
+                if not has_numdifftools:
+                    raise ImportError("Numdifftools is required if derivatives are not provided")
+                self._d4K = nd.Derivative(lambda tt: self.K(tt, loc=0, scale=1), n=4)
+            else:
+                raise ValueError("Invalid numdiff_backend")
+        scale = self.scale if scale is None else scale
+        if not np.isscalar(scale):
+            raise ValueError("scale should be a scalar")
+        st = scale * t
+        cond = self.domain.is_in_domain(st)
+        st = np.where(cond, st, 0)  # prevent outside domain evaluations
+        # Evaluate
+        with warnings.catch_warnings():
+            warnings.filterwarnings(action="ignore", message="All-NaN slice encountered")
+            return np.where(cond, scale**4 * self._d4K(st), fillna)
+
+    def _has_analytic_d3K(self):
+        """
+        Whether ``d3K`` was supplied, rather than built by numerical differentiation of K.
+        """
+        if self._d3K is None or isinstance(self._d3K, PartialDerivative):
+            return False
+        return not (has_numdifftools and isinstance(self._d3K, nd.Derivative))
+
+    def _d4K_from_d3K(self, st):
+        """
+        Fourth derivative of the standardized cgf as a finite difference of :meth:`d3K`, see
+        :meth:`d4K`. Close to a bound of the domain the step is at most 1/200 of the distance to
+        it, as the derivatives blow up there. Where the stencil still leaves the domain, the
+        step is reduced up to four times by a factor 10, and then a one-sided difference is
+        used.
+        """
+        st = np.asarray(st, dtype=float)
+
+        def d3(s):
+            return np.asarray(self.d3K(s, loc=0, scale=1), dtype=float)
+
+        h0 = 1e-3 * np.maximum(1.0, np.abs(st))
+        for bound in (self.domain.l, self.domain.le, self.domain.g, self.domain.ge):
+            if bound is not None and np.size(bound) == 1 and np.isfinite(bound):
+                dist = np.abs(st - float(np.squeeze(bound)))
+                h0 = np.where(dist > 0, np.minimum(h0, dist / 200), h0)
+        retval = np.full(st.shape, np.nan)
+        for k in range(5):
+            todo = ~np.isfinite(retval)
+            if not np.any(todo):
+                return retval
+            h = h0 * 10.0**-k
+            f = {j: d3(st + j * h) for j in (-2, -1, 1, 2)}
+            with np.errstate(invalid="ignore"):
+                five = (8 * (f[1] - f[-1]) - (f[2] - f[-2])) / (12 * h)
+            retval = np.where(todo, five, retval)
+        with np.errstate(invalid="ignore"):
+            mid = d3(st)
+            forward = (d3(st + h) - mid) / h
+            backward = (mid - d3(st - h)) / h
+        one_sided = np.where(np.isfinite(forward), forward, backward)
+        return np.where(np.isfinite(retval), retval, one_sided)
+
+    @property
+    def d4K0(self):
+        r"""
+        Fourth cumulant :math:`K''''(0)` of the scaled and translated variable. Computed once
+        and cached. The second-order approximations need it.
+        """
+        if not hasattr(self, "_d4K0_cache"):
+            self._d4K0_cache = self.scale**4 * self._d4K0_raw
+        return self._d4K0_cache
+
+    @property
+    def _d4K0_raw(self):
+        """
+        Note this property stores the unscaled and untranslated fourth order derivative at zero.
+        """
+        if self._d4K0_raw_cache is None:
+            self._d4K0_raw_cache = self.d4K(0, loc=0, scale=1)
+        return self._d4K0_raw_cache
+
     def add(self, other, inplace=False):
         r"""
         Add a constant (a shift) or an independent random variable (a convolution), also
@@ -966,6 +1091,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dK0=self._dK0_raw_cache,
                     d2K0=self._d2K0_raw_cache,
                     d3K0=self._d3K0_raw_cache,
+                    d4K=self._d4K,
+                    d4K0=self._d4K0_raw_cache,
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
@@ -985,6 +1112,9 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 d3K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
                     self.d3K(t, scale=ss, loc=ls) + other.d3K(t, scale=so, loc=lo)
                 ),
+                d4K=lambda t, ss=self.scale, so=other.scale: (
+                    self.d4K(t, scale=ss) + other.d4K(t, scale=so)
+                ),
                 # Extract scaled derivatives and pass them if unscaled derivatives are already computed
                 dK0=(
                     self.dK0 + other.dK0
@@ -1002,6 +1132,12 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     self.d3K0 + other.d3K0
                     if (hasattr(self, "_d3K0_cache") or self._d3K0_raw_cache is not None)
                     and (hasattr(other, "_d3K0_cache") or other._d3K0_raw_cache is not None)
+                    else None
+                ),
+                d4K0=(
+                    self.d4K0 + other.d4K0
+                    if (hasattr(self, "_d4K0_cache") or self._d4K0_raw_cache is not None)
+                    and (hasattr(other, "_d4K0_cache") or other._d4K0_raw_cache is not None)
                     else None
                 ),
                 # Other arguments
@@ -1048,7 +1184,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             if inplace:
                 self.loc = other * self.loc
                 self.scale = other * self.scale
-                for att in ["_dK0_cache", "_d2K0_cache", "_d3K0_cache"]:
+                for att in ["_dK0_cache", "_d2K0_cache", "_d3K0_cache", "_d4K0_cache"]:
                     if hasattr(self, att):
                         delattr(self, att)
                 return self
@@ -1064,6 +1200,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dK0=self._dK0_raw_cache,
                     d2K0=self._d2K0_raw_cache,
                     d3K0=self._d3K0_raw_cache,
+                    d4K=self._d4K,
+                    d4K0=self._d4K0_raw_cache,
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
