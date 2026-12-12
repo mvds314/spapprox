@@ -27,9 +27,11 @@
     - [x] Check the partial expectations in Broda, Paolella (2011): `partial_expectation`
           (Martin and Butler-Wood) and `expected_shortfall`, see `docs/expected_shortfall_plan.md`.
           The second-order version is `partial_expectation(order=2)`, see `docs/d4K_plan.md`.
-          Open: compare it with Broda and Paolella (2009c) / Kwok and Zheng (5.22b), which we
-          have not seen; ours is derived from the second-order expansion of the inversion
-          integral of `(K'(s) - mu) / s`
+          Ours is derived from the second-order expansion of the inversion integral of
+          `(K'(s) - mu) / s`. It equals, to rounding, Martin's (2006) second-order formula as
+          Kim and Kim (2015, arXiv:1510.01858, (6)) state it, citing Broda and Paolella (2010);
+          `test_partial_expectation_order2_equals_martin` pins this. Kwok and Zheng's (5.22b)
+          itself we still have not seen
     - [ ] check student t exmaple 3
     - [x] Check the quadratic forms (in Gaussian variables): done, see `docs/quadratic_forms_plan.md`
     - [x] Reproduce risk factors example: `examples/example_expected_shortfall.py` (Figs.
@@ -1361,10 +1363,17 @@ where the approximation is undefined, now give NaN instead of garbage.
 - [x] `d4K` on the multivariate cgf, with `diff.Quadressian`, exact tensors in all
       multivariate factories, and the Kolassa conditional cdf on `cgf.d4K`; see
       `docs/mvar_d4K_plan.md`
-- [ ] follow-ups of `docs/d4K_plan.md`: VaR contributions `E[X_i | X = x]` (Martin, Thompson
-      and Browne 2001; Huang et al. 2007), first and second order; Daniels' second-order
-      lattice cdf; the curvature-based difference step of the multivariate `d4K` for the
-      univariate fallback as well
+- [ ] follow-ups of `docs/d4K_plan.md`, planned in `docs/second_order_followups_plan.md`:
+  - [ ] VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et al.
+        2007; Kim and Kim 2015), first and second order
+  - [ ] Daniels' second-order lattice cdf
+  - [ ] second-order multivariate density
+  - [x] the curvature-based difference step for the univariate `d4K` fallback: adopted, as a
+        cap on the old step (the curvature step alone is far too large where `K''` is tiny,
+        e.g. in an empirical cgf's tails). Near domain bounds the error drops from about
+        2e-8 to 1e-10. The same cap now applies to the multivariate fallback, whose step was
+        off by 2e-4 in an empirical cgf's tail
+  - [x] second-order partial expectation compared with the literature, see above
 - [ ] test the exact case (3.19)-(3.20): for a normal sample, the double saddle point
       approximation of the conditional density of `sum V_i` given `sum V_i^2 = r` is exact after
       normalization (the ratio to the exact numerator `exp(s mu / sigma^2) (r - s^2/n)^((n-3)/2)` is

@@ -978,8 +978,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`K''(0)(1+(\rho_3^2-\rho_4)/24)`, so it is interpolated by a quartic there, as
         the Butler-Wood correction. This form is derived here and checked against the exact
         gamma result, for which it cuts the error of the upper tail more than tenfold in the
-        far tail. Broda and Paolella (2009) and Kwok and Zheng (2018), (5.22b), give a
-        second-order approximation as well; it has not been compared with this one.
+        far tail. It equals, term by term, the second-order approximation of Martin (2006)
+        that Broda and Paolella (2009) summarize, as stated by Kim and Kim (2015), (6):
+
+        .. math::
+            \mathbb{E}[X 1_{X\geq x}] \approx \mu\bar\Phi(w) + \phi(w)\left(\frac{x}{u}
+            - \frac{\mu}{w} + \frac{\mu}{w^3} - \frac{x}{u^3} - \frac{x\rho_3}{2u^2}
+            + \frac{x\kappa}{u} + \frac{1}{tu}\right),
+
+        which the tests check. Kwok and Zheng (2018), (5.22b), presumably the same formula,
+        was not available to us.
 
         Parameters
         ----------
@@ -1035,9 +1043,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             Section 5.2.1.
 
         [5] Broda, Paolella (2009) - Saddlepoint approximation of expected shortfall for
-            transformed means
+            transformed means. Also UvA Econometrics Discussion Paper 2010/08.
 
         [6] Daniels (1987) - Tail probability approximations
+
+        [7] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858.
         """
         assert x is not None or t is not None
         if tail not in ("lower", "upper"):

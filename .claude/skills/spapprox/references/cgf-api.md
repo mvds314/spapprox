@@ -46,8 +46,9 @@ and the loc/scale transform on top. Do not confuse the two -- assigning to
 takes `d4K=None, d4K0=None` (keyword arguments after `domain`) and has `d4K(t)` and
 `d4K0`, with the same masking, `scale**4` transform and `_d4K0_raw_cache`/`_d4K0_cache`
 pattern. Only the second-order approximations need it. Without an analytic `d4K`, an
-analytic `d3K` is differenced (`_d4K_from_d3K`: five-point stencil, step at most 1/200
-of the distance to a scalar domain bound, then shrinking, then one-sided); with a
+analytic `d3K` is differenced (`_d4K_from_d3K`: five-point stencil, step
+`1e-3 max(1, |t|)` capped by the curvature, `1e-3 / sqrt(K''(t))`, and by 1/200 of the
+distance to a scalar domain bound, then shrinking, then one-sided); with a
 numerical `d3K` (`_has_analytic_d3K()` false) `K` is differentiated four times, which
 is much noisier. Sums carry `d4K` as a lambda, so each term picks its own fallback;
 `ldot(vector)`/`mcgf[i]` take it from the multivariate tensor. The factories with a closed
@@ -60,8 +61,10 @@ and the sample mean when its base cgf has it; `tests/test_d4K.py` checks each ag
 `transform_rank4_tensor`, masking and `fillna` as `d3K`), `d4K0`. Fallback rule: findiff
 backend and `_d3K` None or a `Tressian` -> `Quadressian` of K; otherwise
 `_d4K_from_d3K`, a five-point difference of `d3K` per axis with step
-`1e-3 / sqrt(K_mm(t))` (follows the curvature, so it shrinks near a domain edge; a fixed
-`1e-3` was off by up to 10% for large quadratic forms), shrinking on NaN, then one-sided,
+`1e-3 min(max(1, |t_m|), 1 / sqrt(K_mm(t)))` (follows the curvature, so it shrinks near a
+domain edge, where a fixed `1e-3` was off by up to 10% for large quadratic forms; the cap
+keeps it from growing where `K_mm` is tiny, e.g. an empirical cgf's tails, where the
+curvature step alone was off by 2e-4), shrinking on NaN, then one-sided,
 then symmetrized. Unlike the univariate class, a numerical `d3K` is differenced too (a
 numdifftools fourth derivative would nest three Jacobians; ~16 s per point at dim 2 even so).
 Every algebra site carries it (copies, sums with univariate/multivariate cgfs, `mcgf[list]`,
