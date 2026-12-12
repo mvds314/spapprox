@@ -1386,11 +1386,13 @@ where the approximation is undefined, now give NaN instead of garbage.
         2e-8 to 1e-10. The same cap now applies to the multivariate fallback, whose step was
         off by 2e-4 in an empirical cgf's tail
   - [x] second-order partial expectation compared with the literature, see above
-- [ ] test the exact case (3.19)-(3.20): for a normal sample, the double saddle point
+- [x] test the exact case (3.19)-(3.20): for a normal sample, the double saddle point
       approximation of the conditional density of `sum V_i` given `sum V_i^2 = r` is exact after
       normalization (the ratio to the exact numerator `exp(s mu / sigma^2) (r - s^2/n)^((n-3)/2)` is
-      constant in `s`). A cheap exactness test for `conditional_pdf`, with the joint cgf of
-      `(V, V^2)` built from `norm`
+      constant in `s`). `test_conditional_pdf_normal_exact`, with the joint cgf of
+      `(sum V_i, sum V_i^2)` from `multivariate_quadratic_form`: the ratio is constant to 1e-10,
+      and the normalized density exact to 1e-9 (slow: normalizing takes 7 s per case, against
+      0.13 s for eleven unnormalized points)
 - not planned: the single (mixed) saddle point (3.16)-(3.18), the normal leading term with
   Edgeworth corrections at the restricted MLE. The paper uses it where the extended cgf has
   no usable form; the double saddle point backends (Skovgaard, Kolassa) are more accurate per
@@ -1410,11 +1412,24 @@ Python port of `SaddlepointExpansions.jl`, MIT, on PyPI, first released October 
 closest Python package. It implements saddlepoint expansions of arbitrary order, with
 derivatives from Taylor-mode automatic differentiation of a numpy `K`.
 
-- [ ] cross-check accuracy: compare our first-order results with their order-1 output (which
-      should agree) and their higher orders, on shared test cases: univariate pdf/cdf, the
-      multivariate orthant cdf (Kolassa 2003, KL), conditional cdf/pdf (Skovgaard), and lattice
-      variables. Their test suite has Julia reference values (`tests/reference_values.csv`) that
-      we could reuse
+- [x] cross-check accuracy against their 0.3.0, see `tests/test_saddlepoint_expansions.py`
+      (their Julia reference values, copied from `tests/reference_values.csv`). Same formula,
+      same numbers, to 1e-11 or better: the density of orders 1 and 2 (univariate, multivariate,
+      lattice pmf), the unnormalized conditional density of order 1, and the orthant probability
+      of order 1, which is our `cdf(backend="Kolassa")`, also for saddle points with negative
+      components. Their tail probabilities of orders 1 and 2 are other formulas (expansions with
+      relative error `O(n^{-M})`, of Hauschildt-Robinson type in the conditional case), so they
+      differ from ours by 1e-5 to 3e-2. Against exact values ours are mostly the more accurate.
+      At order 1: `LR` in 8 of 10 univariate tails (not `ncx2(5, 10)` at 30, e.g. upper 1.8e-3
+      against 1.5e-3), the lattice `Pr2` in all 5 lattice tails, Skovgaard in both conditional
+      beta tails, and `KL` against their orthant order 1 (common component pairs and triples:
+      4e-3 to 9e-3 against 1.3e-2 to 1.4e-2). At order 2, `cdf(order=2)` is more accurate in
+      the gamma and lattice tails (e.g. gamma(5) at 8: 1.1e-4 against 5.7e-4), except
+      gamma(3) at 20 (6.1e-4 against 5.0e-4); the two are equal for `ncx2(5, 10)`, and the
+      Kolassa conditional cdf is more accurate. Their orders 3 and up have no counterpart here
+- [ ] an upper orthant `P(X >= x)` in the multivariate cdf. Now the user has to flip signs,
+      `cgf.ldot(-np.eye(d))` with `cdf(x=-x)`; inclusion-exclusion over lower orthants cancels
+      badly in the tail (for the trivariate common component case at 1.2e-6 it gives 2.9e-6)
 - [ ] compare speed and robustness, e.g. close to the domain boundary and for dependent
       components, where our numerical derivatives are weakest
 - [ ] features they have and we lack: higher-order expansions, ratios and Studentized means
