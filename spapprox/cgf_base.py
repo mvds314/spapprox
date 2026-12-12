@@ -931,10 +931,11 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
 
         If ``d4K`` was not supplied, it is computed numerically. With an analytic ``d3K``,
         as a five point central difference of :meth:`d3K`, with step
-        :math:`10^{-3}\max(1,|t|)` in the standardized variable, falling back to a three point
-        or one-sided difference close to the boundary of the domain. Otherwise :math:`K` is
-        differentiated four times with the numerical differentiation backend, which is far
-        less accurate.
+        :math:`10^{-3}\min\big(\max(1,|t|),1/\sqrt{K''(t)}\big)` in the standardized
+        variable, falling back to a one-sided difference close to the boundary of the domain.
+        The curvature term shrinks the step where the derivatives grow fast, close to a bound.
+        Otherwise :math:`K` is differentiated four times with the numerical differentiation
+        backend, which is far less accurate.
 
         Parameters
         ----------
@@ -984,12 +985,15 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         return not (has_numdifftools and isinstance(self._d3K, nd.Derivative))
 
     def _d4K_from_d3K(self, st):
-        """
+        r"""
         Fourth derivative of the standardized cgf as a finite difference of :meth:`d3K`, see
-        :meth:`d4K`. Close to a bound of the domain the step is at most 1/200 of the distance to
-        it, as the derivatives blow up there. Where the stencil still leaves the domain, the
-        step is reduced up to four times by a factor 10, and then a one-sided difference is
-        used.
+        :meth:`d4K`. The step is at most :math:`10^{-3}/\sqrt{K''(t)}`, which follows the
+        curvature of :math:`K`, and close to a bound of the domain at most 1/200 of the distance
+        to it, as the derivatives blow up there. Both caps only shrink the absolute step
+        :math:`10^{-3}\max(1,|t|)`: where :math:`K''` is tiny, in the tails of a lattice or
+        empirical cgf, the curvature step alone would be far too large. Where the stencil still
+        leaves the domain, the step is reduced up to four times by a factor 10, and then a
+        one-sided difference is used.
         """
         st = np.asarray(st, dtype=float)
 
@@ -997,6 +1001,10 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             return np.asarray(self.d3K(s, loc=0, scale=1), dtype=float)
 
         h0 = 1e-3 * np.maximum(1.0, np.abs(st))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            d2 = np.asarray(self.d2K(st, loc=0, scale=1), dtype=float)
+            curved = np.isfinite(d2) & (d2 > 0)
+            h0 = np.where(curved, np.minimum(h0, 1e-3 / np.sqrt(np.where(curved, d2, 1.0))), h0)
         for bound in (self.domain.l, self.domain.le, self.domain.g, self.domain.ge):
             if bound is not None and np.size(bound) == 1 and np.isfinite(bound):
                 dist = np.abs(st - float(np.squeeze(bound)))
@@ -2649,8 +2657,9 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         If ``d4K`` was not supplied, it is computed numerically. With the ``findiff`` backend
         and no analytic ``d3K``, as the :class:`spapprox.diff.Quadressian` of :math:`K`.
         Otherwise as a five point central difference of :meth:`d3K` along each axis, with
-        step :math:`10^{-3}/\sqrt{K_{mm}(t)}` in the standardized variable, so that it follows
-        the curvature of :math:`K` and shrinks close to the boundary of the domain. Where
+        step :math:`10^{-3}\min\big(\max(1,|t_m|),1/\sqrt{K_{mm}(t)}\big)` in the standardized
+        variable, so that it follows the curvature of :math:`K` and shrinks close to the
+        boundary of the domain, but does not grow where :math:`K_{mm}` is tiny. Where
         the stencil leaves the domain, the step is reduced up to four times by a factor 10,
         and then a one-sided difference is used. The result is symmetrized. Unlike the
         univariate :meth:`UnivariateCumulantGeneratingFunction.d4K`, a numerical ``d3K`` is
@@ -2742,10 +2751,9 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         for m in range(dim):
             e = np.zeros(dim)
             e[m] = 1.0
+            h0 = 1e-3 * max(1.0, abs(ts[m]))
             if np.isfinite(diag[m]) and diag[m] > 0:
-                h0 = 1e-3 / np.sqrt(diag[m])
-            else:
-                h0 = 1e-3 * max(1.0, abs(ts[m]))
+                h0 = min(h0, 1e-3 / np.sqrt(diag[m]))
             val = None
             for k in range(5):
                 h = h0 * 10.0**-k

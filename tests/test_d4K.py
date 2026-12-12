@@ -146,6 +146,36 @@ def test_d4K_from_d3K_near_domain_bound():
     assert np.allclose(cgf.d4K(t), 18 / (1 - t) ** 4, rtol=1e-3)
 
 
+# Points close to a domain bound and far in the tails, where K'' is large or tiny. The
+# difference step is capped by the curvature 1 / sqrt(K''): without the cap the error near the
+# bounds is about 2e-8; with the curvature step alone it is 0.2 in the empirical tails.
+_STEP_CASES = {
+    "gamma_near_bound": (lambda: spa.gamma(0.5), [0.9, 0.99, 0.999, -15.0]),
+    "ncx2_near_bound": (lambda: spa.noncentral_chi2(3, 5), [0.45, 0.495, 0.4995]),
+    "laplace_near_bounds": (lambda: spa.laplace(), [-0.999, -0.99, 0.99, 0.999]),
+    "quadratic_form_large": (
+        lambda: spa.quadratic_form(np.diag([10.0, 9.5, 0.3]), mu=[1, -1, 2]),
+        [0.0499, 0.045, -3.0],
+    ),
+    "poisson_tails": (lambda: spa.poisson(2), [-8.0, -5.0, 5.0, 8.0]),
+    "empirical_tails": (
+        lambda: spa.univariate_empirical(np.random.default_rng(0).standard_exponential(50)),
+        [-6.0, -4.0, 4.0, 6.0],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_STEP_CASES))
+def test_d4K_from_d3K_step_near_bounds_and_tails(name):
+    make, t = _STEP_CASES[name]
+    cgf = make()
+    t = np.asarray(t)
+    analytic = np.asarray(cgf.d4K(t, loc=0, scale=1))
+    numerical = np.asarray(_without_d4K(cgf).d4K(t, loc=0, scale=1))
+    assert np.all(np.isfinite(analytic))
+    assert np.allclose(numerical, analytic, rtol=1e-8, atol=0)
+
+
 def test_d4K_pandas_round_trip():
     cgf = spa.gamma(3)
     t = pd.Series([-0.5, 0.0, 0.5], index=list("abc"))

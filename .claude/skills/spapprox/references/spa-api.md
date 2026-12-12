@@ -159,7 +159,8 @@ normalization, `_pdf_normalization_order2_cache`); `cdf` (LR only, no `delta`) s
 cubic-interpolated near $t=0$ (its limit needs $K^{(5)}$); `ppf`/`_ppf_t` pass `order` to the
 cdf (the `fit_ppf` table is order 1 only); `partial_expectation` (Martin only) uses $\hat F_2$
 and the second-order expansion of the integral with amplitude $g(s)=(K'(s)-\mu)/s$, whose
-limit at $t=0$ equals the BW value. Derived here, not transcribed from (5.22b). See
+limit at $t=0$ equals the BW value. Derived here; it equals Martin's (2006) second-order
+formula as stated by Kim and Kim (2015), arXiv:1510.01858, (6) (tested). See
 `docs/d4K_plan.md` (Outcome) and `tests/test_second_order.py`.
 
 Examples: `example_expected_shortfall.py` (B-P Figs. 32.3-32.4), `example_delta_gamma_var.py`
