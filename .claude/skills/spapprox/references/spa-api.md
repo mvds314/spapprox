@@ -150,8 +150,17 @@ max error ~0.4% vs ~2% (upper tail); B-P's $Q=S+S^2$ ES within 1% vs ~10%.
 
 `expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the
 saddle point $t$, so no second root solve), then $H(\text{VaR})/(1-q)$ (upper, losses) or
-$G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`. The second-order formula of
-Broda-Paolella (2009c) / Kwok (5.22b) needs the fourth derivative of $K$ and is not implemented.
+$G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`.
+
+`order=2` (needs `cgf.d4K`; `_second_order_terms(t)` gives $\rho_3$ and
+$\kappa=\rho_4/8-5\rho_3^2/24$ at the saddle point): `pdf` multiplies by $1+\kappa$ (own
+normalization, `_pdf_normalization_order2_cache`); `cdf` (LR only, no `delta`) subtracts
+`_cdf_order2_term`, $\phi(w)[\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3]$ (Daniels 1987, B-P (32.15)),
+cubic-interpolated near $t=0$ (its limit needs $K^{(5)}$); `ppf`/`_ppf_t` pass `order` to the
+cdf (the `fit_ppf` table is order 1 only); `partial_expectation` (Martin only) uses $\hat F_2$
+and the second-order expansion of the integral with amplitude $g(s)=(K'(s)-\mu)/s$, whose
+limit at $t=0$ equals the BW value. Derived here, not transcribed from (5.22b). See
+`docs/d4K_plan.md` (Outcome) and `tests/test_second_order.py`.
 
 Examples: `example_expected_shortfall.py` (B-P Figs. 32.3-32.4), `example_delta_gamma_var.py`
 (ES column), `example_credit_portfolio_es.py` (Kwok Table 5.1, Vasicek model, conditional on the

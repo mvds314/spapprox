@@ -26,7 +26,10 @@
   - [ ] Broda, Paolella (2011)
     - [x] Check the partial expectations in Broda, Paolella (2011): `partial_expectation`
           (Martin and Butler-Wood) and `expected_shortfall`, see `docs/expected_shortfall_plan.md`.
-          Open: the second-order version (needs `d4K`)
+          The second-order version is `partial_expectation(order=2)`, see `docs/d4K_plan.md`.
+          Open: compare it with Broda and Paolella (2009c) / Kwok and Zheng (5.22b), which we
+          have not seen; ours is derived from the second-order expansion of the inversion
+          integral of `(K'(s) - mu) / s`
     - [ ] check student t exmaple 3
     - [x] Check the quadratic forms (in Gaussian variables): done, see `docs/quadratic_forms_plan.md`
     - [x] Reproduce risk factors example: `examples/example_expected_shortfall.py` (Figs.
@@ -1346,15 +1349,17 @@ where the approximation is undefined, now give NaN instead of garbage.
       `_d4K_central` and `_conditional_invariants` exist for the Kolassa (1996) conditional cdf.
       It would improve the unnormalized density, but normalizing achieves most of that already
       (Table 2: relative error 6.5% to 3.7% for r = 24), so it is deferred
-- [ ] optional, low priority: second-order Lugannani-Rice cdf for the univariate
-      approximation (Daniels, 1987), with relative error
-      `O(n^{-5/2})` instead of `O(n^{-3/2})`. It adds a bracket with the standardized cumulants
-      `rho_3`, `rho_4` at the saddle point, the univariate counterpart of
-      `conditional_cdf(backend="Kolassa")`; a `backend` or `order` option of `cdf`. Needs `d4K`,
-      as a finite difference of `d3K` (cf. `_d4K_central`), and care near `t = 0`. The
-      univariate density does not need a second-order term: the `1/n` factor is constant in `x`
-      to leading order, so the default normalization already removes it. Low priority, since
-      Lugannani-Rice is already accurate in all examples
+- [x] second-order Lugannani-Rice cdf for the univariate approximation (Daniels, 1987):
+      `cdf(order=2)`, with `pdf(order=2)`, `ppf(order=2)` and `partial_expectation(order=2)`, on
+      the new `UnivariateCumulantGeneratingFunction.d4K`; see `docs/d4K_plan.md`. The relative
+      tail error falls like `n^{-5/2}` instead of `n^{-3/2}` (tested on the gamma). An earlier
+      note here said the univariate density needs no second-order term, as normalizing removes
+      the `1/n` factor. That holds only where `rho_4 / 8 - 5 rho_3^2 / 24` is constant in `t`,
+      as for the gamma; for a noncentral chi-square the normalized order 2 density is ten
+      times more accurate
+- [ ] follow-ups of `docs/d4K_plan.md`: `d4K` on the multivariate cgf (move `_d4K_central`
+      there); VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et
+      al. 2007), first and second order; Daniels' second-order lattice cdf
 - [ ] test the exact case (3.19)-(3.20): for a normal sample, the double saddle point
       approximation of the conditional density of `sum V_i` given `sum V_i^2 = r` is exact after
       normalization (the ratio to the exact numerator `exp(s mu / sigma^2) (r - s^2/n)^((n-3)/2)` is
