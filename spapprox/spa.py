@@ -817,9 +817,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         Zheng (2018), (5.22c). Formally it is of first order as well, but it is often as
         accurate as the second-order approximation, see Broda and Paolella (2011), Section
         32.6. Its correction has a finite limit at :math:`t=0` that depends on the fourth
-        cumulant, so near :math:`t=0` it is interpolated by a cubic through
-        :math:`t=\pm h,\pm 2h`, with :math:`h` given by ``_pe_singular_width`` in standardized
-        units.
+        cumulant, :math:`\sqrt{K''(0)}(\rho_4-\rho_3^2)/24`. So near :math:`t=0` it is
+        interpolated by the quartic through this limit and the values at :math:`t=\pm h,\pm 2h`,
+        with :math:`h` given by ``_pe_singular_width`` in standardized units. The fourth
+        cumulant comes from :meth:`UnivariateCumulantGeneratingFunction.d4K`; if it cannot be
+        computed, the cubic through the four values is used.
 
         Parameters
         ----------
@@ -918,28 +920,44 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 with np.errstate(divide="ignore", invalid="ignore"):
                     return (x - mu) / w**3 - 1 / (t * u)
 
-            c = self._interpolate_near_zero_cubic(correction, x, t)
+            c = self._interpolate_near_zero_poly(correction, x, t, self._bw_limit())
             with np.errstate(invalid="ignore"):
                 retval = retval + sign * phi * c
         return retval
 
-    def _interpolate_near_zero_cubic(self, formula, x, t):
+    def _bw_limit(self):
+        r"""
+        Limit at :math:`t=0` of the Butler-Wood correction :math:`(x-\mu)/w^3-1/(tu)`, which
+        is :math:`\sqrt{K''(0)}(\rho_4-\rho_3^2)/24` with :math:`\rho_3=K'''(0)/K''(0)^{3/2}`
+        and :math:`\rho_4=K''''(0)/K''(0)^2`. NaN if the fourth cumulant cannot be computed.
+        """
+        try:
+            d4K0 = self.cgf.d4K0
+        except ImportError:  # no analytic derivatives and no numerical backend
+            return np.nan
+        d2K0 = self.cgf.d2K0
+        rho3 = self.cgf.d3K0 / np.power(d2K0, 3 / 2)
+        return np.sqrt(d2K0) * (d4K0 / d2K0**2 - rho3**2) / 24
+
+    def _interpolate_near_zero_poly(self, formula, x, t, limit=None):
         r"""
         Evaluate ``formula(x, t)``, but replace values with :math:`|t|<2h` by the cubic through
         the values at :math:`t=\pm h,\pm 2h`, where :math:`h` is ``_pe_singular_width``, see
-        :meth:`_singular_width`. For a formula whose limit at :math:`t=0` is not readily
-        available.
+        :meth:`_singular_width`. If the limit at :math:`t=0` is given and finite, the quartic
+        through it and these four values is used instead.
         """
         retval = formula(x, t)
         h = self._singular_width(self._pe_singular_width)
         near = np.abs(t) < 2 * h
         if np.any(near):
-            nodes = np.array([-2, -1, 1, 2]) * h
+            nodes = np.array([-2.0, -1.0, 1.0, 2.0]) * h
             values = formula(self.cgf.dK(nodes), nodes)
+            if limit is not None and np.isfinite(limit):
+                nodes, values = np.append(nodes, 0.0), np.append(values, limit)
             if np.all(np.isfinite(values)):
-                coef = np.polyfit(nodes / h, values, 3)
+                coef = np.polyfit(nodes / h, values, len(nodes) - 1)
             else:
-                coef = np.full(4, np.nan)
+                coef = np.full(len(nodes), np.nan)
             retval = np.where(near, np.polyval(coef, t / h), retval)
         return retval
 

@@ -42,6 +42,19 @@ the public `K`, `dK`, `dK_inv`, `d2K`, `d3K` are methods that add domain masking
 and the loc/scale transform on top. Do not confuse the two -- assigning to
 `self._dK` is how lazily-built numerical derivatives get memoized.
 
+**Fourth derivative (univariate only).** `UnivariateCumulantGeneratingFunction` also
+takes `d4K=None, d4K0=None` (keyword arguments after `domain`) and has `d4K(t)` and
+`d4K0`, with the same masking, `scale**4` transform and `_d4K0_raw_cache`/`_d4K0_cache`
+pattern. Only the second-order approximations need it. Without an analytic `d4K`, an
+analytic `d3K` is differenced (`_d4K_from_d3K`: five-point stencil, step at most 1/200
+of the distance to a scalar domain bound, then shrinking, then one-sided); with a
+numerical `d3K` (`_has_analytic_d3K()` false) `K` is differentiated four times, which
+is much noisier. Sums carry `d4K` as a lambda, so each term picks its own fallback;
+`ldot`/`__getitem__` of a multivariate cgf give `d4K=None`. The factories with a closed
+form supply it (norm, exponential, gamma/chi2, inverse Gaussian, noncentral chi2,
+(asymmetric) Laplace, Poisson, binomial, negative binomial, quadratic forms, empirical,
+sample mean); `tests/test_d4K.py` checks each against the fallback and scipy.
+
 Convenience properties: `kappa1`/`mean` (= `dK(0)`), `kappa2` (= `d2K(0)`),
 `variance` (univariate: `kappa2`; multivariate: `np.diag(cov)`), `std`, and --
 multivariate only -- `cov` (= `d2K0`) and `cor` (via

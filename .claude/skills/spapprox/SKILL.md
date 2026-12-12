@@ -122,7 +122,8 @@ this file stays navigable:
 
 A CGF wraps a callable `K` plus *optional* analytic `dK`, `dK_inv`, `d2K`, `d3K`,
 a `Domain`, and optional cumulants-at-zero `dK0`/`d2K0`/`d3K0`. Anything not
-supplied is computed numerically and cached.
+supplied is computed numerically and cached. The univariate class also has an
+optional `d4K`/`d4K0` for the second-order approximations (see `references/cgf-api.md`).
 
 Three conventions matter more than anything else here:
 
