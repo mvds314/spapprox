@@ -154,8 +154,11 @@ $G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`.
 
 `order=2` (needs `cgf.d4K`; `_second_order_terms(t)` gives $\rho_3$ and
 $\kappa=\rho_4/8-5\rho_3^2/24$ at the saddle point): `pdf` multiplies by $1+\kappa$ (own
-normalization, `_pdf_normalization_order2_cache`); `cdf` (LR only, no `delta`) subtracts
+normalization, `_pdf_normalization_order2_cache`); `cdf` (LR only) subtracts
 `_cdf_order2_term`, $\phi(w)[\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3]$ (Daniels 1987, B-P (32.15)),
+in general $\phi(w)[\kappa G/\sqrt{K''}+\rho_3G'/(2K'')-G''/(2K''^{3/2})+1/w^3]$ with the tail
+amplitude $G$ of `_tail_amplitude` ($1/s$, or for `delta` the first/second continuity
+correction amplitudes; derived here, not from Daniels' paper; binomial error rate $n^{-1}\to n^{-2}$),
 cubic-interpolated near $t=0$ (its limit needs $K^{(5)}$); `ppf`/`_ppf_t` pass `order` to the
 cdf (the `fit_ppf` table is order 1 only); `partial_expectation` (Martin only) uses $\hat F_2$
 and the second-order expansion of the integral with amplitude $g(s)=(K'(s)-\mu)/s$, whose

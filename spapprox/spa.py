@@ -656,6 +656,26 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`partial_expectation`. It uses
         :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
 
+        For a lattice (``delta``), the second-order term comes from the same expansion of the
+        tail inversion integral :math:`\frac{1}{2\pi i}\int G(s)e^{K(s)-sx}\,ds`, with
+        amplitude :math:`G(s)=\delta/(1-e^{-s\delta})` (first continuity correction) or
+        :math:`\delta/(2\sinh(s\delta/2))` (second) instead of :math:`1/s`, Daniels (1987).
+        Both have a simple pole with residue 1 at :math:`s=0`, and the bracket above becomes
+
+        .. math::
+            \frac{\kappa G}{\sqrt{K''}} + \frac{\rho_3 G'}{2K''} - \frac{G''}{2K''^{3/2}}
+            + \frac{1}{w^3},
+
+        at the saddle point, which for :math:`G=1/s` is the bracket above. This form is
+        derived here, and checked with sympy and against exact Poisson and binomial cdfs; we
+        have not seen Daniels' own second-order lattice formulas. For a binomial sum the
+        relative error at a fixed :math:`x/n` falls like :math:`n^{-2}` instead of
+        :math:`n^{-1}`, for both corrections and both tails. There is one exception in the tests:
+        in the right tail of a Poisson variable the first continuity correction at order 1 is
+        already far more accurate than its :math:`n^{-1}` rate suggests, and order 2 is less
+        accurate there for large means. Far in the left tail (the first two lattice points)
+        order 2 is about as accurate as order 1.
+
         Parameters
         ----------
         x : array_like, optional (either x or t must be provided)
@@ -687,7 +707,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             (2007), Section 1.2.6, suggests computing both.
         order : int, optional
             1 (default), or 2 for the second-order approximation above. Order 2 requires
-            ``backend="LR"`` and a continuous variable (no ``delta``).
+            ``backend="LR"``; it works with ``delta`` and either continuity correction.
         **solver_kwargs
             Passed on to the solver of the saddle point equation.
 
@@ -712,8 +732,6 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         _check_order(order)
         if order == 2 and backend != "LR":
             raise ValueError("order=2 requires backend='LR'")
-        if order == 2 and delta is not None:
-            raise NotImplementedError("order=2 is not implemented for a lattice (delta)")
         if x is None:
             x = self.cgf.dK(t)
             wrapper = PandasWrapper(x)
@@ -727,7 +745,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if backend == "LR":
             y = np.asanyarray(self._spapprox_cdf_LR(np.asanyarray(x), np.asanyarray(t), **kwargs))
             if order == 2:
-                y = y - self._cdf_order2_term(np.asanyarray(x), np.asanyarray(t))
+                y = y - self._cdf_order2_term(np.asanyarray(x), np.asanyarray(t), **kwargs)
         elif backend == "BN":
             y = np.asanyarray(self._spapprox_cdf_BN(np.asanyarray(x), np.asanyarray(t), **kwargs))
         else:
@@ -735,10 +753,18 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
-    def _cdf_order2_term(self, x, t):
+    def _cdf_order2_term(self, x, t, delta=None, correction=2):
         r"""
-        The term :math:`\phi(w)[\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3]` that the second-order
-        Lugannani-Rice cdf subtracts, see :meth:`cdf`. It cancels as :math:`1/t^3` close to
+        The term :math:`\phi(w)B` that the second-order Lugannani-Rice cdf subtracts, see
+        :meth:`cdf`, with
+
+        .. math::
+            B = \frac{\kappa G}{\sqrt{K''}} + \frac{\rho_3 G'}{2K''}
+            - \frac{G''}{2K''^{3/2}} + \frac{1}{w^3}
+
+        at the saddle point, where :math:`G` is the amplitude of the tail inversion integral,
+        see :meth:`_tail_amplitude`. For :math:`G=1/s` this is
+        :math:`\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3`. It cancels as :math:`1/t^3` close to
         :math:`t=0`, and its limit there needs the fifth cumulant, so near :math:`t=0` it is
         interpolated by the cubic through :math:`t=\pm h,\pm 2h`, see
         :meth:`_interpolate_near_zero_poly`.
@@ -746,13 +772,50 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         def term(x, t):
             rho3, kappa = self._second_order_terms(t)
-            with np.errstate(divide="ignore", invalid="ignore"):
+            d2Kt = self.cgf.d2K(t)
+            G, G1, G2 = self._tail_amplitude(t, delta, correction)
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
-                u = t * np.sqrt(self.cgf.d2K(t))
-                bracket = kappa / u - 1 / u**3 - rho3 / (2 * u**2) + 1 / w**3
+                bracket = (
+                    kappa * G / np.sqrt(d2Kt)
+                    + rho3 * G1 / (2 * d2Kt)
+                    - G2 / (2 * np.power(d2Kt, 3 / 2))
+                    + 1 / w**3
+                )
                 return sps.norm.pdf(w) * bracket
 
         return self._interpolate_near_zero_poly(term, x, t)
+
+    @staticmethod
+    def _tail_amplitude(t, delta=None, correction=2):
+        r"""
+        The amplitude :math:`G(s)` of the inversion integral
+        :math:`P(X\geq x)=\frac{1}{2\pi i}\int G(s)e^{K(s)-sx}\,ds`, and its first two
+        derivatives, at :math:`s=t`. It has a simple pole with residue 1 at :math:`s=0`:
+        :math:`1/s` for a continuous variable, and for a lattice with span :math:`\delta`
+        :math:`\delta/(1-e^{-s\delta})` (first continuity correction) or
+        :math:`\delta/(2\sinh(s\delta/2))` (second), Daniels (1987).
+        """
+        t = np.asarray(t, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            if delta is None:
+                return 1 / t, -1 / t**2, 2 / t**3
+            if correction == 1:
+                E = np.exp(-t * delta)
+                d = -np.expm1(-t * delta)  # 1 - E, accurate near 0
+                return (
+                    delta / d,
+                    -(delta**2) * E / d**2,
+                    delta**3 * E * (1 + E) / d**3,
+                )
+            a = t * delta / 2
+            csch = 1 / np.sinh(a)
+            coth = 1 / np.tanh(a)
+            return (
+                delta / 2 * csch,
+                -(delta**2) / 4 * csch * coth,
+                delta**3 / 8 * csch * (coth**2 + csch**2),
+            )
 
     @type_wrapper(xloc=1)
     def ppf(self, q, fillna=np.nan, t0=None, ttol=1e-4, order=1, **kwargs):
