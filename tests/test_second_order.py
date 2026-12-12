@@ -180,9 +180,71 @@ def test_refused_options():
         approx.pdf(x=2.0, order=0)
     with pytest.raises(ValueError):
         approx.cdf(x=2.0, order=2, backend="BN")
-    with pytest.raises(NotImplementedError):
-        approx.cdf(x=2.0, order=2, delta=1)
+    with pytest.raises(ValueError):
+        approx.cdf(x=2.0, order=2, delta=1, backend="BN")
     with pytest.raises(ValueError):
         approx.partial_expectation(x=2.0, order=2, backend="BW")
     with pytest.raises(ValueError):
         approx.expected_shortfall(0.99, order=2, backend="BW")
+
+
+@pytest.mark.parametrize("correction", [1, 2])
+@pytest.mark.parametrize(
+    "cgf, dist, ks",
+    [
+        (spa.poisson(5), sps.poisson(5), [2, 4, 7, 10, 14, 20]),
+        (spa.binomial(30, 0.2), sps.binom(30, 0.2), [3, 5, 6, 9, 13, 18]),
+    ],
+)
+def test_lattice_cdf_order2(cgf, dist, ks, correction):
+    # Away from the first lattice points, order 2 is several times more accurate
+    approx = spa.UnivariateSaddlePointApprox(cgf)
+    ks = np.array(ks, dtype=float)
+    left = ks < dist.mean()
+    err = {}
+    for o in (1, 2):
+        F = np.asarray(approx.cdf(x=ks, delta=1, correction=correction, order=o))
+        err[o] = np.abs(np.where(left, F / dist.cdf(ks), (1 - F) / dist.sf(ks)) - 1)
+    assert np.all(err[2] < err[1])
+    assert np.max(err[2]) < 4e-4
+    assert np.median(err[2]) < np.median(err[1]) / 5
+
+
+@pytest.mark.parametrize("correction", [1, 2])
+@pytest.mark.parametrize("ratio", [0.45, 0.2])
+def test_lattice_cdf_order_of_error(ratio, correction):
+    # Binomial(n, 0.3) at k = ratio n, in the large deviation region: the relative error falls
+    # like 1/n at order 1 and 1/n^2 at order 2
+    ns = np.array([20, 40, 80, 160, 320])
+    err = {1: [], 2: []}
+    for n in ns:
+        k = ratio * n
+        approx = spa.UnivariateSaddlePointApprox(spa.binomial(n, 0.3))
+        dist = sps.binom(n, 0.3)
+        for o in (1, 2):
+            F = approx.cdf(x=k, delta=1, correction=correction, order=o)
+            err[o].append(abs((1 - F) / dist.sf(k) - 1 if ratio > 0.3 else F / dist.cdf(k) - 1))
+    slope = {o: np.polyfit(np.log(ns), np.log(err[o]), 1)[0] for o in (1, 2)}
+    assert -1.3 < slope[1] < -0.8
+    assert slope[2] < -1.8
+
+
+@pytest.mark.parametrize("correction", [1, 2])
+def test_lattice_cdf_order2_smooth_at_mean(correction):
+    approx = spa.UnivariateSaddlePointApprox(spa.poisson(5))
+    t = np.linspace(-0.05, 0.05, 41)
+    F = np.asarray(approx.cdf(t=t, delta=1, correction=correction, order=2))
+    assert np.all(np.isfinite(F))
+    assert np.max(np.abs(np.diff(F, 2))) < 1e-5
+
+
+def test_lattice_order2_term_tends_to_continuous():
+    # As delta -> 0 the amplitudes tend to 1/s: the first correction as O(delta), the second
+    # as O(delta^2)
+    approx = spa.UnivariateSaddlePointApprox(spa.gamma(3))
+    t = np.array([-1.0, -0.3, 0.2, 0.5])
+    x = approx.cgf.dK(t)
+    continuous = np.asarray(approx._cdf_order2_term(x, t))
+    for correction, tol in ((1, 1e-6), (2, 1e-9)):
+        lattice = np.asarray(approx._cdf_order2_term(x, t, delta=1e-4, correction=correction))
+        assert np.allclose(lattice, continuous, rtol=0, atol=tol)
