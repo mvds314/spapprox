@@ -63,9 +63,12 @@ from .diff import (
     Gradient,
     Hessian,
     Tressian,
+    Quadressian,
     PartialDerivative,
     transform_rank3_tensor,
+    transform_rank4_tensor,
     block_diag_3d,
+    block_diag_4d,
 )
 
 
@@ -1209,6 +1212,18 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             raise ValueError("Can only multiply with a scalar")
 
 
+def _diagonal_tensor(v, rank):
+    """
+    Tensor of the given rank with the vector ``v`` on its diagonal :math:`i=j=\\ldots` and
+    zeros elsewhere.
+    """
+    v = np.asarray(v, dtype=float)
+    out = np.zeros((len(v),) * rank)
+    idx = np.arange(len(v))
+    out[(idx,) * rank] = v
+    return out
+
+
 def _domain_in_t_units(cgf):
     """
     Domain of :math:`t` on which ``cgf.K(t)`` is finite, i.e., the domain of the
@@ -1278,6 +1293,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
     dK_inv : callable, optional
         Inverse of `dK`, unscaled and untranslated. If not provided, the saddle point
         equation is solved numerically, see :meth:`dK_inv`.
+    d4K : callable, optional
+        Tensor of fourth order partial derivatives of the cumulant generating function,
+        unscaled and untranslated. If not provided, it is computed numerically, see
+        :meth:`d4K`.
+    d4K0 : array_like, optional
+        If provided, the fourth derivative tensor at 0, unscaled and untranslated.
     **kwargs
         Passed on to :class:`CumulantGeneratingFunction`, i.e., ``numdiff_backend``.
 
@@ -1324,8 +1345,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         d2K0=None,
         d3K0=None,
         domain=None,
+        d4K=None,
+        d4K0=None,
         **kwargs,
     ):
+        self._d4K = d4K
+        self._d4K0_raw_cache = d4K0
         assert pd.api.types.is_integer(dim) and dim > 0, (
             "dimimension must be an integer greater than 0"
         )
@@ -1675,6 +1700,28 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             self._d3K0_raw_cache = self.d3K(np.zeros(self.domain.dim), loc=0, scale=1)
         return self._d3K0_raw_cache
 
+    @property
+    def d4K0(self):
+        r"""
+        Tensor of fourth order cumulants :math:`K''''(0)` of the scaled and translated
+        variable, of shape ``(dim,) * 4``. Computed once and cached.
+        """
+        if not hasattr(self, "_d4K0_cache"):
+            if np.asanyarray(self.scale).ndim == 0:
+                self._d4K0_cache = self.scale**4 * self._d4K0_raw
+            else:
+                self._d4K0_cache = transform_rank4_tensor(self._d4K0_raw, self.scale_mat)
+        return self._d4K0_cache
+
+    @property
+    def _d4K0_raw(self):
+        """
+        Note this property stores the unscaled and untranslated fourth order derivative at zero.
+        """
+        if self._d4K0_raw_cache is None:
+            self._d4K0_raw_cache = self.d4K(np.zeros(self.domain.dim), loc=0, scale=1)
+        return self._d4K0_raw_cache
+
     def __getitem__(self, item):
         """
         Marginal cumulant generating function of a subset of the components.
@@ -1706,6 +1753,7 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 dK=lambda t, mcgf=mcgf: mcgf.dK(np.expand_dims(t, -1)).squeeze(),
                 d2K=lambda t, mcgf=mcgf: mcgf.d2K(np.expand_dims(t, -1)).squeeze(),
                 d3K=lambda t, mcgf=mcgf: mcgf.d3K(np.expand_dims(t, -1)).squeeze(),
+                d4K=lambda t, mcgf=mcgf: mcgf.d4K(np.expand_dims(t, -1)).squeeze(),
                 dK0=(
                     mcgf.dK0.squeeze()
                     if mcgf._dK0_raw_cache is not None or hasattr(mcgf, "_dK0_cache")
@@ -1719,6 +1767,11 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 d3K0=(
                     mcgf.d3K0.squeeze()
                     if mcgf._d3K0_raw_cache is not None or hasattr(mcgf, "_d3K0_cache")
+                    else None
+                ),
+                d4K0=(
+                    mcgf.d4K0.squeeze()
+                    if mcgf._d4K0_raw_cache is not None or hasattr(mcgf, "_d4K0_cache")
                     else None
                 ),
                 domain=mcgf.domain,
@@ -1782,6 +1835,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     if self._d3K0_raw_cache is not None or hasattr(self, "_d3K0_cache")
                     else None
                 ),
+                d4K=lambda t, loc=loc, scale=scale: self.d4K(t, loc=loc, scale=scale),
+                d4K0=(
+                    self.d4K0[np.ix_(item, item, item, item)]
+                    if self._d4K0_raw_cache is not None or hasattr(self, "_d4K0_cache")
+                    else None
+                ),
                 domain=self.domain.ldotinv(scale.T),
                 loc=0,
                 scale=1,
@@ -1839,6 +1898,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dK0=self._dK0_raw_cache,
                     d2K0=self._d2K0_raw_cache,
                     d3K0=self._d3K0_raw_cache,
+                    d4K=self._d4K,
+                    d4K0=self._d4K0_raw_cache,
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
@@ -1866,6 +1927,11 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     0,
                     self.d3K(t, loc=ls, scale=ss),
                 ),
+                d4K=lambda t: np.apply_along_axis(
+                    lambda x: np.add(x, other.d4K(np.sum(t, axis=-1), loc=lo, scale=so)),
+                    0,
+                    self.d4K(t, loc=ls, scale=ss),
+                ),
                 # Extract scaled derivatives and pass them if unscaled derivatives are already computed
                 dK0=(
                     self.dK0 + other.dK0
@@ -1883,6 +1949,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     self.d3K0 + other.d3K0
                     if (hasattr(self, "_d3K0_cache") or self._d3K0_raw_cache is not None)
                     and (hasattr(other, "_d3K0_cache") or other._d3K0_raw_cache is not None)
+                    else None
+                ),
+                d4K0=(
+                    self.d4K0 + other.d4K0
+                    if (hasattr(self, "_d4K0_cache") or self._d4K0_raw_cache is not None)
+                    and (hasattr(other, "_d4K0_cache") or other._d4K0_raw_cache is not None)
                     else None
                 ),
                 domain=self.domain.ldotinv(self.scale_mat.T).intersect(
@@ -1906,6 +1978,9 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 d3K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
                     self.d3K(t, scale=ss, loc=ls) + other.d3K(t, scale=so, loc=lo)
                 ),
+                d4K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
+                    self.d4K(t, scale=ss, loc=ls) + other.d4K(t, scale=so, loc=lo)
+                ),
                 # Extract scaled derivatives and pass them if unscaled derivatives are already computed
                 dK0=(
                     self.dK0 + other.dK0
@@ -1923,6 +1998,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     self.d3K0 + other.d3K0
                     if (hasattr(self, "_d3K0_cache") or self._d3K0_raw_cache is not None)
                     and (hasattr(other, "_d3K0_cache") or other._d3K0_raw_cache is not None)
+                    else None
+                ),
+                d4K0=(
+                    self.d4K0 + other.d4K0
+                    if (hasattr(self, "_d4K0_cache") or self._d4K0_raw_cache is not None)
+                    and (hasattr(other, "_d4K0_cache") or other._d4K0_raw_cache is not None)
                     else None
                 ),
                 dim=self.dim,
@@ -1967,6 +2048,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dK0=self._dK0_raw_cache,
                     d2K0=self._d2K0_raw_cache,
                     d3K0=self._d3K0_raw_cache,
+                    d4K=self._d4K,
+                    d4K0=self._d4K0_raw_cache,
                     domain=self.domain,
                     dim=self.dim,
                     numdiff_backend=self._numdiff_backend,
@@ -1993,6 +2076,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dK0=self._dK0_raw_cache,
                     d2K0=self._d2K0_raw_cache,
                     d3K0=self._d3K0_raw_cache,
+                    d4K=self._d4K,
+                    d4K0=self._d4K0_raw_cache,
                     domain=self.domain,
                     dim=self.dim,
                     numdiff_backend=self._numdiff_backend,
@@ -2067,6 +2152,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dK0=self._dK0_raw_cache,
                     d2K0=self._d2K0_raw_cache,
                     d3K0=self._d3K0_raw_cache,
+                    d4K=self._d4K,
+                    d4K0=self._d4K0_raw_cache,
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
@@ -2552,8 +2639,137 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 y[~cond] = fillna
                 return y
 
+    @type_wrapper(xloc=1)
+    def d4K(self, t, loc=None, scale=None, fillna=np.nan):
+        r"""
+        Tensor of fourth order partial derivatives of the cumulant generating function,
+        :math:`K_{ijkl}(t)=\partial^4 K(t)/\partial t_i\partial t_j\partial t_k\partial t_l`,
+        with the scale pushed through each of the four indices.
+
+        If ``d4K`` was not supplied, it is computed numerically. With the ``findiff`` backend
+        and no analytic ``d3K``, as the :class:`spapprox.diff.Quadressian` of :math:`K`.
+        Otherwise as a five point central difference of :meth:`d3K` along each axis, with
+        step :math:`10^{-3}/\sqrt{K_{mm}(t)}` in the standardized variable, so that it follows
+        the curvature of :math:`K` and shrinks close to the boundary of the domain. Where
+        the stencil leaves the domain, the step is reduced up to four times by a factor 10,
+        and then a one-sided difference is used. The result is symmetrized. Unlike the
+        univariate :meth:`UnivariateCumulantGeneratingFunction.d4K`, a numerical ``d3K`` is
+        differenced as well: a fourth numerical differentiation of :math:`K` with
+        ``numdifftools`` would nest three Jacobians.
+
+        Parameters
+        ----------
+        t : array_like
+            A point of length :attr:`dim`, or an array of shape ``(n, dim)`` of points.
+        loc : float or array_like, optional
+            Ignored, the derivative does not depend on the location.
+        scale : float or array_like, optional
+            Override the scale of the object for this evaluation.
+        fillna : float, optional
+            Value returned outside the domain. Default is NaN.
+
+        Returns
+        -------
+        numpy.ndarray
+            The tensor, of shape ``(dim,) * 4`` or ``(n,) + (dim,) * 4``.
+
+        References
+        ----------
+        [1] Kolassa (1996) - Higher-order approximations to conditional distribution functions
+
+        [2] McCullagh (1987) - Tensor Methods in Statistics
+        """
+        # Initialize
+        t = self._validate_points(t, scale=scale)
+        if self._d4K is None:
+            if self._numdiff_backend == "findiff" and (
+                self._d3K is None or isinstance(self._d3K, Tressian)
+            ):
+                self._d4K = Quadressian(lambda tt: self.K(tt, loc=0, scale=1), self.domain.dim)
+            elif self._numdiff_backend in ("findiff", "numdifftools"):
+                self._d4K = self._d4K_from_d3K
+            else:
+                raise ValueError("Invalid numdiff backend")
+        scale = self.scale if scale is None else np.asanyarray(scale)
+        t = np.asanyarray(t)
+        ts = self._scale_t(t, scale=scale)
+        cond = self.domain.is_in_domain(ts)
+        ts = np.where(cond, ts.T, 0).T  # Package numdifftools doesn't work if any evaluates to NaN
+        with warnings.catch_warnings():
+            warnings.filterwarnings(action="ignore", message="All-NaN slice encountered")
+            y = np.asanyarray(self._d4K(ts))
+            if scale.ndim == 0:
+                y = y * scale**4
+            elif y.ndim == 4:
+                y = transform_rank4_tensor(y, scale)
+            elif y.ndim == 5:
+                y = np.array([transform_rank4_tensor(yy, scale) for yy in y])
+            else:
+                raise IndexError("retval should be a rank 4 tensor or a list of them")
+            if np.isscalar(cond):
+                if cond:
+                    return y
+                elif np.isscalar(y):
+                    return fillna
+                else:
+                    return np.full(np.asanyarray(y).shape, fillna)
+            elif t.ndim == 1:
+                cond = cond.squeeze()
+                if cond:
+                    return y.astype(np.float64)
+                else:
+                    return np.full(np.asanyarray(y).shape, fillna)
+            else:
+                y = y.astype(np.float64)
+                y[~cond] = fillna
+                return y
+
+    def _d4K_from_d3K(self, ts):
+        """
+        Fourth derivative tensor of the standardized cgf at ``ts`` (one point, or an array of
+        points) as a finite difference of :meth:`d3K`, see :meth:`d4K`.
+        """
+        ts = np.asarray(ts, dtype=float)
+        if ts.ndim == 2:
+            return np.array([self._d4K_from_d3K(tt) for tt in ts])
+        dim = ts.shape[0]
+
+        def d3(s):
+            return np.asarray(self.d3K(s, loc=0, scale=1), dtype=float)
+
+        diag = np.diagonal(np.asarray(self.d2K(ts, loc=0, scale=1), dtype=float))
+        T4 = np.empty((dim,) * 4)
+        for m in range(dim):
+            e = np.zeros(dim)
+            e[m] = 1.0
+            if np.isfinite(diag[m]) and diag[m] > 0:
+                h0 = 1e-3 / np.sqrt(diag[m])
+            else:
+                h0 = 1e-3 * max(1.0, abs(ts[m]))
+            val = None
+            for k in range(5):
+                h = h0 * 10.0**-k
+                f = {j: d3(ts + j * h * e) for j in (-2, -1, 1, 2)}
+                if all(np.isfinite(v).all() for v in f.values()):
+                    val = (8 * (f[1] - f[-1]) - (f[2] - f[-2])) / (12 * h)
+                    break
+            if val is None:
+                mid, up = d3(ts), d3(ts + h * e)
+                val = (up - mid) / h if np.isfinite(up).all() else (mid - d3(ts - h * e)) / h
+            T4[..., m] = val
+        # The difference is symmetric in the first three indices; average over the position
+        # of the differentiated one
+        return (
+            T4
+            + np.transpose(T4, (3, 1, 2, 0))
+            + np.transpose(T4, (0, 3, 2, 1))
+            + np.transpose(T4, (0, 1, 3, 2))
+        ) / 4
+
     @classmethod
-    def from_univariate(cls, *cgfs, numdiff_backend=None, dK0=None, d2K0=None, d3K0=None):
+    def from_univariate(
+        cls, *cgfs, numdiff_backend=None, dK0=None, d2K0=None, d3K0=None, d4K0=None
+    ):
         r"""
         Create a multivariate cgf from a list of univariate cgfs.
 
@@ -2576,6 +2792,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             Explicitly set the second order derivatives at zero
         d3K0 : numpy.ndarray
             Explicitly set the third order derivatives at zero
+        d4K0 : numpy.ndarray
+            Explicitly set the fourth order derivatives at zero
 
         Returns
         -------
@@ -2626,6 +2844,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 # Note this gives a multi-dimensional identity tensor
                 np.eye(dim).reshape((dim, dim, 1)) * np.eye(dim).reshape((1, dim, dim)),
             )
+        if d4K0 is not None:
+            d4K0 = np.asanyarray(d4K0)
+            if d4K0.shape != (dim,) * 4:
+                raise ValueError("Invalid shape for d4K0")
+        elif all(cgf._d4K0_raw_cache is not None or hasattr(cgf, "_d4K0_cache") for cgf in cgfs):
+            d4K0 = _diagonal_tensor(np.array([cgf.d4K0 for cgf in cgfs]), 4)
         return cls(
             lambda t, cgfs=cgfs: np.sum([cgf.K(ti) for ti, cgf in zip(t.T, cgfs)], axis=0),
             dim=dim,
@@ -2648,9 +2872,16 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 ),
                 signature=f"({dim})->({dim},{dim},{dim})",
             ),
+            d4K=np.vectorize(
+                lambda t, cgfs=cgfs: _diagonal_tensor(
+                    np.array([cgf.d4K(ti) for ti, cgf in zip(t.T, cgfs)]), 4
+                ),
+                signature=f"({dim})->({dim},{dim},{dim},{dim})",
+            ),
             dK0=dK0,
             d2K0=d2K0,
             d3K0=d3K0,
+            d4K0=d4K0,
             domain=Domain.from_domains(*[_domain_in_t_units(cgf) for cgf in cgfs]),
             numdiff_backend=(
                 next(c._numdiff_backend for c in cgfs)
@@ -2660,7 +2891,9 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         )
 
     @classmethod
-    def from_cgfs(cls, *cgfs, dK0=None, d2K0=None, d3K0=None, numdiff_backend=None):
+    def from_cgfs(
+        cls, *cgfs, dK0=None, d2K0=None, d3K0=None, d4K0=None, numdiff_backend=None
+    ):
         r"""
         Create a multivariate cgf by stacking independent random variables and/or vectors.
 
@@ -2678,7 +2911,7 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         ----------
         cgfs : UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
             The cgfs of the independent blocks, in order.
-        dK0, d2K0, d3K0 : numpy.ndarray, optional
+        dK0, d2K0, d3K0, d4K0 : numpy.ndarray, optional
             Explicitly set the derivatives at zero.
         numdiff_backend : str, optional
             Numdiff backend to use for numerical differentiation, one of "numdifftools" or
@@ -2693,7 +2926,12 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             raise AssertionError("All cgfs must be CumulantGeneratingFunction")
         if all(isinstance(cgf, UnivariateCumulantGeneratingFunction) for cgf in cgfs):
             return cls.from_univariate(
-                *cgfs, numdiff_backend=numdiff_backend, dK0=dK0, d2K0=d2K0, d3K0=d3K0
+                *cgfs,
+                numdiff_backend=numdiff_backend,
+                dK0=dK0,
+                d2K0=d2K0,
+                d3K0=d3K0,
+                d4K0=d4K0,
             )
         else:
             dims = np.array(
@@ -2745,6 +2983,20 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 else:
                     raise ValueError("Invalid shape")
 
+            @type_wrapper(xloc=0)
+            def d4K(t):
+                if t.ndim == 1:
+                    return block_diag_4d(
+                        *[
+                            np.reshape(cgf.d4K(ti(t, i)), (d,) * 4)
+                            for i, (cgf, d) in enumerate(zip(cgfs, dims))
+                        ]
+                    )
+                elif t.ndim == 2:
+                    return np.array([d4K(tt) for tt in t])
+                else:
+                    raise ValueError("Invalid shape")
+
             if dK0 is not None:
                 dK0 = np.asanyarray(dK0)
             elif all(cgf._dK0_raw_cache is not None or hasattr(cgf, "_dK0_cache") for cgf in cgfs):
@@ -2769,6 +3021,16 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 )
             else:
                 d3K0 = None
+            if d4K0 is not None:
+                d4K0 = np.asanyarray(d4K0)
+            elif all(
+                cgf._d4K0_raw_cache is not None or hasattr(cgf, "_d4K0_cache") for cgf in cgfs
+            ):
+                d4K0 = block_diag_4d(
+                    *[np.reshape(cgf.d4K0, (d,) * 4) for cgf, d in zip(cgfs, dims)]
+                )
+            else:
+                d4K0 = None
             domain = Domain.from_domains(*[_domain_in_t_units(cgf) for cgf in cgfs])
             return cls(
                 K,
@@ -2778,9 +3040,11 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 dK=dK,
                 d2K=d2K,
                 d3K=d3K,
+                d4K=d4K,
                 dK0=dK0,
                 d2K0=d2K0,
                 d3K0=d3K0,
+                d4K0=d4K0,
                 domain=domain,
                 numdiff_backend=(
                     next(c._numdiff_backend for c in cgfs)
