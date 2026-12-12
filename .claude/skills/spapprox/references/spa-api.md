@@ -360,6 +360,19 @@ Poissons (3, 4) at (2, 3): KL 0.181, Wang 0.1835 vs exact 0.183. Wang is less ac
 dependence (4% on the Kolassa-Li binomial sums vs 0.1% for KL). All-zero `delta` is the
 continuous cdf.
 
+### VaR contributions
+
+`var_contributions(x=None, t=None, weights=None, order=1)` gives $E[X_i \mid w^\top X = x]$,
+shape `(dim,)` for a scalar, `(n, dim)` otherwise, a DataFrame for a Series. `t` is the
+saddle point of $L = w^\top X$ (`x` is solved through `cgf.ldot(w).dK_inv`). Order 1 (Martin,
+Thompson and Browne 2001) is $g_i = \partial_i K(sw)$; order 2 (Kim and Kim 2015, (11)) adds
+$(\rho_3 g_i'/(2\sqrt{K_L''}) - g_i''/(2K_L''))/(1+\kappa)$, from `d2K`, `d3K`, `d4K` of the
+multivariate cgf contracted with `w` (`d4K` is $d^4$ per point). Both satisfy
+$\sum_i w_i E_i = x$ exactly. Lattice $L$: same formulas, good for many small equal
+exposures (20 unit Bernoulli names: 4% -> 0.1%), unreliable with unequal exposures and few
+expected defaults (both orders off by 50%+). `tests/test_var_contributions.py`,
+`examples/example_var_contributions.py`.
+
 ## Estimating equations
 
 `EstimatingEquationSaddlePointApprox(cgf, given=None, decreasing=True, bracket=None)`

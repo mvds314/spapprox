@@ -1,6 +1,6 @@
 # Second-order follow-ups
 
-Status: PRs 1 and 2 done (see Outcome). Picks up the five open items of `docs/d4K_plan.md` and `docs/mvar_d4K_plan.md`
+Status: PRs 1 to 3 done (see Outcome). Picks up the five open items of `docs/d4K_plan.md` and `docs/mvar_d4K_plan.md`
 listed in `docs/TODO.md`.
 
 Source found during planning: Kim and Kim (2015), "Saddlepoint methods for conditional
@@ -190,3 +190,21 @@ no merge.
 - We did not find Daniels' (1987) own second-order lattice formulas; the docstring says the
   form is derived here.
 - `ppf(delta=...)` never worked, at any order; listed in `docs/TODO.md`, not fixed here.
+
+### PR 3
+
+- `MultivariateSaddlePointApprox.var_contributions`, as planned. The Euler identity holds to
+  rounding at both orders, and both orders are exact for the normal and for gammas with a
+  common scale.
+- Gamma plus normal, against quadrature: relative error 13% -> 0.6% near zero, 1.6% -> 6e-5
+  at `x = 4`.
+- Bernoulli portfolios, against convolution: twenty names with unit exposure, 4% -> 0.1%
+  from the mean far into the tail. With exposures 1 and 2 and a mean loss near 1, neither
+  order works (errors of 50% and more): which combinations of names can reach `x` decides
+  the contributions. The docstring says so.
+- Example: a new `examples/example_var_contributions.py` instead of extending the credit
+  example. That example's exposures run from 1 to 25, where neither order works, and its
+  loss is a mixture over the common factor, which needs contributions averaged over the
+  factor (now in `docs/TODO.md`).
+- `dK_inv` of a sum of Bernoulli cgfs emits hundreds of warnings while it searches; this
+  predates the PR and is in `docs/TODO.md`.

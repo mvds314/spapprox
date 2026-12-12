@@ -233,7 +233,8 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   `spa[[i, j]]`), and `cdf(backend="Kolassa")` for any dimension (Kolassa
   (2003), built on the normal orthant helpers in `mvn.py`) or `cdf(backend="KL")` (Kolassa
   & Li (2010), any dimension, engine in `kl.py`), and `conditional_cdf` /
-  `conditional_pdf` for `X_i | X_J = x_J`.
+  `conditional_pdf` for `X_i | X_J = x_J`, and `var_contributions` for the VaR
+  contributions `E[X_i | w^T X = x]`, first or second order.
 - `BivariateSaddlePointApprox(cgf)` -- adds the bivariate cdf backends `"KL"`
   (default) and `"Wang"`, and inherits `"Kolassa"`.
 - `EstimatingEquationSaddlePointApprox(cgf_fn, given=None)` -- root of an estimating
