@@ -2303,19 +2303,143 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     @property
     def _pdf_normalization(self):
         if not hasattr(self, "_pdf_normalization_cache") or self._pdf_normalization_cache is None:
-            tranges = self.infer_t_ranges()
-            val = nquad(
-                lambda *args: (
-                    self.pdf(t=args[: self.dim], normalize_pdf=False, fillna=0)
-                    * np.linalg.det(self.cgf.d2K(args[: self.dim], fillna=0))
-                ),
-                tranges,
-            )[0]
-            assert not np.isnan(val) and np.isfinite(val), (
-                "Failed to compute pdf normalization, value is equals NaN or Infinite"
-            )
-            self._pdf_normalization_cache = val
+            self._pdf_normalization_cache = self._integrate_pdf(order=1)
         return self._pdf_normalization_cache
+
+    @property
+    def _pdf_normalization_order2(self):
+        """
+        Integral of the unnormalized second-order pdf, see :meth:`pdf`.
+        """
+        if not hasattr(self, "_pdf_normalization_order2_cache"):
+            self._pdf_normalization_order2_cache = self._integrate_pdf(order=2)
+        return self._pdf_normalization_order2_cache
+
+    def _integrate_pdf(self, order=1):
+        r"""
+        Integral of the unnormalized pdf of the given order, over ``t``, with Jacobian
+        :math:`\det K''(t)`.
+        """
+        tranges = self.infer_t_ranges()
+        val = nquad(
+            lambda *args: (
+                self.pdf(t=args[: self.dim], normalize_pdf=False, fillna=0, order=order)
+                * np.linalg.det(self.cgf.d2K(args[: self.dim], fillna=0))
+            ),
+            tranges,
+        )[0]
+        assert not np.isnan(val) and np.isfinite(val), (
+            "Failed to compute pdf normalization, value is equals NaN or Infinite"
+        )
+        return val
+
+    def _second_order_correction(self, t):
+        r"""
+        The second-order correction :math:`\rho_4/8-\rho_{13}/8-\rho_{23}/12` of the density at
+        the saddle point(s) ``t``, see :meth:`pdf`: one value for a point of shape ``(dim,)``,
+        an array of length ``n`` for points of shape ``(n, dim)``. NaN where :math:`K''(t)` is
+        not finite and invertible.
+        """
+        t = np.asarray(t, dtype=float)
+        single = t.ndim == 1
+        T = np.atleast_2d(t)
+        n, d = T.shape
+
+        def tensor(f, rank):
+            return np.asarray(f(T), dtype=float).reshape((n,) + (d,) * rank)
+
+        K2 = tensor(self.cgf.d2K, 2)
+        retval = np.full(n, np.nan)
+        with np.errstate(invalid="ignore"):
+            ok = np.all(np.isfinite(K2), axis=(1, 2))
+            ok[ok] = np.linalg.det(K2[ok]) > 0
+        if np.any(ok):
+            Kinv = np.linalg.inv(K2[ok])
+            K3 = tensor(self.cgf.d3K, 3)[ok]
+            K4 = tensor(self.cgf.d4K, 4)[ok]
+            rho4 = np.einsum("nijkl,nij,nkl->n", K4, Kinv, Kinv, optimize=True)
+            a = np.einsum("nijk,nij->nk", K3, Kinv)
+            rho13 = np.einsum("nk,nkl,nl->n", a, Kinv, a)
+            raised = np.einsum("nijp,nil,njm,npo->nlmo", K3, Kinv, Kinv, Kinv, optimize=True)
+            rho23 = np.einsum("nlmo,nlmo->n", raised, K3)
+            retval[ok] = rho4 / 8 - rho13 / 8 - rho23 / 12
+        return retval[0] if single else retval
+
+    def pdf(self, x=None, t=None, normalize_pdf=True, fillna=np.nan, order=1, **solver_kwargs):
+        r"""
+        Saddle point approximation of the probability density function, see
+        :meth:`SaddlePointApprox.pdf`,
+
+        .. math::
+            \hat f(x) = \frac{\exp\left(K(t) - t^\top x\right)}{(2\pi)^{d/2}
+            \sqrt{\det K''(t)}},
+
+        where :math:`t` solves the saddle point equation :math:`K'(t)=x`.
+
+        With ``order=2``, the second-order approximation of Butler (2007), (3.37)-(3.38),
+        McCullagh (1987), Section 6.3,
+
+        .. math::
+            \hat f_2(x) = \hat f(x)\left(1 + \frac{\rho_4}{8} - \frac{\rho_{13}}{8}
+            - \frac{\rho_{23}}{12}\right),
+
+        with the invariants of the tilted cumulants at the saddle point :math:`t`,
+
+        .. math::
+            \rho_4 = K_{ijkl}K^{ij}K^{kl},\quad
+            \rho_{13} = K_{ijk}K_{lmn}K^{ij}K^{kl}K^{mn},\quad
+            \rho_{23} = K_{ijk}K_{lmn}K^{il}K^{jm}K^{kn},
+
+        summed over repeated indices, where :math:`K^{ij}` is the inverse of :math:`K''(t)`.
+        In one dimension this is the univariate second-order density, and for independent
+        components the corrections add. The correction is invariant under invertible linear
+        maps of :math:`X`. It uses
+        :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d4K`, of size :math:`d^4`
+        per point.
+
+        Parameters
+        ----------
+        normalize_pdf : bool, optional
+            Whether to normalize the density by integrating it. Default is ``True``. The
+            second-order density has a normalization of its own; ``pdf_normalization`` of the
+            constructor is the one of the first-order density.
+        order : int, optional
+            1 (default) for the saddle point density, 2 for the second-order density above.
+
+        For the other parameters see :meth:`SaddlePointApprox.pdf`.
+
+        Returns
+        -------
+        float or array_like
+            The approximate density.
+
+        References
+        ----------
+        [1] Butler (2007) - Saddlepoint Approximations with Applications, Section 3.2
+
+        [2] McCullagh (1987) - Tensor Methods in Statistics, Section 6.3
+
+        [3] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, (5).
+        """
+        _check_order(order)
+        if order == 1:
+            return super().pdf(
+                x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs
+            )
+        assert x is not None or t is not None
+        if x is None:
+            x = self.cgf.dK(t)
+        elif t is None:
+            t = self._dK_inv(x, **solver_kwargs)
+        wrapper = PandasWrapper(x)
+        x, t = np.asanyarray(x), np.asanyarray(t)
+        with np.errstate(invalid="ignore"):
+            y = np.asanyarray(self._spapprox_pdf(x, t)) * (1 + self._second_order_correction(t))
+        if normalize_pdf:
+            y = y / self._pdf_normalization_order2
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
     @property
     def dim(self):
