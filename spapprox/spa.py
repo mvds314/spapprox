@@ -63,6 +63,7 @@ import warnings
 from abc import ABC, abstractmethod
 
 import numpy as np
+import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
 from scipy.integrate import nquad, quad, trapezoid
@@ -2100,6 +2101,133 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 y[k] /= self._conditional_pdf_normalization(i, J, xJ, tau0)
         y = np.where(np.isnan(y), fillna, y).reshape(x.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def var_contributions(
+        self, x=None, t=None, weights=None, order=1, fillna=np.nan, **solver_kwargs
+    ):
+        r"""
+        Saddle point approximation of the VaR contributions
+        :math:`\mathbb{E}[X_i\mid L=x]` of the components of :math:`X` to the portfolio
+        :math:`L=w^\top X`.
+
+        Write :math:`K_L(s)=K(sw)` for the cumulant generating function of :math:`L`,
+        :math:`s` for its saddle point at :math:`x`, :math:`K_L'(s)=x`, and
+        :math:`g_i(s)=\partial_i K(sw)`, so that
+        :math:`\mathbb{E}[X_i e^{sL}]/\mathbb{E}[e^{sL}]=g_i(s)`. Then
+        :math:`f_L(x)\mathbb{E}[X_i\mid L=x]` is the inversion integral of
+        :math:`g_i(s)e^{K_L(s)-sx}`. The first-order approximation of Martin, Thompson and
+        Browne (2001) keeps only the leading term,
+
+        .. math::
+            \mathbb{E}[X_i\mid L=x] \approx g_i(s),
+
+        the mean of :math:`X_i` under the exponentially tilted distribution. With
+        ``order=2``, the second-order expansion of numerator and density, Kim and Kim (2015),
+        (11), see also Huang, Oosterlee and van der Weide (2007),
+
+        .. math::
+            \mathbb{E}[X_i\mid L=x] \approx g_i + \frac{1}{1+\kappa}\left(
+            \frac{\rho_3 g_i'}{2\sqrt{K_L''}} - \frac{g_i''}{2K_L''}\right),
+
+        with :math:`g_i'=(K''(sw)w)_i`, :math:`g_i''=\sum_{jk}K_{ijk}(sw)w_jw_k`, and
+        :math:`\rho_3`, :math:`\kappa=\rho_4/8-5\rho_3^2/24` the standardized cumulants of
+        :math:`L` at :math:`s`, see :meth:`UnivariateSaddlePointApprox.pdf`. Both orders
+        satisfy the Euler allocation exactly, :math:`\sum_i w_i\mathbb{E}[X_i\mid L=x]=x`,
+        since :math:`\sum_i w_ig_i=K_L'` and the corrections cancel in the sum. Both are
+        exact for a normal vector.
+
+        For a lattice :math:`L`, such as the loss of a credit portfolio, the point
+        probability :math:`P(L=x)` and :math:`\mathbb{E}[X_i1_{L=x}]` have the same
+        expansions, so the same formulas apply; ``x`` must then lie on the lattice. They need
+        many small exposures. For twenty Bernoulli names with unit exposure the largest
+        relative error is about 4% at order 1 and 0.1% at order 2, from the mean far into the
+        tail. With unequal exposures and a few expected defaults, neither order is reliable
+        (errors of 50% and more): which combinations of names can reach :math:`x` then
+        decides the contributions, and the smooth saddle point approximation cannot see that.
+
+        For continuous variables order 2 is usually far more accurate; for a gamma plus a
+        normal variable, the relative error falls from 13% to 0.6% close to zero, and from
+        1.6% to 6e-5 two standard deviations above the mean.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            Values of the portfolio :math:`L`, e.g. its value at risk.
+        t : array_like, optional (either x or t must be provided)
+            Saddle points :math:`s` of :math:`L`, :math:`K_L'(s)=x`. If not provided, they are
+            computed by numerical root finding.
+        weights : array_like, optional
+            The portfolio weights :math:`w`, a vector of length ``dim``. Default is all ones,
+            the sum of the components.
+        order : int, optional
+            1 (default) for the first-order approximation, 2 for the second-order one above.
+            Order 2 needs the fourth derivative tensor
+            :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d4K`, of size
+            :math:`d^4` per point.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation of :math:`L`.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            :math:`\mathbb{E}[X_i\mid L=x]`, of shape ``(dim,)`` for a scalar ``x`` or ``t``,
+            and ``(n, dim)`` for ``n`` points. A DataFrame with the index of ``x`` (or ``t``)
+            if that is a pandas Series.
+
+        References
+        ----------
+        [1] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
+
+        [2] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations
+            in the Vasicek portfolio credit loss model. Journal of Computational Finance.
+
+        [3] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.3.
+
+        [4] Tasche (2008) - Capital allocation to business units and sub-portfolios: the
+            Euler principle.
+        """
+        assert x is not None or t is not None
+        _check_order(order)
+        w = np.ones(self.dim) if weights is None else np.asarray(weights, dtype=float)
+        if w.shape != (self.dim,):
+            raise ValueError(f"weights must be a vector of length {self.dim}")
+        given = x if t is None else t
+        index = given.index if isinstance(given, pd.Series) else None
+        if t is None:
+            L = self.cgf.ldot(w)
+            t = L.dK_inv(np.asarray(x, dtype=float), **solver_kwargs)
+        s = np.asarray(t, dtype=float)
+        scalar = s.ndim == 0
+        s = np.atleast_1d(s)
+        T = s[:, None] * w[None, :]
+
+        def tensor(f, rank):  # derivative of K at the points T, shape (n,) + (dim,) * rank
+            return np.asarray(f(T), dtype=float).reshape((len(s),) + (self.dim,) * rank)
+
+        g = tensor(self.cgf.dK, 1)
+        if order == 2:
+            g1 = np.einsum("nij,j->ni", tensor(self.cgf.d2K, 2), w)
+            g2 = np.einsum("nijk,j,k->ni", tensor(self.cgf.d3K, 3), w, w)
+            T4 = tensor(self.cgf.d4K, 4)
+            k2 = g1 @ w
+            k3 = g2 @ w
+            k4 = np.einsum("nijkl,i,j,k,l->n", T4, w, w, w, w)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                rho3 = k3 / np.power(k2, 3 / 2)
+                kappa = k4 / k2**2 / 8 - 5 * rho3**2 / 24
+                correction = rho3[:, None] * g1 / (2 * np.sqrt(k2)[:, None]) - g2 / (
+                    2 * k2[:, None]
+                )
+                g = g + correction / (1 + kappa)[:, None]
+        g = np.where(np.isnan(g), fillna, g)
+        if scalar:
+            return g[0]
+        if index is not None:
+            return pd.DataFrame(g, index=index)
+        return g
 
     def _conditional_pdf_normalization(self, i, J, xJ, tau0, max_steps=60):
         r"""

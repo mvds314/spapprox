@@ -1364,8 +1364,14 @@ where the approximation is undefined, now give NaN instead of garbage.
       multivariate factories, and the Kolassa conditional cdf on `cgf.d4K`; see
       `docs/mvar_d4K_plan.md`
 - [ ] follow-ups of `docs/d4K_plan.md`, planned in `docs/second_order_followups_plan.md`:
-  - [ ] VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et al.
-        2007; Kim and Kim 2015), first and second order
+  - [x] VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et al.
+        2007; Kim and Kim 2015), first and second order: `var_contributions`
+  - [ ] ES contributions `E[X_i | L >= x]`, Kim and Kim (2015), (17), first and second order
+  - [ ] VaR contributions in a conditionally independent model (Vasicek, as in
+        `examples/example_credit_portfolio_es.py`): average numerator and density over the
+        factor, as the tail probabilities there
+  - [ ] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
+        zero" warnings while it searches; quiet them as `util.root_with_fallback` does
   - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see
         the plan's Outcome
   - [ ] ppf for a lattice variable: `ppf(q, delta=...)` fails at any order (it solves the
