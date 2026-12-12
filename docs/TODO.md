@@ -1346,7 +1346,8 @@ where the approximation is undefined, now give NaN instead of garbage.
       data)
 - [ ] second-order correction of the (conditional) density, the `O(1/n)` term
       `(rho_4 / 8 - 5 rho_3^2 / 24)` and the correction terms of the double saddle point (3.15). The ingredients
-      `_d4K_central` and `_conditional_invariants` exist for the Kolassa (1996) conditional cdf.
+      `MultivariateCumulantGeneratingFunction.d4K` and `_conditional_invariants` exist for the
+      Kolassa (1996) conditional cdf.
       It would improve the unnormalized density, but normalizing achieves most of that already
       (Table 2: relative error 6.5% to 3.7% for r = 24), so it is deferred
 - [x] second-order Lugannani-Rice cdf for the univariate approximation (Daniels, 1987):
@@ -1357,9 +1358,13 @@ where the approximation is undefined, now give NaN instead of garbage.
       the `1/n` factor. That holds only where `rho_4 / 8 - 5 rho_3^2 / 24` is constant in `t`,
       as for the gamma; for a noncentral chi-square the normalized order 2 density is ten
       times more accurate
-- [ ] follow-ups of `docs/d4K_plan.md`: `d4K` on the multivariate cgf (move `_d4K_central`
-      there); VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et
-      al. 2007), first and second order; Daniels' second-order lattice cdf
+- [x] `d4K` on the multivariate cgf, with `diff.Quadressian`, exact tensors in all
+      multivariate factories, and the Kolassa conditional cdf on `cgf.d4K`; see
+      `docs/mvar_d4K_plan.md`
+- [ ] follow-ups of `docs/d4K_plan.md`: VaR contributions `E[X_i | X = x]` (Martin, Thompson
+      and Browne 2001; Huang et al. 2007), first and second order; Daniels' second-order
+      lattice cdf; the curvature-based difference step of the multivariate `d4K` for the
+      univariate fallback as well
 - [ ] test the exact case (3.19)-(3.20): for a normal sample, the double saddle point
       approximation of the conditional density of `sum V_i` given `sum V_i^2 = r` is exact after
       normalization (the ratio to the exact numerator `exp(s mu / sigma^2) (r - s^2/n)^((n-3)/2)` is

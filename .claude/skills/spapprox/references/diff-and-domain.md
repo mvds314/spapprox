@@ -52,11 +52,14 @@ $\mathbb{R}^d$ domain. A single-element `orders` defaults to scalar/`dim=0`
 unless `dim=1` is passed explicitly -- the class docstring calls this out because
 it is the one genuinely surprising bit of the interface.
 
-## `TensorDerivative` and `Gradient` / `Hessian` / `Tressian`
+## `TensorDerivative` and `Gradient` / `Hessian` / `Tressian` / `Quadressian`
 
 `TensorDerivative(f, dim, order, h=None, acc=2)` assembles the full order-`n`
 derivative tensor of shape `(dim,) * order`. Subclasses fix the order:
-`Gradient` (1), `Hessian` (2), `Tressian` (3).
+`Gradient` (1), `Hessian` (2), `Tressian` (3), `Quadressian` (4, the fallback of the
+multivariate `d4K` under findiff). `transform_rank4_tensor` and `block_diag_4d` are the
+rank-4 counterparts of the rank-3 helpers (both block-diagonal helpers share
+`_block_diag_nd`).
 
 The tensor is symmetric, and the implementation leans on that hard. It stores an
 object array `_partials` of `PartialDerivative` instances, but **instantiates

@@ -262,7 +262,8 @@ along the `_ConditionalProfile` saddle path, with Jacobian the Schur complement,
 point equations are solved. `EstimatingEquationSaddlePointApprox` uses the unnormalized one. `backend="Kolassa"` selects the second order
 Kolassa (1996) eq. (10), error about $n^{-3}$ in the gamma test (vs $n^{-1}$): the bracket
 uses invariants $\rho_4,\rho_{13}^2,\rho_{23}^2$ of the joint cgf at $\hat\tau$ minus those of the
-**marginal** of $X_J$ (J blocks) at $\tau_0$; $k_{ijkl}$ is a finite difference of `d3K`.
+**marginal** of $X_J$ (J blocks) at $\tau_0$; $k_{ijkl}$ is `cgf.d4K` (exact for the
+factories, otherwise a difference of `d3K`; it replaced the private `_d4K_central`).
 `delta=span` handles a lattice $X_i$ (second continuity correction, Kolassa eq. (11) for the
 second order; $\hat u$ carries $1/\delta$ for scale invariance); `x` must lie on the lattice.
 `correction=1` is Butler's `P1` (4.15)-(4.16): numerator saddlepoint at $x_i+\delta$,
