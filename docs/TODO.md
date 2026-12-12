@@ -54,8 +54,8 @@
   - [ ] Sort out: Holcblat (2018) - On the empirical saddlepoint approximation with application to asset pricing
   - [x] Sort out: Broda, Kan - On the distribution of ratios: skill `broda-kan-ratios`, and
         `RatioSaddlePointApprox`, see `docs/ratio_plan.md`
-  - [ ] `EstimatingEquationSaddlePointApprox.cdf`/`pdf`/`ppf` lose the pandas type: they
-        build the `PandasWrapper` after `np.asarray` (fixed in `RatioSaddlePointApprox`)
+  - [x] `EstimatingEquationSaddlePointApprox.cdf`/`pdf`/`ppf` lost the pandas type: they
+        built the `PandasWrapper` after `np.asarray`
   - [ ] Detect a definite pair and its `beta` in `RatioSaddlePointApprox`, at least for
         `multivariate_empirical` (a linear program on the data)
   - [ ] Reproduce Kuonen 2001 with package
