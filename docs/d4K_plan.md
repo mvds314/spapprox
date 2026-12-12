@@ -1,6 +1,6 @@
 # Fourth derivative of K and second-order approximations
 
-Status: plan.
+Status: part 1 done (`d4K`, factories, Butler-Wood limit); part 2 open.
 
 ## Goal
 
