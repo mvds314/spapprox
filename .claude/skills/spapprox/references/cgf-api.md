@@ -51,9 +51,9 @@ of the distance to a scalar domain bound, then shrinking, then one-sided); with 
 numerical `d3K` (`_has_analytic_d3K()` false) `K` is differentiated four times, which
 is much noisier. Sums carry `d4K` as a lambda, so each term picks its own fallback;
 `ldot`/`__getitem__` of a multivariate cgf give `d4K=None`. The factories with a closed
-form supply it (norm, exponential, gamma/chi2, inverse Gaussian, noncentral chi2,
-(asymmetric) Laplace, Poisson, binomial, negative binomial, quadratic forms, empirical,
-sample mean); `tests/test_d4K.py` checks each against the fallback and scipy.
+form supply it: all univariate factories, including the (asymmetric) generalized normal
+(fourth tilted cumulant from the quadrature, or the truncated normals of the split normal),
+and the sample mean when its base cgf has it; `tests/test_d4K.py` checks each against the fallback and scipy.
 
 Convenience properties: `kappa1`/`mean` (= `dK(0)`), `kappa2` (= `d2K(0)`),
 `variance` (univariate: `kappa2`; multivariate: `np.diag(cov)`), `std`, and --

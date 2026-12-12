@@ -463,42 +463,93 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         distributions, the tail is ignored, as the approximation becomes unreliable there.
         """
         if not hasattr(self, "_pdf_normalization_cache") or self._pdf_normalization_cache is None:
-
-            def integrand(t):
-                return self.pdf(t=t, normalize_pdf=False, fillna=0) * self.cgf.d2K(t, fillna=0)
-
-            def tail_integrand(t):
-                # Numerical derivatives can fail (NaN) close to a domain bound, where the
-                # tail mass is negligible anyway, as the cdf already reached 0 (or 1)
-                return np.nan_to_num(integrand(t), nan=0.0)
-
-            a, b, a_converged, b_converged = self._infer_t_range()
-            val = quad(integrand, a=a, b=b)[0]
-            lower, upper = self._t_domain_bounds()
-            if a_converged and lower < a:
-                val += quad(tail_integrand, a=lower, b=a)[0]
-            if b_converged and b < upper:
-                val += quad(tail_integrand, a=b, b=upper)[0]
-            assert not np.isnan(val) and np.isfinite(val), ()
-            self._pdf_normalization_cache = val
+            self._pdf_normalization_cache = self._integrate_pdf(order=1)
         return self._pdf_normalization_cache
 
-    def pdf(self, x=None, t=None, normalize_pdf=None, fillna=np.nan, delta=None, **solver_kwargs):
+    @property
+    def _pdf_normalization_order2(self):
+        """
+        Integral of the unnormalized second-order pdf, see :meth:`_pdf_normalization`.
+        """
+        if not hasattr(self, "_pdf_normalization_order2_cache"):
+            self._pdf_normalization_order2_cache = self._integrate_pdf(order=2)
+        return self._pdf_normalization_order2_cache
+
+    def _integrate_pdf(self, order=1):
+        def integrand(t):
+            y = self.pdf(t=t, normalize_pdf=False, fillna=0, order=order)
+            return y * self.cgf.d2K(t, fillna=0)
+
+        def tail_integrand(t):
+            # Numerical derivatives can fail (NaN) close to a domain bound, where the
+            # tail mass is negligible anyway, as the cdf already reached 0 (or 1)
+            return np.nan_to_num(integrand(t), nan=0.0)
+
+        a, b, a_converged, b_converged = self._infer_t_range()
+        val = quad(integrand, a=a, b=b)[0]
+        lower, upper = self._t_domain_bounds()
+        if a_converged and lower < a:
+            val += quad(tail_integrand, a=lower, b=a)[0]
+        if b_converged and b < upper:
+            val += quad(tail_integrand, a=b, b=upper)[0]
+        assert not np.isnan(val) and np.isfinite(val), ()
+        return val
+
+    def _second_order_terms(self, t):
+        r"""
+        :math:`\rho_3=K'''(t)/K''(t)^{3/2}` and
+        :math:`\kappa=\rho_4/8-5\rho_3^2/24`, with :math:`\rho_4=K''''(t)/K''(t)^2`, at the
+        saddle point :math:`t`.
+        """
+        d2Kt = self.cgf.d2K(t)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rho3 = self.cgf.d3K(t) / np.power(d2Kt, 3 / 2)
+            rho4 = self.cgf.d4K(t) / np.square(d2Kt)
+        return rho3, rho4 / 8 - 5 * np.square(rho3) / 24
+
+    def pdf(
+        self,
+        x=None,
+        t=None,
+        normalize_pdf=None,
+        fillna=np.nan,
+        delta=None,
+        order=1,
+        **solver_kwargs,
+    ):
         r"""
         Saddle point approximation of the probability density function, see
         :meth:`SaddlePointApprox.pdf`.
+
+        With ``order=2``, the second-order approximation of Daniels (1954), Butler (2007),
+        (2.32),
+
+        .. math::
+            \hat f_2(x) = \hat f(x)\left(1 + \frac{\rho_4}{8} - \frac{5\rho_3^2}{24}\right),
+            \qquad \rho_3 = \frac{K'''(t)}{K''(t)^{3/2}},\quad
+            \rho_4 = \frac{K''''(t)}{K''(t)^2},
+
+        with the standardized cumulants evaluated at the saddle point :math:`t`. Where the
+        correction is the same for all :math:`x`, as for the gamma distribution, normalizing
+        removes it, and the normalized densities of both orders coincide. Elsewhere, e.g.,
+        for a noncentral chi-square or a portfolio loss, it changes the shape of the tails.
+        It uses :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
 
         Parameters
         ----------
         normalize_pdf : bool, optional
             Whether to normalize the density by integrating it. Default is ``None``: ``True``
             for a continuous variable, ``False`` if ``delta`` is given, as the integral of the
-            density is a poor normalization for a lattice variable.
+            density is a poor normalization for a lattice variable. The second-order density
+            has a normalization of its own; ``pdf_normalization`` of the constructor is
+            the one of the first-order density.
         delta : float, optional
             Span of the lattice, for a discrete random variable. Default is ``None``:
             continuous. Otherwise, the probability mass function :math:`P(X=x)\approx
             \delta f(x)` is returned, for ``x`` on the lattice. This is the saddle point
             approximation of Daniels (1983, 1987).
+        order : int, optional
+            1 (default) for the saddle point density, 2 for the second-order density above.
 
         For the other parameters see :meth:`SaddlePointApprox.pdf`.
 
@@ -506,12 +557,34 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         -------
         float or array_like
             The approximate density, or probability mass if ``delta`` is given.
+
+        References
+        ----------
+        [1] Daniels (1954) - Saddlepoint approximations in statistics
+
+        [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 2.3
         """
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
+        _check_order(order)
         if normalize_pdf is None:
             normalize_pdf = delta is None
-        y = super().pdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs)
+        if order == 1:
+            y = super().pdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs)
+        else:
+            assert x is not None or t is not None
+            if x is None:
+                x = self.cgf.dK(t)
+            elif t is None:
+                t = self._dK_inv(x, **solver_kwargs)
+            wrapper = PandasWrapper(x)
+            x, t = np.asanyarray(x), np.asanyarray(t)
+            with np.errstate(invalid="ignore"):
+                y = np.asanyarray(self._spapprox_pdf(x, t)) * (1 + self._second_order_terms(t)[1])
+            if normalize_pdf:
+                y = y / self._pdf_normalization_order2
+            y = np.where(np.isnan(y), fillna, y)
+            y = y.tolist() if y.ndim == 0 else wrapper.wrap(y)
         return y if delta is None else y * delta
 
     def cdf(
@@ -522,6 +595,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         backend="LR",
         delta=None,
         correction=None,
+        order=1,
         **solver_kwargs,
     ):
         r"""
@@ -564,6 +638,24 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`t=\pm h`, with :math:`h` given by ``_cdf_singular_width`` in
         standardized units :math:`t\sqrt{K''(0)}`.
 
+        With ``order=2``, the second-order Lugannani-Rice approximation of Daniels (1987),
+        Broda and Paolella (2011), (32.15), Butler (2007), (2.48),
+
+        .. math::
+            F(x) \approx \Phi(w) + \phi(w) \left(\frac{1}{w} - \frac{1}{u}\right)
+            - \phi(w)\left(\frac{\kappa}{u} - \frac{1}{u^3} - \frac{\rho_3}{2u^2}
+            + \frac{1}{w^3}\right),
+
+        with :math:`\kappa=\rho_4/8-5\rho_3^2/24` and the standardized cumulants
+        :math:`\rho_3`, :math:`\rho_4` at the saddle point, see :meth:`pdf`. For a sample
+        mean its relative error is :math:`O(n^{-5/2})` instead of :math:`O(n^{-3/2})` in the
+        normal deviation region. It is usually far more accurate in the tails, but not
+        everywhere: far in the left tail of a noncentral chi-square it is less accurate than
+        the first-order approximation. The added term cancels as :math:`1/t^3` close to
+        :math:`t=0`, and is interpolated there by a cubic, see
+        :meth:`partial_expectation`. It uses
+        :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
+
         Parameters
         ----------
         x : array_like, optional (either x or t must be provided)
@@ -593,6 +685,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             :math:`1/w-1/u`. If only ``t`` is given, it must solve the saddle point equation
             at :math:`x+\delta`. Neither correction is uniformly more accurate; Butler
             (2007), Section 1.2.6, suggests computing both.
+        order : int, optional
+            1 (default), or 2 for the second-order approximation above. Order 2 requires
+            ``backend="LR"`` and a continuous variable (no ``delta``).
         **solver_kwargs
             Passed on to the solver of the saddle point equation.
 
@@ -614,6 +709,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         correction = _check_correction(correction, delta)
+        _check_order(order)
+        if order == 2 and backend != "LR":
+            raise ValueError("order=2 requires backend='LR'")
+        if order == 2 and delta is not None:
+            raise NotImplementedError("order=2 is not implemented for a lattice (delta)")
         if x is None:
             x = self.cgf.dK(t)
             wrapper = PandasWrapper(x)
@@ -626,6 +726,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         kwargs = {"delta": delta, "correction": correction}
         if backend == "LR":
             y = np.asanyarray(self._spapprox_cdf_LR(np.asanyarray(x), np.asanyarray(t), **kwargs))
+            if order == 2:
+                y = y - self._cdf_order2_term(np.asanyarray(x), np.asanyarray(t))
         elif backend == "BN":
             y = np.asanyarray(self._spapprox_cdf_BN(np.asanyarray(x), np.asanyarray(t), **kwargs))
         else:
@@ -633,8 +735,27 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
+    def _cdf_order2_term(self, x, t):
+        r"""
+        The term :math:`\phi(w)[\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3]` that the second-order
+        Lugannani-Rice cdf subtracts, see :meth:`cdf`. It cancels as :math:`1/t^3` close to
+        :math:`t=0`, and its limit there needs the fifth cumulant, so near :math:`t=0` it is
+        interpolated by the cubic through :math:`t=\pm h,\pm 2h`, see
+        :meth:`_interpolate_near_zero_poly`.
+        """
+
+        def term(x, t):
+            rho3, kappa = self._second_order_terms(t)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
+                u = t * np.sqrt(self.cgf.d2K(t))
+                bracket = kappa / u - 1 / u**3 - rho3 / (2 * u**2) + 1 / w**3
+                return sps.norm.pdf(w) * bracket
+
+        return self._interpolate_near_zero_poly(term, x, t)
+
     @type_wrapper(xloc=1)
-    def ppf(self, q, fillna=np.nan, t0=None, ttol=1e-4, **kwargs):
+    def ppf(self, q, fillna=np.nan, t0=None, ttol=1e-4, order=1, **kwargs):
         r"""
         Percent point function computed as the inverse of the saddle point
         approximation of the cumulative distribution function.
@@ -655,6 +776,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             Starting value(s) of :math:`t` for the root finder. Default is 0.
         ttol : float, optional
             Absolute tolerance on the cdf for accepting a solution. Default is 1e-4.
+        order : int, optional
+            Order of the cdf that is inverted, see :meth:`cdf`. Default is 1. The fit of
+            :meth:`fit_ppf` is only used for order 1.
         **kwargs
             Passed on to the root finder, e.g., ``method``.
 
@@ -676,17 +800,23 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             if not np.all(edge):
                 if t0 is not None and np.ndim(t0) > 0:
                     t0 = np.asanyarray(t0)[~edge]
-                out[~edge] = self.ppf(q[~edge], fillna=fillna, t0=t0, ttol=ttol, **kwargs)
+                out[~edge] = self.ppf(
+                    q[~edge], fillna=fillna, t0=t0, ttol=ttol, order=order, **kwargs
+                )
             return out
-        return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, **kwargs))
+        return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
 
-    def _ppf_t(self, q, t0=None, ttol=1e-4, **kwargs):
+    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, **kwargs):
         r"""
         Saddle point :math:`t` of the quantile, the solution of :math:`\hat F(K'(t))=q`, for
-        ``q`` strictly between 0 and 1, see :meth:`ppf`.
+        ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``.
         """
         q = np.asanyarray(q)
-        if hasattr(self, "_cdf_cache") and hasattr(self, "_ppf_t_cache"):
+
+        def cdf(*args, **kw):
+            return self.cdf(*args, order=order, **kw)
+
+        if order == 1 and hasattr(self, "_cdf_cache") and hasattr(self, "_ppf_t_cache"):
             t = np.interp(q, self._cdf_cache, self._ppf_t_cache)
         else:
             if q.ndim == 0:  # Then it is a scalar "array"
@@ -723,8 +853,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                         ub = next(
                             1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i))
                         )
-                        cdf_lb = self.cdf(x=self.cgf.dK(lb), t=lb, fillna=np.nan)
-                        cdf_ub = self.cdf(x=self.cgf.dK(ub), t=ub, fillna=np.nan)
+                        cdf_lb = cdf(x=self.cgf.dK(lb), t=lb, fillna=np.nan)
+                        cdf_ub = cdf(x=self.cgf.dK(ub), t=ub, fillna=np.nan)
                         assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
                         lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
                         ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
@@ -736,7 +866,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                             x_new = self.cgf.dK(lb_new)
                             if not np.isnan(x_new):
                                 lb = lb_new
-                                cdf_lb = self.cdf(x=x_new, t=lb, fillna=np.nan)
+                                cdf_lb = cdf(x=x_new, t=lb, fillna=np.nan)
                                 continue
                             try:
                                 lb_scaling = next(lb_scalings)
@@ -748,7 +878,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                             x_new = self.cgf.dK(ub_new)
                             if not np.isnan(x_new):
                                 ub = ub_new
-                                cdf_ub = self.cdf(x=x_new, t=ub, fillna=np.nan)
+                                cdf_ub = cdf(x=x_new, t=ub, fillna=np.nan)
                                 continue
                             try:
                                 ub_scaling = next(ub_scalings)
@@ -757,10 +887,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                         assert cdf_lb <= q <= cdf_ub
                         kwargs["bracket"] = [lb, ub]
                     try:
-                        res = spo.root_scalar(lambda t: self.cdf(t=t) - q, **kwargs)
+                        res = spo.root_scalar(lambda t: cdf(t=t) - q, **kwargs)
                     except Exception:
                         continue
-                    if res.converged and np.isclose(self.cdf(t=res.root), q, atol=ttol):
+                    if res.converged and np.isclose(cdf(t=res.root), q, atol=ttol):
                         break
                 else:
                     raise Exception("Failed to solve the saddle point equation.")
@@ -770,9 +900,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 if "method" in kwargs:
                     kwargs["methods"] = [kwargs.pop("method")]
                 res = root_with_fallback(
-                    lambda t, q=q: self.cdf(t=t) - q,
+                    lambda t, q=q: cdf(t=t) - q,
                     x0,
-                    accept=lambda r: r.success and np.allclose(self.cdf(t=r.x), q, atol=ttol),
+                    accept=lambda r: r.success and np.allclose(cdf(t=r.x), q, atol=ttol),
                     **kwargs,
                 )
                 if res is not None:
@@ -780,14 +910,21 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 else:
                     t = np.asanyarray(
                         [
-                            self._ppf_t(qq, t0=None if t0 is None else t0[i])
+                            self._ppf_t(qq, t0=None if t0 is None else t0[i], order=order)
                             for i, qq in enumerate(q)
                         ]
                     )
         return t
 
     def partial_expectation(
-        self, x=None, t=None, tail="lower", backend="Martin", fillna=np.nan, **solver_kwargs
+        self,
+        x=None,
+        t=None,
+        tail="lower",
+        backend="Martin",
+        fillna=np.nan,
+        order=1,
+        **solver_kwargs,
     ):
         r"""
         Saddle point approximation of the partial expectation
@@ -823,6 +960,27 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         cumulant comes from :meth:`UnivariateCumulantGeneratingFunction.d4K`; if it cannot be
         computed, the cubic through the four values is used.
 
+        With ``order=2``, a second-order approximation. Write
+        :math:`G(x)=\mu F(x)+\int_{-\infty}^x(y-\mu)f(y)\,dy`. The cdf becomes the
+        second-order cdf :math:`\hat F_2` of :meth:`cdf`. The integral is the inversion
+        integral of :math:`g(s)e^{K(s)-sx}` with :math:`g(s)=(K'(s)-\mu)/s`, which has no
+        pole at :math:`s=0`, so the second-order saddle point expansion applies directly:
+
+        .. math::
+            \hat G_2(x) = \mu\hat F_2(x) - \frac{\phi(w)}{\sqrt{K''(t)}}\left(
+            g(1+\kappa) + \frac{g'K'''(t)}{2K''(t)^2} - \frac{g''}{2K''(t)}\right),
+
+        with :math:`g`, :math:`g'`, :math:`g''` at :math:`t`, and
+        :math:`\kappa=\rho_4/8-5\rho_3^2/24` as in :meth:`pdf`. Keeping only :math:`g`, and
+        :math:`\hat F` for :math:`\hat F_2`, gives (32.19). It is exact for the normal
+        distribution, and at :math:`t=0` it coincides with the Butler-Wood approximation.
+        The bracket cancels as :math:`1/t^3` close to :math:`t=0`, where it tends to
+        :math:`K''(0)(1+(\rho_3^2-\rho_4)/24)`, so it is interpolated by a quartic there, as
+        the Butler-Wood correction. This form is derived here and checked against the exact
+        gamma result, for which it cuts the error of the upper tail more than tenfold in the
+        far tail. Broda and Paolella (2009) and Kwok and Zheng (2018), (5.22b), give a
+        second-order approximation as well; it has not been compared with this one.
+
         Parameters
         ----------
         x : array_like, optional (either x or t must be provided)
@@ -839,6 +997,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             version (32.20).
         fillna : float, optional
             The value to replace NaNs with.
+        order : int, optional
+            1 (default), or 2 for the second-order approximation above. Order 2 requires
+            ``backend="Martin"``.
         **solver_kwargs
             Passed on to the solver of the saddle point equation.
 
@@ -872,22 +1033,26 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         [4] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
             Section 5.2.1.
+
+        [5] Broda, Paolella (2009) - Saddlepoint approximation of expected shortfall for
+            transformed means
+
+        [6] Daniels (1987) - Tail probability approximations
         """
         assert x is not None or t is not None
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
-        if backend not in ("Martin", "BW"):
-            raise ValueError("backend must be either 'Martin' or 'BW'")
+        _check_pe_options(backend, order)
         if x is None:
             x = self.cgf.dK(t)
         elif t is None:
             t = self._dK_inv(x, **solver_kwargs)
         wrapper = PandasWrapper(x)
-        y = self._partial_expectation(np.asanyarray(x), np.asanyarray(t), tail, backend)
+        y = self._partial_expectation(np.asanyarray(x), np.asanyarray(t), tail, backend, order)
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
-    def _partial_expectation(self, x, t, tail="lower", backend="Martin"):
+    def _partial_expectation(self, x, t, tail="lower", backend="Martin", order=1):
         mu = self.cgf.dK0
         sigma = np.sqrt(self.cgf.d2K0)
         limit = self._cdf_limit_term() / np.sqrt(2 * np.pi)
@@ -910,7 +1075,22 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         with np.errstate(invalid="ignore"):
             phi = sps.norm.pdf(w_u(x, t)[0])
         p = self._interpolate_cdf_near_zero(prob, x, t, 1 / 2 + sign * limit)
-        r = self._interpolate_cdf_near_zero(ratio, x, t, sigma)
+        if order == 2:
+            p = p - sign * self._cdf_order2_term(x, t)
+
+            def ratio2(x, t):  # A(t) / sqrt(K''(t)), see partial_expectation
+                d2Kt, d3Kt = self.cgf.d2K(t), self.cgf.d3K(t)
+                _, kappa = self._second_order_terms(t)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    g = (x - mu) / t
+                    g1 = (d2Kt - g) / t
+                    g2 = (d3Kt - 2 * g1) / t
+                    a = g * (1 + kappa) + g1 * d3Kt / (2 * d2Kt**2) - g2 / (2 * d2Kt)
+                    return a / np.sqrt(d2Kt)
+
+            r = self._interpolate_near_zero_poly(ratio2, x, t, sigma - self._bw_limit())
+        else:
+            r = self._interpolate_cdf_near_zero(ratio, x, t, sigma)
         with np.errstate(invalid="ignore"):
             retval = mu * p - sign * phi * r
         if backend == "BW":
@@ -963,7 +1143,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
     @type_wrapper(xloc=1)
     def expected_shortfall(
-        self, q, tail="upper", backend="Martin", fillna=np.nan, t0=None, ttol=1e-4, **kwargs
+        self,
+        q,
+        tail="upper",
+        backend="Martin",
+        fillna=np.nan,
+        t0=None,
+        ttol=1e-4,
+        order=1,
+        **kwargs,
     ):
         r"""
         Saddle point approximation of the expected shortfall at level ``q``.
@@ -991,6 +1179,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             ``"Martin"`` (default) or ``"BW"``, see :meth:`partial_expectation`.
         fillna : float, optional
             The value to replace NaNs with.
+        order : int, optional
+            1 (default), or 2 for the second-order partial expectation and quantile, see
+            :meth:`partial_expectation` and :meth:`cdf`. Order 2 requires
+            ``backend="Martin"``.
         t0, ttol, **kwargs
             Passed on to the quantile solver, see :meth:`ppf`.
 
@@ -1013,8 +1205,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("q must lie strictly between 0 and 1")
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
-        t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, **kwargs))
-        pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend)
+        _check_pe_options(backend, order)
+        t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+        pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order)
         y = pe / (1 - q) if tail == "upper" else pe / q
         return np.where(np.isnan(y), fillna, y)
 
@@ -3364,6 +3557,21 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
     def _dK_inv(self, x, **solver_kwargs):
         # TODO: implement multivariate interpolation with radial basis functions or something like that
         return super()._dK_inv(x, **solver_kwargs)
+
+
+def _check_pe_options(backend, order):
+    """Validate the ``backend`` and ``order`` arguments of the partial expectation."""
+    if backend not in ("Martin", "BW"):
+        raise ValueError("backend must be either 'Martin' or 'BW'")
+    _check_order(order)
+    if order == 2 and backend != "Martin":
+        raise ValueError("order=2 requires backend='Martin'")
+
+
+def _check_order(order):
+    """Validate the ``order`` argument of the univariate approximations."""
+    if order not in (1, 2):
+        raise ValueError("order must be 1 or 2")
 
 
 def _check_correction(correction, delta):
