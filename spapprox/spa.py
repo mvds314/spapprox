@@ -3836,8 +3836,8 @@ class EstimatingEquationSaddlePointApprox:
             For a lattice (``delta``), interpolation smooths out the steps of the cdf.
             Default is ``False``.
         """
-        tau = np.asarray(tau, dtype=float)
         wrapper = PandasWrapper(tau)
+        tau = np.asarray(tau, dtype=float)
         flat = tau.ravel()
         y = np.full(flat.shape, np.nan)
         inside = np.zeros(flat.shape, dtype=bool)
@@ -3908,10 +3908,10 @@ class EstimatingEquationSaddlePointApprox:
         fillna : float, optional
             The value to replace NaNs with.
         """
+        wrapper = PandasWrapper(tau)
         tau = np.asarray(tau, dtype=float)
         if self.delta is not None:
             raise ValueError("For a lattice, the estimator is discrete: use cdf instead of pdf")
-        wrapper = PandasWrapper(tau)
         y = np.array([self._pdf_at(t, **solver_kwargs) for t in tau.ravel()]).reshape(tau.shape)
         if normalize_pdf:
             y = y / self._pdf_normalization
@@ -3983,10 +3983,10 @@ class EstimatingEquationSaddlePointApprox:
             tabulated cdf, which needs no further saddle point evaluations: much faster, but
             accurate only up to the resolution of the table. Default is ``False``.
         """
+        wrapper = PandasWrapper(q)
         q = np.asarray(q, dtype=float)
         if np.any((q < 0) | (q > 1)):
             raise ValueError("q must lie in [0, 1]")
-        wrapper = PandasWrapper(q)
         tau, F = self._fitted()
         y = np.empty(q.size)
         for k, qq in enumerate(q.ravel()):
