@@ -1,6 +1,6 @@
 # Second-order follow-ups
 
-Status: PR 1 done (see Outcome). Picks up the five open items of `docs/d4K_plan.md` and `docs/mvar_d4K_plan.md`
+Status: PRs 1 and 2 done (see Outcome). Picks up the five open items of `docs/d4K_plan.md` and `docs/mvar_d4K_plan.md`
 listed in `docs/TODO.md`.
 
 Source found during planning: Kim and Kim (2015), "Saddlepoint methods for conditional
@@ -173,3 +173,20 @@ no merge.
   falls from about 2e-8 to 1e-10. The 1/200 cap stays.
 - The same flaw was in the multivariate fallback: in an empirical cgf's tail (`K_mm` about
   1e-5) it was off by 2e-4. The same cap brings it to 2e-9.
+
+### PR 2
+
+- The bracket for a general amplitude `G` was checked with sympy (Watson's lemma on
+  `G(s(w)) s'(w)`), and so were the derivatives and residues of both lattice amplitudes.
+- Poisson(5) and binomial(30, 0.2): order 2 is 10 to 100 times more accurate than order 1
+  except at the first two lattice points, where it is about as accurate.
+- Rate, binomial(n, 0.3) at fixed `k/n` in both tails, both corrections: log-log slope about
+  -1 at order 1 and -1.9 to -2.6 at order 2.
+- Exception: in the Poisson right tail the first correction at order 1 converges far faster
+  than `1/n` (slope -3.6), so order 2 (slope -1.8) is less accurate there for large means.
+  The docstring says so.
+- As `delta -> 0` the lattice bracket tends to the continuous one, as `O(delta)` (first
+  correction) and `O(delta^2)` (second).
+- We did not find Daniels' (1987) own second-order lattice formulas; the docstring says the
+  form is derived here.
+- `ppf(delta=...)` never worked, at any order; listed in `docs/TODO.md`, not fixed here.
