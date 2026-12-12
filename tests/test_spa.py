@@ -2160,6 +2160,30 @@ def test_estimating_equation_interpolate(monkeypatch):
     assert calls == [40.0]
 
 
+@pytest.mark.parametrize("interpolate", [True, False])
+def test_estimating_equation_pandas(interpolate):
+    # pandas in, pandas out, with the index, name and columns of the input
+    x, n = _BB_X, len(_BB_X)
+    ee = EstimatingEquationSaddlePointApprox.from_resampling(
+        lambda x, t: x - t, x, exponential(), given=n, bracket=(x.min(), x.max())
+    )
+    ee.fit_cdf(num=60)
+    for f, vals in [
+        (lambda v: ee.cdf(v, interpolate=interpolate), [16.0, 20.0]),
+        (lambda v: ee.pdf(v, normalize_pdf=False), [16.0, 20.0]),
+        (lambda v: ee.ppf(v, interpolate=interpolate), [0.05, 0.95]),
+    ]:
+        expected = f(np.array(vals))
+        assert isinstance(expected, np.ndarray)
+        s = pd.Series(vals, index=["a", "b"], name="v")
+        pd.testing.assert_series_equal(f(s), pd.Series(expected, index=s.index, name="v"))
+        df = pd.DataFrame([vals], index=["r"], columns=["a", "b"])
+        pd.testing.assert_frame_equal(
+            f(df), pd.DataFrame([expected], index=df.index, columns=df.columns)
+        )
+        assert isinstance(f(vals[0]), float)
+
+
 @pytest.mark.parametrize("decreasing", [True, False])
 def test_estimating_equation_lattice_bootstrap(decreasing):
     # Multinomial bootstrap of a mean of integer data: by the cut, the lattice corrected cdf
