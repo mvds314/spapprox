@@ -1349,7 +1349,9 @@ where the approximation is undefined, now give NaN instead of garbage.
 - [ ] second-order correction of the (conditional) density, the `O(1/n)` term
       `(rho_4 / 8 - 5 rho_3^2 / 24)` and the correction terms of the double saddle point (3.15). The ingredients
       `MultivariateCumulantGeneratingFunction.d4K` and `_conditional_invariants` exist for the
-      Kolassa (1996) conditional cdf.
+      Kolassa (1996) conditional cdf. The joint second-order density now exists
+      (`MultivariateSaddlePointApprox._second_order_correction`); the conditional one is the
+      ratio of the joint and the marginal correction, `1 + O_joint - O_marginal`.
       It would improve the unnormalized density, but normalizing achieves most of that already
       (Table 2: relative error 6.5% to 3.7% for r = 24), so it is deferred
 - [x] second-order Lugannani-Rice cdf for the univariate approximation (Daniels, 1987):
@@ -1377,7 +1379,7 @@ where the approximation is undefined, now give NaN instead of garbage.
   - [ ] ppf for a lattice variable: `ppf(q, delta=...)` fails at any order (it solves the
         continuous saddle point equation); it should return the smallest lattice point with
         `cdf >= q`
-  - [ ] second-order multivariate density
+  - [x] second-order multivariate density: `MultivariateSaddlePointApprox.pdf(order=2)`
   - [x] the curvature-based difference step for the univariate `d4K` fallback: adopted, as a
         cap on the old step (the curvature step alone is far too large where `K''` is tiny,
         e.g. in an empirical cgf's tails). Near domain bounds the error drops from about

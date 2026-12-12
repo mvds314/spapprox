@@ -360,6 +360,15 @@ Poissons (3, 4) at (2, 3): KL 0.181, Wang 0.1835 vs exact 0.183. Wang is less ac
 dependence (4% on the Kolassa-Li binomial sums vs 0.1% for KL). All-zero `delta` is the
 continuous cdf.
 
+### Second-order density
+
+`pdf(order=2)` multiplies by $1+\rho_4/8-\rho_{13}/8-\rho_{23}/12$
+(`_second_order_correction(t)`, invariants of `d2K`/`d3K`/`d4K` by `einsum`, NaN where
+`d2K` is not positive definite); own normalization `_pdf_normalization_order2_cache`, both
+through `_integrate_pdf(order)` (`nquad`, slow). One dimension = univariate $\kappa$;
+independent components add; invariant under `ldot(A)`. Bivariate gamma sums: relative error
+rate $n^{-1}\to n^{-2}$. `tests/test_mvar_second_order.py`.
+
 ### VaR contributions
 
 `var_contributions(x=None, t=None, weights=None, order=1)` gives $E[X_i \mid w^\top X = x]$,
