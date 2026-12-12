@@ -27,6 +27,7 @@ from spapprox import (
     inverse_gaussian,
     laplace,
     multivariate_norm,
+    multivariate_quadratic_form,
     norm,
     poisson,
     univariate_empirical,
@@ -410,6 +411,39 @@ def test_conditional_bivariate_gamma_convergence():
         x = np.array([0.5, 1.0, 1.5]) * 2 * k
         errors.append(np.max(np.abs(spa.conditional_cdf(x, [x2], i=0) / cdf(x) - 1)))
     assert errors[1] < errors[0] / 5
+
+@pytest.mark.parametrize(
+    "n,mu,sigma,r",
+    [
+        pytest.param(5, 0.3, 1.2, 6.0, id="n5"),
+        pytest.param(4, -0.5, 1.0, 3.0, id="n4"),
+        pytest.param(10, 0.0, 1.0, 12.0, id="n10"),
+    ],
+)
+@pytest.mark.parametrize("normalize_pdf", [False, pytest.param(True, marks=pytest.mark.slow)])
+def test_conditional_pdf_normal_exact(n, mu, sigma, r, normalize_pdf):
+    # Barndorff-Nielsen and Cox (1979), (3.19)-(3.20): for a normal sample, the double saddle
+    # point density of s = sum V_i given sum V_i^2 = r is exact up to a constant, the exact one
+    # being proportional to exp(s mu / sigma^2) (r - s^2 / n)^((n - 3) / 2) on |s| < sqrt(n r)
+    cgf = multivariate_quadratic_form(
+        [np.zeros((n, n)), np.eye(n)],
+        mu=np.full(n, mu),
+        cov=sigma**2 * np.eye(n),
+        b=[np.ones(n), np.zeros(n)],
+    )
+    spa = BivariateSaddlePointApprox(cgf)
+    s_max = np.sqrt(n * r)
+
+    def exact(s):
+        return np.exp(s * mu / sigma**2) * (r - s**2 / n) ** ((n - 3) / 2)
+
+    s = np.linspace(-0.95, 0.95, 11) * s_max
+    ratio = spa.conditional_pdf(s, [r], i=0, normalize_pdf=normalize_pdf) / exact(s)
+    if normalize_pdf:
+        ratio *= quad(exact, -s_max, s_max)[0]
+        assert np.allclose(ratio, 1, rtol=1e-8, atol=0)
+    else:
+        assert np.allclose(ratio, ratio.mean(), rtol=1e-9, atol=0)
 
 
 def _trivariate_gamma(a):
