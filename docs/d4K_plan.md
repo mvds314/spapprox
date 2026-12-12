@@ -1,6 +1,7 @@
 # Fourth derivative of K and second-order approximations
 
-Status: part 1 done (`d4K`, factories, Butler-Wood limit); part 2 open.
+Status: done. Part 1 (`d4K`, factories, Butler-Wood limit) and part 2 (`order=2` on `pdf`,
+`cdf`, `ppf`, `partial_expectation`, `expected_shortfall`). See Outcome at the end.
 
 ## Goal
 
@@ -193,5 +194,29 @@ Part 2:
 - VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et al. 2007),
   first and second order. This is the use that needs the order-2 density most.
 - Daniels' second-order lattice cdf (continuity-corrected).
-- `ppf(order=2)`, through the cdf.
 - Second-order conditional density (the existing TODO entry), which can then use `d4K`.
+
+## Outcome
+
+- `d4K`: every analytic version agrees with the difference of `d3K` to `1e-6` relative, and
+  `d4K0` with scipy's fourth cumulant. The difference of `d3K` caps its step at 1/200 of the
+  distance to a domain bound; without that cap it lost three digits near the bound.
+- Butler-Wood: the quartic through the exact limit is about 7x more accurate than the cubic
+  near `t = 0` for the gamma (5.8e-10 against 4.2e-9).
+- Cdf: (32.15) is as given above. For the mean of `n` exponentials the log-log slope of the
+  relative tail error is -1.5 at order 1 and -2.5 at order 2. Order 2 is not better
+  everywhere: at the mean of gamma(3) (1.1e-4 against 3e-5) and far in the left tail of a
+  noncentral chi-square it is worse. The docstring says so.
+- Density: for a noncentral chi-square the normalized order 2 density is ten times more
+  accurate (max error 0.4% against 4%). For the gamma it equals order 1 after normalizing.
+- Partial expectation: we could not see (5.22b), so the formula is derived, not transcribed.
+  `G = mu F + int (y - mu) f(y) dy`, and the integral is an inversion integral with amplitude
+  `g(s) = (K'(s) - mu) / s`, which has no pole, so the second-order Laplace expansion applies:
+  `-f_hat (g (1 + kappa) + g' K''' / (2 K''^2) - g'' / (2 K''))`. Checks: exact for the
+  normal; at `t = 0` it equals the Butler-Wood value (an independent check of both); for the
+  gamma the upper tail error drops from 2.6% (Martin) and 0.75% (BW) to 0.05% far in the tail.
+  Comparing it with (5.22b) is left in `docs/TODO.md`.
+- `ppf(order=2)` was added after all: `expected_shortfall(order=2)` needs the VaR of the
+  same order.
+- The credit example is unchanged: there order 2 agrees with Butler-Wood to 0.02% at all three
+  levels, as the lattice dominates the error.

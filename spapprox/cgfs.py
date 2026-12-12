@@ -1277,8 +1277,8 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
     apply to both sides; equal sides give :func:`generalized_normal`.
 
     In general, the cgf has no closed form and is evaluated by quadrature of the exponentially
-    tilted density; its derivatives are the mean, variance and third central moment of that
-    density. The quadrature is a fixed double exponential rule around the mode of the tilted
+    tilted density; its derivatives are the mean, variance, third central moment and fourth
+    cumulant of that density. The quadrature is a fixed double exponential rule around the mode of the tilted
     density, vectorized over :math:`t`, accurate to about :math:`10^{-10}`, see
     :func:`_gn_half_line`. With both shapes two (the split normal), the tilted density is a mixture of two
     half normals, with :math:`N(t\sigma_R^2/2,\sigma_R^2/2)` truncated to :math:`x\geq 0` and
@@ -1309,7 +1309,7 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
     if bl == 1 and br == 1:
         return asymmetric_laplace(kappa=np.sqrt(sl / sr), loc=loc, scale=scale * np.sqrt(sl * sr))
     lognorm = -np.log(sl * np.exp(gammaln(1 + 1 / bl)) + sr * np.exp(gammaln(1 + 1 / br)))
-    k = np.arange(1, 4)
+    k = np.arange(1, 5)
     raw = np.exp(lognorm) * (
         sr ** (k + 1) * np.exp(gammaln((k + 1) / br)) / br
         + (-1) ** k * sl ** (k + 1) * np.exp(gammaln((k + 1) / bl)) / bl
@@ -1318,6 +1318,11 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
         dK0=raw[0],
         d2K0=raw[1] - raw[0] ** 2,
         d3K0=raw[2] - 3 * raw[0] * raw[1] + 2 * raw[0] ** 3,
+        d4K0=raw[3]
+        - 4 * raw[2] * raw[0]
+        - 3 * raw[1] ** 2
+        + 12 * raw[1] * raw[0] ** 2
+        - 6 * raw[0] ** 4,
     )
     if bl == 2 and br == 2:
         return _split_normal(sl, sr, lognorm, cumulants, loc=loc, scale=scale)
@@ -1325,8 +1330,9 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
     last = {}
 
     def tilted(t):
-        # K, dK, d2K, d3K at once, as the log mass, mean, variance and third central moment of
-        # the tilted density; the last call is cached as K, dK, ... are called with the same t
+        # K, dK, d2K, d3K, d4K at once, as the log mass, mean, variance, third central moment
+        # and fourth cumulant of the tilted density; the last call is cached as K, dK, ... are
+        # called with the same t
         t = np.asanyarray(t, float)
         key = (t.shape, t.tobytes())
         if last.get("key") != key:
@@ -1342,6 +1348,7 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
         dK=moment(1),
         d2K=moment(2),
         d3K=moment(3),
+        d4K=moment(4),
         **cumulants,
         domain=Domain(g=-1 / sl if bl == 1 else None, l=1 / sr if br == 1 else None),
         loc=loc,
@@ -1435,8 +1442,8 @@ def _gn_half_line(tau, b, s):
 
 def _gn_tilted(t, bl, br, sl, sr):
     r"""
-    Log mass (without the normalizing constant), mean, variance and third central moment of
-    the tilted asymmetric generalized normal density, see
+    Log mass (without the normalizing constant), mean, variance, third central moment and
+    fourth cumulant of the tilted asymmetric generalized normal density, see
     :func:`asymmetric_generalized_normal`, for a 1-d array ``t``, by fixed double exponential
     quadrature, see :func:`_gn_half_line`. The two sides of zero are half lines with tilts
     :math:`t` and :math:`-t`. The moments are taken about the mode and in units of the width of
@@ -1453,14 +1460,16 @@ def _gn_tilted(t, bl, br, sl, sr):
     with np.errstate(over="ignore", invalid="ignore"):
         er = np.where(wr > 0, wr * np.exp(lr + (cr - C)[:, None]), 0.0)
         el = np.where(wl > 0, wl * np.exp(ll + (cl - C)[:, None]), 0.0)
-    mom = np.array([(er * zr**k).sum(1) + (el * zl**k).sum(1) for k in range(4)])
-    m1, m2, m3 = mom[1:] / mom[0]
+    mom = np.array([(er * zr**k).sum(1) + (el * zl**k).sum(1) for k in range(5)])
+    m1, m2, m3, m4 = mom[1:] / mom[0]
     D = D[:, 0]
+    var = m2 - m1**2
     return (
         C + np.log(mom[0]),
         xref + D * m1,
-        D**2 * (m2 - m1**2),
+        D**2 * var,
         D**3 * (m3 - 3 * m1 * m2 + 2 * m1**3),
+        D**4 * (m4 - 4 * m1 * m3 + 6 * m1**2 * m2 - 3 * m1**4 - 3 * var**2),
     )
 
 
@@ -1474,8 +1483,8 @@ def _split_normal(sl, sr, lognorm, cumulants, loc=0, scale=1):
         return 0.5 * np.log(np.pi) + s**2 / 4 + log_ndtr(s / np.sqrt(2))
 
     def half(t, sigma):
-        # Mean, variance and third central moment of N(t sigma^2 / 2, sigma^2 / 2) truncated
-        # to x >= 0, with lambda the inverse Mills ratio at the truncation point alpha
+        # Mean, variance, third and fourth central moment of N(t sigma^2 / 2, sigma^2 / 2)
+        # truncated to x >= 0, with lambda the inverse Mills ratio at the truncation point alpha
         sd = sigma / np.sqrt(2)
         alpha = -t * sigma**2 / 2 / sd
         lam = np.exp(-(alpha**2) / 2 - 0.5 * np.log(2 * np.pi) - log_ndtr(-alpha))
@@ -1483,6 +1492,14 @@ def _split_normal(sl, sr, lognorm, cumulants, loc=0, scale=1):
             t * sigma**2 / 2 + sd * lam,
             sd**2 * (1 + alpha * lam - lam**2),
             sd**3 * lam * (alpha**2 - 1 - 3 * alpha * lam + 2 * lam**2),
+            sd**4
+            * (
+                3
+                + lam * (alpha**3 + 3 * alpha)
+                - lam**2 * (4 * alpha**2 + 2)
+                + 6 * alpha * lam**3
+                - 3 * lam**4
+            ),
         )
 
     def parts(t):
@@ -1490,20 +1507,24 @@ def _split_normal(sl, sr, lognorm, cumulants, loc=0, scale=1):
         lr, ll = np.log(sr) + logJ(t * sr), np.log(sl) + logJ(-t * sl)
         logM = np.logaddexp(lr, ll)
         wr, wl = np.exp(lr - logM), np.exp(ll - logM)
-        mr, vr, cr = half(t, sr)
-        ml, vl, cl = half(-t, sl)
+        mr, vr, cr, qr = half(t, sr)
+        ml, vl, cl, ql = half(-t, sl)
         ml, cl = -ml, -cl  # reflect the right half of -X to the left half of X
         m = wr * mr + wl * ml
         dr, dl = mr - m, ml - m
         v = wr * (vr + dr**2) + wl * (vl + dl**2)
         c3 = wr * (cr + 3 * vr * dr + dr**3) + wl * (cl + 3 * vl * dl + dl**3)
-        return lognorm + logM, m, v, c3
+        c4 = wr * (qr + 4 * cr * dr + 6 * vr * dr**2 + dr**4) + wl * (
+            ql + 4 * cl * dl + 6 * vl * dl**2 + dl**4
+        )
+        return lognorm + logM, m, v, c3, c4 - 3 * v**2
 
     return UnivariateCumulantGeneratingFunction(
         K=lambda t: parts(t)[0],
         dK=lambda t: parts(t)[1],
         d2K=lambda t: parts(t)[2],
         d3K=lambda t: parts(t)[3],
+        d4K=lambda t: parts(t)[4],
         **cumulants,
         loc=loc,
         scale=scale,
