@@ -1,6 +1,6 @@
 # Second-order follow-ups
 
-Status: PRs 1 to 3 done (see Outcome). Picks up the five open items of `docs/d4K_plan.md` and `docs/mvar_d4K_plan.md`
+Status: done (see Outcome). Picks up the five open items of `docs/d4K_plan.md` and `docs/mvar_d4K_plan.md`
 listed in `docs/TODO.md`.
 
 Source found during planning: Kim and Kim (2015), "Saddlepoint methods for conditional
@@ -208,3 +208,17 @@ no merge.
   factor (now in `docs/TODO.md`).
 - `dK_inv` of a sum of Bernoulli cgfs emits hundreds of warnings while it searches; this
   predates the PR and is in `docs/TODO.md`.
+
+### PR 4
+
+- `MultivariateSaddlePointApprox.pdf(order=2)` with `_second_order_correction`, as planned;
+  `_pdf_normalization` and the new `_pdf_normalization_order2` share `_integrate_pdf`.
+- One dimension equals the univariate `kappa`, and independent corrections add, to 1e-10;
+  the correction of `A X` equals that of `X` to 5e-15.
+- Bivariate gamma sums (shapes `n a`), against the exact density by quadrature: the relative
+  error falls like `n^-1` at order 1 and `n^-2` at order 2, and at `n = 16` order 2 is 10 to
+  700 times more accurate. At `n = 1`, unnormalized, it is better at six of seven points
+  (about 0.6% against 3%); normalized, at all seven (0.4% to 0.7% against 1.2% to 5.4%).
+- Normalization works (the normal integrates to one at order 2) but is slow, as at order 1:
+  `nquad` evaluates the density one point at a time, and both orders together took 200 s for
+  the bivariate gamma.
