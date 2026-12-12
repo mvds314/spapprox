@@ -39,6 +39,8 @@ References
 [2] Johnson, Kotz, Balakrishnan (1994) - Continuous Univariate Distributions
 """
 
+import itertools
+
 import numpy as np
 from scipy.special import expit, gammaln, log_expit, log_ndtr, logsumexp, softmax
 
@@ -182,6 +184,10 @@ def multivariate_norm(loc=0, scale=None, dim=None, cov=None):
         ),
         d3K=np.vectorize(
             lambda t, dim=dim: np.zeros((dim, dim, dim)), signature=f"({dim})->({dim},{dim},{dim})"
+        ),
+        d4K=np.vectorize(
+            lambda t, dim=dim: np.zeros((dim,) * 4),
+            signature=f"({dim})->({dim},{dim},{dim},{dim})",
         ),
         loc=loc if loc is None or loc.ndim > 0 else loc.tolist(),
         scale=scale if scale is None or scale.ndim > 0 else scale.tolist(),
@@ -437,11 +443,21 @@ def bivariate_gamma(a=None, loc=0, scale=1):
             + 2 * a[0] / (1 - t[0] - t[1]) ** 3
         )
 
+    def d4K(t, a=a):
+        t = np.asanyarray(t)
+        val = np.zeros((2, 2, 2, 2))
+        val[0, 0, 0, 0] = 6 * a[1] / (1 - t[0]) ** 4
+        val[1, 1, 1, 1] = 6 * a[2] / (1 - t[1]) ** 4
+        if a[0] > 0:  # as in K, skip the term for a[0] = 0
+            val = val + 6 * a[0] / (1 - t[0] - t[1]) ** 4
+        return val
+
     return MultivariateCumulantGeneratingFunction(
         K=K,
         dK=dK,
         d2K=np.vectorize(d2K, signature="(2)->(2,2)"),
         d3K=np.vectorize(d3K, signature="(2)->(2,2,2)"),
+        d4K=np.vectorize(d4K, signature="(2)->(2,2,2,2)"),
         dim=2,
         domain=(
             Domain(l=np.ones(2), B=np.ones((1, 2)), b=np.ones(1), dim=2)
@@ -891,7 +907,7 @@ def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
         B = np.einsum("...ij,kjl->...kil", G, At)
         z = a + 2 * np.einsum("kij,...j->...ki", At, u)
         y = np.einsum("...ij,...kj->...ki", G, z)
-        return ok, u, B, z, y
+        return ok, u, B, z, y, G
 
     def K(t):
         t, ok, e, _, u = solve(t)
@@ -899,7 +915,7 @@ def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
         return np.where(ok, val, np.nan)
 
     def dK(t):
-        ok, u, B, _, _ = derivatives(t)
+        ok, u, B, _, _, _ = derivatives(t)
         val = (
             np.einsum("...kii->...k", B)
             + np.einsum("ki,...i->...k", a, u)
@@ -908,7 +924,7 @@ def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
         return np.where(ok[..., None], val, np.nan)
 
     def d2K(t):
-        ok, _, B, z, y = derivatives(t)
+        ok, _, B, z, y, _ = derivatives(t)
         val = 2 * np.einsum("...kij,...lji->...kl", B, B) + np.einsum("...ki,...li->...kl", z, y)
         return np.where(ok[..., None, None], val, np.nan)
 
@@ -920,17 +936,42 @@ def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
         )
 
     def d3K(t):
-        ok, _, B, _, y = derivatives(t)
+        ok, _, B, _, y, _ = derivatives(t)
         return np.where(ok[..., None, None, None], third(B, y), np.nan)
+
+    def fourth(G, B, y):
+        # 8 times the sum over the six cyclic orders of tr(B_i B_j B_k B_l), from
+        # dB_i/dt_l = 2 B_l B_i, plus the derivative of the linear-term part of third, from
+        # dy_j/dt_l = 2 (B_l y_j + B_j y_l)
+        tr4 = np.einsum("...iab,...jbc,...kcd,...lda->...ijkl", B, B, B, B)
+        cyc = sum(
+            np.einsum("...ijkl->...i" + "".join(q), tr4) for q in itertools.permutations("jkl")
+        )
+        W = np.einsum("...pa,qab,...bc,rcd,...sd->...pqrs", y, At, G, At, y)  # y_p A_q G A_r y_s
+        D = 2 * (
+            np.einsum("...jlik->...ijkl", W)
+            + np.einsum("...ljik->...ijkl", W)
+            + np.einsum("...jilk->...ijkl", W)
+            + np.einsum("...jikl->...ijkl", W)
+        )
+        return 8 * cyc + 2 * (
+            D + np.einsum("...kjil->...ijkl", D) + np.einsum("...jikl->...ijkl", D)
+        )
+
+    def d4K(t):
+        ok, _, B, _, y, G = derivatives(t)
+        return np.where(ok[..., None, None, None, None], fourth(G, B, y), np.nan)
 
     return MultivariateCumulantGeneratingFunction(
         K=K,
         dK=dK,
         d2K=d2K,
         d3K=d3K,
+        d4K=d4K,
         dK0=np.einsum("kii->k", At),
         d2K0=2 * np.einsum("kij,lji->kl", At, At) + a @ a.T,
         d3K0=third(At, a),
+        d4K0=fourth(eye, At, a),
         dim=d,
         loc=gamma,
     )
@@ -1002,6 +1043,7 @@ def jensen_multivariate_gamma(a=1, sigma=None, dim=None):
         dK=lambda t: a * np.diagonal(S(t)[0], axis1=-2, axis2=-1),
         d2K=lambda t: a * S(t)[0] ** 2,
         d3K=lambda t: 2 * a * np.einsum("...ij,...jk,...ki->...ijk", *[S(t)[0]] * 3),
+        d4K=lambda t: 2 * a * _jensen_fourth(S(t)[0]),
         dim=dim,
         domain=Domain(l=1 / np.diag(sigma), dim=dim),
     )
@@ -1063,6 +1105,14 @@ def multinomial(n=1, p=None):
             + 2 * np.einsum("...i,...j,...k->...ijk", ww, ww, ww)
         )
 
+    def d4K(t):
+        # n times the fourth cumulant of the tilted categorical, with outcomes e_1, ..., e_dim
+        # and 0 (the last category)
+        ww = w(t)
+        weights = np.concatenate([ww, 1 - ww.sum(axis=-1, keepdims=True)], axis=-1)
+        outcomes = np.vstack([eye, np.zeros(dim)])
+        return n * _fourth_cumulant(weights, outcomes - ww[..., None, :])
+
     def dK_inv(x):
         x = np.asanyarray(x, float)
         xk = n - x.sum(axis=-1, keepdims=True)
@@ -1074,6 +1124,7 @@ def multinomial(n=1, p=None):
         dK_inv=dK_inv,
         d2K=d2K,
         d3K=d3K,
+        d4K=d4K,
         dim=dim,
     )
 
@@ -1133,6 +1184,13 @@ def bivariate_poisson(mu=None):
         val[..., 1, 1, 1] += e2
         return val
 
+    def d4K(t):
+        e1, e2, e0 = terms(t)
+        val = e0[..., None, None, None, None] * np.ones((2, 2, 2, 2))
+        val[..., 0, 0, 0, 0] += e1
+        val[..., 1, 1, 1, 1] += e2
+        return val
+
     def dK_inv(x):
         x = np.asanyarray(x, float)
         x1, x2 = x[..., 0], x[..., 1]
@@ -1141,7 +1199,7 @@ def bivariate_poisson(mu=None):
         return np.log(np.stack([x1 / (m1 + m0 * b), b], axis=-1))
 
     return MultivariateCumulantGeneratingFunction(
-        K=K, dK=dK, dK_inv=dK_inv, d2K=d2K, d3K=d3K, dim=2
+        K=K, dK=dK, dK_inv=dK_inv, d2K=d2K, d3K=d3K, d4K=d4K, dim=2
     )
 
 
@@ -1745,9 +1803,11 @@ def multivariate_sample_mean(cgf, sample_size):
         dK_inv=None if dK_inv is None else (lambda x, f=dK_inv: f(np.asanyarray(x) / n)),
         d2K=times_n(cgf._d2K),
         d3K=times_n(cgf._d3K),
+        d4K=times_n(cgf._d4K),
         dK0=cache_times_n(cgf._dK0_raw_cache),
         d2K0=cache_times_n(cgf._d2K0_raw_cache),
         d3K0=cache_times_n(cgf._d3K0_raw_cache),
+        d4K0=cache_times_n(cgf._d4K0_raw_cache),
         domain=cgf.domain,
         numdiff_backend=cgf._numdiff_backend,
     )
@@ -1830,8 +1890,41 @@ def multivariate_empirical(x):
         w, c = tilted(t)
         return np.einsum("...i,...ij,...ik,...il->...jkl", w, c, c, c)
 
+    def d4K(t):
+        return _fourth_cumulant(*tilted(t))
+
     return MultivariateCumulantGeneratingFunction(
-        K, dim=z.shape[1], dK=dK, d2K=d2K, d3K=d3K, loc=loc, scale=scale
+        K, dim=z.shape[1], dK=dK, d2K=d2K, d3K=d3K, d4K=d4K, loc=loc, scale=scale
+    )
+
+
+def _fourth_cumulant(w, c):
+    r"""
+    Fourth cumulant tensor of a discrete distribution with probabilities ``w`` (shape
+    ``(..., m)``) on points with deviations ``c`` from the mean (shape ``(..., m, d)``):
+    :math:`\mu_{ijkl}-\mu_{ij}\mu_{kl}-\mu_{ik}\mu_{jl}-\mu_{il}\mu_{jk}`, with
+    :math:`\mu` the central moments.
+    """
+    mu4 = np.einsum("...o,...oi,...oj,...ok,...ol->...ijkl", w, c, c, c, c)
+    mu2 = np.einsum("...o,...oi,...oj->...ij", w, c, c)
+    return (
+        mu4
+        - np.einsum("...ij,...kl->...ijkl", mu2, mu2)
+        - np.einsum("...ik,...jl->...ijkl", mu2, mu2)
+        - np.einsum("...il,...jk->...ijkl", mu2, mu2)
+    )
+
+
+def _jensen_fourth(S):
+    r"""
+    :math:`S_{il}S_{lj}S_{jk}S_{ki}+S_{ij}S_{jl}S_{lk}S_{ki}+S_{ij}S_{jk}S_{kl}S_{li}`, the
+    fourth derivative of :func:`jensen_multivariate_gamma` divided by :math:`2a`, from
+    :math:`\partial S_{ij}/\partial t_l=S_{il}S_{lj}`.
+    """
+    return (
+        np.einsum("...il,...lj,...jk,...ki->...ijkl", S, S, S, S)
+        + np.einsum("...ij,...jl,...lk,...ki->...ijkl", S, S, S, S)
+        + np.einsum("...ij,...jk,...kl,...li->...ijkl", S, S, S, S)
     )
 
 

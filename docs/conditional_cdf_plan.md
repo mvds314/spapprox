@@ -240,6 +240,8 @@ B3. Tests on Poisson to binomial and negative binomial to Polya.
 Done as `conditional_cdf(..., backend="Kolassa")`. The third and fourth bracket terms use the
 inverse Hessian at `tau_hat` as written above (confirmed by fitting against the exact gamma
 conditional). `k_{ijkl}` is a central difference of `d3K` (`_d4K_central`), no `d4K` was added.
+(Later: `_d4K_central` moved onto the cgf as `MultivariateCumulantGeneratingFunction.d4K`,
+see `docs/mvar_d4K_plan.md`.)
 The lattice version (eq. 11) is done too (`delta`): `z = 2 sinh(tau_i delta/2) sigma / delta`, the factor
 `1/delta` is not in the paper but needed for scale invariance; the two lattice terms of the bracket
 scale correctly as written. Also validated on a trivariate gamma (index `i = 0` and `1`).

@@ -54,30 +54,65 @@ def transform_rank3_tensor(T, *A):
     return np.einsum("il,jm,kn,lmn->ijk", *A, T)
 
 
-def block_diag_3d(*tensors):
+def transform_rank4_tensor(T, *A):
+    r"""
+    Transform a rank 4 tensor T with a transformation matrix A, along each axis:
+
+    .. math::
+        T_{ijkl} = \sum_{m,n,o,p} A_{im} A_{jn} A_{ko} A_{lp} T_{mnop}.
+
+    With four matrices, the :math:`r`-th one acts on the :math:`r`-th axis. See
+    :func:`transform_rank3_tensor`.
+
+    Parameters
+    ----------
+    T : np.ndarray
+        Rank 4 tensor
+    *A : np.ndarray
+        Transformation matrices, one, or four (one for each axis). They can also be provided
+        as vectors, in which case they are assumed to be diagonal matrices with the diagonal
+        given.
     """
-    Equivalent to scipy.linalg.block_diag, but for 3d tensors.
+    T = np.asanyarray(T)
+    assert T.ndim == 4, "Input tensor should be rank 4"
+    if len(A) == 1:
+        A = [A[0]] * 4
+    assert len(A) == 4, "Provide either one or four transformation matrices"
+    A = [np.diag(Ai) if np.ndim(Ai) == 1 else np.asanyarray(Ai) for Ai in A]
+    return np.einsum("im,jn,ko,lp,mnop->ijkl", *A, T)
+
+
+def _block_diag_nd(rank, tensors):
+    """
+    Block diagonal tensor of the given rank, with the tensors as blocks along the diagonal.
     """
     if len(tensors) == 0:
         raise ValueError("At least one tensor should be provided")
     tensors = [np.asanyarray(tensor) for tensor in tensors]
-    if not all(tensor.ndim == 3 for tensor in tensors):
-        raise ValueError("All tensors should be rank 3")
-    # Determine the shape of the resulting tensor
+    if not all(tensor.ndim == rank for tensor in tensors):
+        raise ValueError(f"All tensors should be rank {rank}")
     dim = sum(tensor.shape[0] for tensor in tensors)
-    # Initialize the resulting tensor with zeros
-    result = np.zeros((dim, dim, dim), dtype=np.result_type(*tensors))
-    # Place each input tensor along the diagonal
-    current_index = 0
+    result = np.zeros((dim,) * rank, dtype=np.result_type(*tensors))
+    start = 0
     for tensor in tensors:
-        dim = tensor.shape[0]
-        result[
-            current_index : current_index + dim,
-            current_index : current_index + dim,
-            current_index : current_index + dim,
-        ] = tensor
-        current_index += dim
+        block = slice(start, start + tensor.shape[0])
+        result[(block,) * rank] = tensor
+        start += tensor.shape[0]
     return result
+
+
+def block_diag_3d(*tensors):
+    """
+    Equivalent to scipy.linalg.block_diag, but for 3d tensors.
+    """
+    return _block_diag_nd(3, tensors)
+
+
+def block_diag_4d(*tensors):
+    """
+    Equivalent to scipy.linalg.block_diag, but for 4d tensors.
+    """
+    return _block_diag_nd(4, tensors)
 
 
 class PartialDerivative:
@@ -694,3 +729,32 @@ class Tressian(TensorDerivative):
 
     def __init__(self, f, dim, h=None, acc=2):
         super().__init__(f, dim, 3, h=h, acc=acc)
+
+
+class Quadressian(TensorDerivative):
+    r"""
+    Implements the fourth order tensor derivative :math:`Q(x)` of a function :math:`f` with a
+    :math:`d`-dimensional domain, the next one after the :class:`Tressian`.
+
+    The Quadressian is a symmetric tensor of order 4 with components
+
+    .. math::
+        Q(x)_{ijkl} = \partial^4_{ijkl} f(t),
+
+    where :math:`0\leq i,j,k,l < d` refer to the components of the domain of :math:`f`. Only one
+    component per multiset of indices is computed, e.g., 35 for :math:`d=4`.
+
+    Parameters
+    ----------
+    f : callable
+        Function
+    dim : int
+        Dimension of the domain of the function
+    h : scalar or vector
+        Step size for the derivative
+    acc : int
+        Accuracy of the finite difference scheme
+    """
+
+    def __init__(self, f, dim, h=None, acc=2):
+        super().__init__(f, dim, 4, h=h, acc=acc)

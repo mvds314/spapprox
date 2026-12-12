@@ -42,7 +42,7 @@ the public `K`, `dK`, `dK_inv`, `d2K`, `d3K` are methods that add domain masking
 and the loc/scale transform on top. Do not confuse the two -- assigning to
 `self._dK` is how lazily-built numerical derivatives get memoized.
 
-**Fourth derivative (univariate only).** `UnivariateCumulantGeneratingFunction` also
+**Fourth derivative.** `UnivariateCumulantGeneratingFunction` also
 takes `d4K=None, d4K0=None` (keyword arguments after `domain`) and has `d4K(t)` and
 `d4K0`, with the same masking, `scale**4` transform and `_d4K0_raw_cache`/`_d4K0_cache`
 pattern. Only the second-order approximations need it. Without an analytic `d4K`, an
@@ -50,10 +50,24 @@ analytic `d3K` is differenced (`_d4K_from_d3K`: five-point stencil, step at most
 of the distance to a scalar domain bound, then shrinking, then one-sided); with a
 numerical `d3K` (`_has_analytic_d3K()` false) `K` is differentiated four times, which
 is much noisier. Sums carry `d4K` as a lambda, so each term picks its own fallback;
-`ldot`/`__getitem__` of a multivariate cgf give `d4K=None`. The factories with a closed
+`ldot(vector)`/`mcgf[i]` take it from the multivariate tensor. The factories with a closed
 form supply it: all univariate factories, including the (asymmetric) generalized normal
 (fourth tilted cumulant from the quadrature, or the truncated normals of the split normal),
 and the sample mean when its base cgf has it; `tests/test_d4K.py` checks each against the fallback and scipy.
+
+`MultivariateCumulantGeneratingFunction` has the same: `d4K=None, d4K0=None` after `domain`,
+`d4K(t)` of shape `(dim,)*4` or `(n,)+(dim,)*4` (scale through all four indices with
+`transform_rank4_tensor`, masking and `fillna` as `d3K`), `d4K0`. Fallback rule: findiff
+backend and `_d3K` None or a `Tressian` -> `Quadressian` of K; otherwise
+`_d4K_from_d3K`, a five-point difference of `d3K` per axis with step
+`1e-3 / sqrt(K_mm(t))` (follows the curvature, so it shrinks near a domain edge; a fixed
+`1e-3` was off by up to 10% for large quadratic forms), shrinking on NaN, then one-sided,
+then symmetrized. Unlike the univariate class, a numerical `d3K` is differenced too (a
+numdifftools fourth derivative would nest three Jacobians; ~16 s per point at dim 2 even so).
+Every algebra site carries it (copies, sums with univariate/multivariate cgfs, `mcgf[list]`,
+`mcgf[i]`, `from_univariate`/`from_cgfs` with a `d4K0` keyword, `multivariate_sample_mean`),
+and every multivariate factory has an exact tensor; `tests/test_mvar_d4K.py` checks each
+against the difference of its own `d3K`. See `docs/mvar_d4K_plan.md`.
 
 Convenience properties: `kappa1`/`mean` (= `dK(0)`), `kappa2` (= `d2K(0)`),
 `variance` (univariate: `kappa2`; multivariate: `np.diag(cov)`), `std`, and --
