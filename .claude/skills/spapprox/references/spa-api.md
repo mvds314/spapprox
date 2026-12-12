@@ -142,9 +142,10 @@ Broda-Paolella (32.19), written as $\hat G=\mu\hat F_{LR}(x)-\phi(w)(x-\mu)/u$: 
 singularity at $t=0$ is the cdf's, and $(x-\mu)/u\to\sqrt{K''(0)}$, both via
 `_interpolate_cdf_near_zero`. `"BW"` adds Butler-Wood (2004)'s $\phi(w)((x-\mu)/w^3-1/(tu))$
 (B-P (32.20), Kwok (5.22c) for the upper tail). That term cancels as $1/t^2$ and its limit,
-$\sqrt{K''(0)}(\rho_4-\rho_3^2)/24$, needs the fourth cumulant, which no CGF provides; so it is
-interpolated by a cubic through $t=\pm h,\pm2h$ (`_interpolate_near_zero_cubic`, width
-`_pe_singular_width=0.05`). Both are exact for the normal. BW is far more accurate: gamma(3)
+$\sqrt{K''(0)}(\rho_4-\rho_3^2)/24$, needs the fourth cumulant (`_bw_limit`, from `cgf.d4K0`); so it is
+interpolated by the quartic through that limit and $t=\pm h,\pm2h$
+(`_interpolate_near_zero_poly`, width `_pe_singular_width=0.05`; without a limit, the cubic
+through the four points). The quartic is ~7x more accurate than the cubic for the gamma. Both are exact for the normal. BW is far more accurate: gamma(3)
 max error ~0.4% vs ~2% (upper tail); B-P's $Q=S+S^2$ ES within 1% vs ~10%.
 
 `expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the

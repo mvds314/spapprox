@@ -92,6 +92,7 @@ def norm(loc=0, scale=1):
         dK_inv=lambda x: x,
         d2K=lambda t: np.ones(np.asanyarray(t).shape),
         d3K=lambda t: np.zeros(np.asanyarray(t).shape),
+        d4K=lambda t: np.zeros(np.asanyarray(t).shape),
         loc=loc,
         scale=scale,
     )
@@ -229,6 +230,7 @@ def exponential(loc=0, scale=1):
         dK_inv=lambda x: 1 - 1 / x,
         d2K=lambda t: 1 / (1 - t) ** 2,
         d3K=lambda t: 2 / (1 - t) ** 3,
+        d4K=lambda t: 6 / (1 - t) ** 4,
         domain=Domain(l=1),
         loc=loc,
         scale=scale,
@@ -281,6 +283,7 @@ def gamma(a=1, scale=1):
         dK_inv=lambda x, a=a: 1 - a / x,
         d2K=lambda t, a=a: a / (1 - t) ** 2,
         d3K=lambda t, a=a: 2 * a / (1 - t) ** 3,
+        d4K=lambda t, a=a: 6 * a / (1 - t) ** 4,
         domain=Domain(l=1),
         scale=scale,
     )
@@ -334,6 +337,7 @@ def inverse_gaussian(mu=1, scale=1):
         dK_inv=lambda x, mu=mu: 1 / (2 * mu**2) - 1 / (2 * np.asanyarray(x) ** 2),
         d2K=lambda t, mu=mu: mu**3 / (1 - 2 * mu**2 * t) ** 1.5,
         d3K=lambda t, mu=mu: 3 * mu**5 / (1 - 2 * mu**2 * t) ** 2.5,
+        d4K=lambda t, mu=mu: 15 * mu**7 / (1 - 2 * mu**2 * t) ** 3.5,
         domain=Domain(l=1 / (2 * mu**2)),
         scale=scale,
     )
@@ -527,9 +531,11 @@ def noncentral_chi2(df=1, nc=0):
         dK_inv=dK_inv,
         d2K=lambda t, df=df, nc=nc: 2 * df / (1 - 2 * t) ** 2 + 4 * nc / (1 - 2 * t) ** 3,
         d3K=lambda t, df=df, nc=nc: 8 * df / (1 - 2 * t) ** 3 + 24 * nc / (1 - 2 * t) ** 4,
+        d4K=lambda t, df=df, nc=nc: 48 * df / (1 - 2 * t) ** 4 + 192 * nc / (1 - 2 * t) ** 5,
         dK0=df + nc,
         d2K0=2 * df + 4 * nc,
         d3K0=8 * df + 24 * nc,
+        d4K0=48 * df + 192 * nc,
         domain=Domain(l=0.5),
     )
 
@@ -718,15 +724,21 @@ def _quadratic_form_cgf(lam, h, beta2, gamma):
         _, th = theta(t)
         return np.sum(8 * hl * lam**2 * th**3 + 6 * lam * beta2 * th**4, axis=-1)
 
+    def d4K(t):
+        _, th = theta(t)
+        return np.sum(48 * hl * lam**3 * th**4 + 48 * lam**2 * beta2 * th**5, axis=-1)
+
     lmin, lmax = lam.min(), lam.max()
     return UnivariateCumulantGeneratingFunction(
         K=K,
         dK=dK,
         d2K=d2K,
         d3K=d3K,
+        d4K=d4K,
         dK0=float(np.sum(hl)),
         d2K0=float(np.sum(2 * hl * lam + beta2)),
         d3K0=float(np.sum(8 * hl * lam**2 + 6 * lam * beta2)),
+        d4K0=float(np.sum(48 * hl * lam**3 + 48 * lam**2 * beta2)),
         loc=gamma,
         domain=Domain(
             g=1 / (2 * lmin) if lmin < 0 else None, l=1 / (2 * lmax) if lmax > 0 else None
@@ -1172,6 +1184,7 @@ def laplace(loc=0, scale=1):
         dK_inv=lambda x: x / (1 + np.sqrt(1 + x**2)),
         d2K=lambda t: 2 * (1 + t**2) / (1 - t**2) ** 2,
         d3K=lambda t: 4 * t * (3 + t**2) / (1 - t**2) ** 3,
+        d4K=lambda t: 6 / (1 - t) ** 4 + 6 / (1 + t) ** 4,
         domain=Domain(g=-1, l=1),
         loc=loc,
         scale=scale,
@@ -1213,6 +1226,7 @@ def asymmetric_laplace(kappa=1, loc=0, scale=1):
         dK_inv=dK_inv,
         d2K=lambda t, k=kappa: 1 / (k - t) ** 2 + k**2 / (1 + k * t) ** 2,
         d3K=lambda t, k=kappa: 2 / (k - t) ** 3 - 2 * k**3 / (1 + k * t) ** 3,
+        d4K=lambda t, k=kappa: 6 / (k - t) ** 4 + 6 * k**4 / (1 + k * t) ** 4,
         domain=Domain(g=-1 / kappa, l=kappa),
         loc=loc,
         scale=scale,
@@ -1547,6 +1561,7 @@ def univariate_sample_mean(cgf, sample_size):
         dK_inv=lambda x, n=sample_size, cgf=cgf: n * cgf.dK_inv(x),
         d2K=lambda t, n=sample_size, cgf=cgf: cgf.d2K(t / n) / n,
         d3K=lambda t, n=sample_size, cgf=cgf: cgf.d3K(t / n) / n**2,
+        d4K=lambda t, n=sample_size, cgf=cgf: cgf.d4K(t / n) / n**3,
         domain=cgf.domain.mul(sample_size / cgf.scale),
     )
 
@@ -1634,8 +1649,13 @@ def univariate_empirical(x):
         y = tilted_central_moment(t, 3)
         return y.tolist() if t.ndim == 1 else y
 
+    @type_wrapper(xloc=0)
+    def d4K(t):
+        y = tilted_central_moment(t, 4) - 3 * tilted_central_moment(t, 2) ** 2
+        return y.tolist() if t.ndim == 1 else y
+
     return UnivariateCumulantGeneratingFunction(
-        K, dK=dK, d2K=d2K, d3K=d3K, loc=loc, scale=scale
+        K, dK=dK, d2K=d2K, d3K=d3K, d4K=d4K, loc=loc, scale=scale
     )
 
 
@@ -1833,6 +1853,7 @@ def poisson(mu=1):
         dK_inv=lambda x, mu=mu: np.log(x / mu),
         d2K=lambda t, mu=mu: mu * np.exp(t),
         d3K=lambda t, mu=mu: mu * np.exp(t),
+        d4K=lambda t, mu=mu: mu * np.exp(t),
     )
 
 
@@ -1884,7 +1905,21 @@ def binomial(n=1, p=0.5):
             * ((1 - p) * np.exp(-2 * t) - np.exp(-t) * p)
             / ((1 - p) * np.exp(-t) + p) ** 3
         ),
+        d4K=lambda t, n=n, p=p: _binomial_d4K(t, n, p),
     )
+
+
+def _binomial_d4K(t, n, p):
+    r"""
+    Fourth derivative :math:`np_t(1-p_t)(1-6p_t(1-p_t))` of the binomial cgf, with
+    :math:`p_t=pe^t/(1-p+pe^t)` the tilted success probability.
+    """
+    t = np.asanyarray(t, dtype=float)
+    with np.errstate(over="ignore"):
+        d = (1 - p) * np.exp(-t) + p
+        with np.errstate(invalid="ignore"):
+            v = p / d * ((1 - p) * np.exp(-t) / d)
+    return n * np.where(np.isfinite(v), v * (1 - 6 * v), 0.0)
 
 
 def bernoulli(p=0.5):
@@ -1906,8 +1941,9 @@ def negative_binomial(r=1, p=0.5):
     .. math::
         K(t) = r\log p - r\log(1-qe^t), \qquad t < -\log q,
 
-    and with :math:`z=qe^t/(1-qe^t)`, :math:`K'(t)=rz`, :math:`K''(t)=rz(1+z)` and
-    :math:`K'''(t)=rz(1+z)(1+2z)`. The distribution is a lattice distribution with span 1.
+    and with :math:`z=qe^t/(1-qe^t)`, :math:`K'(t)=rz`, :math:`K''(t)=rz(1+z)`,
+    :math:`K'''(t)=rz(1+z)(1+2z)` and :math:`K''''(t)=rz(1+z)(1+6z(1+z))`. The distribution is
+    a lattice distribution with span 1.
 
     References
     ----------
@@ -1929,5 +1965,6 @@ def negative_binomial(r=1, p=0.5):
         dK_inv=lambda x, r=r: np.log(x / (q * (r + x))),
         d2K=lambda t, r=r: r * z(t) * (1 + z(t)),
         d3K=lambda t, r=r: r * z(t) * (1 + z(t)) * (1 + 2 * z(t)),
+        d4K=lambda t, r=r: r * z(t) * (1 + z(t)) * (1 + 6 * z(t) * (1 + z(t))),
         domain=Domain(l=-np.log(q)),
     )
