@@ -93,6 +93,32 @@ def test_partial_expectation_gamma(tail):
     assert np.max(err[2]) < (7e-3 if tail == "lower" else 6e-4)
 
 
+def _kim_kim_6(cgf, t):
+    """Second-order upper partial expectation of Martin (2006), Kim and Kim (2015), (6)."""
+    mu = cgf.dK0
+    x, K, d2, d3, d4 = cgf.dK(t), cgf.K(t), cgf.d2K(t), cgf.d3K(t), cgf.d4K(t)
+    w = np.sign(t) * np.sqrt(2 * (t * x - K))
+    u = t * np.sqrt(d2)
+    rho3, rho4 = d3 / d2**1.5, d4 / d2**2
+    kappa = rho4 / 8 - 5 * rho3**2 / 24
+    bracket = (
+        x / u - mu / w + mu / w**3 - x / u**3 - x * rho3 / (2 * u**2) + x * kappa / u + 1 / (t * u)
+    )
+    return mu * sps.norm.sf(w) + sps.norm.pdf(w) * bracket
+
+
+@pytest.mark.parametrize("cgf", [spa.gamma(3, 2), spa.noncentral_chi2(3, 2)])
+def test_partial_expectation_order2_equals_martin(cgf):
+    # Away from t = 0, where both are evaluated directly rather than interpolated
+    approx = spa.UnivariateSaddlePointApprox(cgf)
+    t = np.array([-1.5, -0.5, -0.2, 0.2, 0.3]) / cgf.scale
+    reference = _kim_kim_6(cgf, t)
+    upper = np.asarray(approx.partial_expectation(t=t, tail="upper", order=2))
+    lower = np.asarray(approx.partial_expectation(t=t, tail="lower", order=2))
+    assert np.allclose(upper, reference, rtol=1e-12, atol=0)
+    assert np.allclose(lower, cgf.dK0 - reference, rtol=1e-12, atol=1e-12)
+
+
 def test_partial_expectation_order2_equals_bw_at_mean():
     approx = spa.UnivariateSaddlePointApprox(spa.noncentral_chi2(3, 4))
     for tail in ["lower", "upper"]:

@@ -214,6 +214,18 @@ def test_fallback_with_exact_d3K_near_boundary():
     assert np.allclose(_without_d4K(cgf).d4K(t), cgf.d4K(t), rtol=1e-6)
 
 
+def test_fallback_step_in_empirical_tail():
+    # K_mm is about 1e-5 here; the curvature step 1e-3 / sqrt(K_mm) alone would be 0.3, and the
+    # difference off by 2e-4
+    x = np.random.default_rng(1).standard_normal((40, 2))
+    x[:, 0] = np.exp(x[:, 0])
+    cgf = spa.multivariate_empirical(x)
+    for t in ([5.0, 5.0], [8.0, -6.0]):
+        exact = np.asarray(cgf.d4K(t, loc=0, scale=1))
+        numerical = np.asarray(_without_d4K(cgf).d4K(t, loc=0, scale=1))
+        assert np.max(np.abs(numerical - exact)) / np.max(np.abs(exact)) < 1e-7
+
+
 @pytest.mark.skipif(not has_findiff, reason="No findiff")
 def test_fallback_K_only_findiff():
     base = MCGF.from_univariate(spa.gamma(2), spa.gamma(3))
