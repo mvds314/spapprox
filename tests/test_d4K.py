@@ -55,6 +55,15 @@ _ANALYTIC = {
         lambda: spa.univariate_empirical(_rng.normal(size=50)),
         np.linspace(-2, 2, 7),
     ),
+    "generalized_normal": (lambda: spa.generalized_normal(3, 0, 2), np.linspace(-3, 3, 7)),
+    "asymmetric_generalized_normal": (
+        lambda: spa.asymmetric_generalized_normal((1.2, 6), (1, 0.3)),
+        np.linspace(-0.8, 3, 7),
+    ),
+    "split_normal": (
+        lambda: spa.asymmetric_generalized_normal(2, (1, 2)),
+        np.linspace(-8, 8, 7),
+    ),
     "univariate_sample_mean": (
         lambda: spa.univariate_sample_mean(spa.gamma(2), 5),
         np.linspace(-3, 4, 7),
@@ -88,6 +97,8 @@ def test_analytic_d4K_matches_difference_of_d3K(name):
         (spa.bernoulli(0.2), sps.bernoulli(0.2)),
         (spa.negative_binomial(3, 0.4), sps.nbinom(3, 0.4)),
         (spa.univariate_sample_mean(spa.gamma(2), 5), sps.gamma(10, scale=0.2)),
+        (spa.generalized_normal(3, 1, 2), sps.gennorm(3, 1, 2)),
+        (spa.generalized_normal(1.5), sps.gennorm(1.5)),
     ],
 )
 def test_d4K0_is_fourth_cumulant(cgf, dist):
@@ -180,3 +191,14 @@ def test_butler_wood_limit(cgf):
 
     # The symmetric mean of the raw correction at +-h is the limit up to O(h^2)
     assert np.isclose(approx._bw_limit(), (correction(h) + correction(-h)) / 2, atol=1e-4)
+
+
+
+@pytest.mark.parametrize(
+    "beta, sigma", [(1.5, 1), ((1.2, 6), (1, 0.3)), (2, (1, 2)), ((2, 1), (1, 1))]
+)
+def test_d4K0_generalized_normal_matches_d4K(beta, sigma):
+    """The closed-form fourth cumulant agrees with the quadrature (or split normal) d4K."""
+    cgf = spa.asymmetric_generalized_normal(beta, sigma)
+    assert cgf._d4K0_raw_cache is not None
+    assert np.isclose(cgf.d4K0, cgf.d4K(0.0), rtol=1e-9, atol=1e-10)
