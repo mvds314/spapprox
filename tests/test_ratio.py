@@ -274,3 +274,57 @@ def test_arguments_and_types():
         R.ppf(1.5)
     R.clear_cache()
     assert not hasattr(R, "_outer_cache")
+
+
+@pytest.mark.parametrize(
+    "x, y, expected",
+    [
+        ([1.0, -2.0, 3.0], [1.0, 2.0, 3.0], (np.inf, 1)),  # positive denominators
+        ([1.0, -2.0, 3.0], [-1.0, -2.0, -3.0], (np.inf, 0)),  # negative denominators
+        ([0.8, -0.6, 1.9, 0.2, -1.1, 2.4], [1.31, 0.43, -0.71, 2.23, -0.97, 1.61], None),
+        ([0.0, 0.0], [0.0, 0.0], None),  # only the origin
+    ],
+)
+def test_definite_pair_of_sample_cases(x, y, expected):
+    assert RatioSaddlePointApprox.definite_pair_of_sample(x, y) == expected
+
+
+def test_definite_pair_of_sample_half_plane():
+    """The detected beta puts every x_i - beta y_i on the side delta says."""
+    rng = np.random.default_rng(1)
+    for _ in range(50):
+        angle = rng.uniform(0, 2 * np.pi)
+        # Points in the open half-plane with inward normal (cos angle, sin angle)
+        pts = rng.normal(size=(20, 2))
+        n = np.array([np.cos(angle), np.sin(angle)])
+        pts[pts @ n <= 0] *= -1
+        beta, delta = RatioSaddlePointApprox.definite_pair_of_sample(pts[:, 0], pts[:, 1])
+        w = pts[:, 0] - beta * pts[:, 1] if np.isfinite(beta) else pts[:, 1]
+        assert np.all(w < 0) if delta == 1 else np.all(w > 0)
+    # Points in all four quadrants around the origin: not definite
+    pts = rng.normal(size=(50, 2))
+    assert RatioSaddlePointApprox.definite_pair_of_sample(pts[:, 0], pts[:, 1]) is None
+
+
+def test_from_sample_detects_sleep_data():
+    R = RatioSaddlePointApprox.from_sample(SLEEP_X, SLEEP_Y)
+    beta, delta = R.definite_pair
+    assert delta == 1 and np.all(SLEEP_X - beta * SLEEP_Y < 0)
+    # Lemma 1 holds for any valid beta: the cdf agrees with the one for beta = 1
+    hand = RatioSaddlePointApprox(bootstrap_mean_cgf(SLEEP_X, SLEEP_Y), definite_pair=(1.0, 1))
+    r = [-0.6, -0.2, 0.0, 0.2, 0.6]
+    assert np.asarray(R.cdf(r)) == pytest.approx(np.asarray(hand.cdf(r)), abs=1e-12)
+    # A definite pair given by hand is kept
+    assert RatioSaddlePointApprox.from_sample(
+        SLEEP_X, SLEEP_Y, definite_pair=(1.0, 1)
+    ).definite_pair == (1.0, 1)
+
+
+def test_from_sample_not_definite():
+    x = np.array([0.8, -0.6, 1.9, 0.2, -1.1, 2.4])
+    y = np.array([1.31, 0.43, -0.71, 2.23, -0.97, 1.61])
+    R = RatioSaddlePointApprox.from_sample(x, y)
+    assert R.definite_pair is None
+    assert np.asarray(R.cdf([-1.0, 0.3])) == pytest.approx(
+        np.asarray(RatioSaddlePointApprox(bootstrap_mean_cgf(x, y)).cdf([-1.0, 0.3])), abs=1e-12
+    )

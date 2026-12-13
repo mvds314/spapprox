@@ -30,8 +30,10 @@ plt.close("all")
 y = np.array([1.9, 0.8, 1.1, 0.1, -0.1, 4.4, 5.5, 1.6, 4.6, 3.4])  # drug A
 x = np.array([0.7, -1.6, -0.2, -1.2, -0.1, 3.4, 3.7, 0.8, 0.0, 2.0])  # drug B
 n = len(x)
-cgf = spa.multivariate_sample_mean(spa.multivariate_empirical(np.column_stack([x, y])), n)
-approx = spa.RatioSaddlePointApprox(cgf, definite_pair=(1.0, 1))  # P(X - 1 Y < 0) = 1
+# x_i < y_i for all i, so X - beta Y < 0 for beta near 1: a definite pair, which from_sample
+# detects from the data
+approx = spa.RatioSaddlePointApprox.from_sample(x, y)
+print(f"Sleep data: definite_pair = {approx.definite_pair}")
 
 with spa.Timer("Exact bootstrap distribution, all resamples", decimals=1):
     counts = np.array(

@@ -24,7 +24,6 @@ order n^{-1}.
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.optimize import brentq
 
 import spapprox as spa
 
@@ -45,18 +44,15 @@ with spa.Timer("Saddle point, quantiles", decimals=3):
     mu = cgf.dK0[0] + cov[0, 1] / cov[1, 1] * (given[0] - cgf.dK0[1])
     sd = np.sqrt(cov[0, 0] - cov[0, 1] ** 2 / cov[1, 1])
 
-    # One grid for bracketing the quantiles; beyond the convex hull of the data the saddle
-    # point does not exist and the cdf is NaN (and slow to evaluate)
-    grid = mu + sd * np.linspace(-5, 3, 81)
-    cdf = sp.conditional_cdf(grid, given, i=0)
-    grid, cdf = grid[np.isfinite(cdf)], cdf[np.isfinite(cdf)]
-
-    def ppf(p):
-        j = np.searchsorted(cdf, p)
-        return brentq(lambda q: sp.conditional_cdf(q, given, i=0) - p, grid[j - 1], grid[j])
-
+    # Quantiles of X_0 = mean of log Y given X_1 = mean of Y
     levels = np.array([0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.8, 0.9, 0.95, 0.975, 0.99, 0.995])
-    quantiles = np.array([ppf(p) for p in levels])
+    quantiles = np.asarray(sp.conditional_ppf(levels, given={1: given[0]}))
+
+# The cdf on a grid, for the plot; beyond the convex hull of the data the saddle point does not
+# exist and the cdf is NaN (and slow to evaluate)
+grid = mu + sd * np.linspace(-5, 3, 81)
+cdf = sp.conditional_cdf(grid, given={1: given[0]})
+grid, cdf = grid[np.isfinite(cdf)], cdf[np.isfinite(cdf)]
 
 # Monte Carlo conditional bootstrap, windowed around the observed mean of Y
 with spa.Timer("Monte Carlo (10^6 resamples)", decimals=3):
