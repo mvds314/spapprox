@@ -255,8 +255,16 @@ with $H = K''(\mathbf{t})$, following Gatto (2000) Sec. 5.2. Marginals are
 available as `spa[i]` / `spa[[i, j]]`; conditional distributions via `conditional_cdf` /
 `conditional_pdf` (the old `condition` stub was removed).
 
-`conditional_cdf(x, given, i=0)` and `conditional_pdf` give $X_i \mid X_J = x_J$
-(equality conditioning only): Skovgaard's double saddlepoint,
+`conditional_cdf(x, given, i=None)` and `conditional_pdf` give $X_i \mid X_J = x_J$
+(equality conditioning only). `given` is preferably a dict `{j: x_j}` (scalar or one value
+per `x`): `_resolve_given` turns it into the positional form, the variables of interest
+default to the ones not given, and variables in neither are integrated out by delegating to
+the marginal `self[sorted(I + J)]`. The positional form (an array with the values of *all*
+other components, in index order; `i` defaults to 0) still works. `conditional_ppf(q, given,
+i)` inverts the scalar conditional cdf with `_solve_increasing` (Brent after a doubling
+bracket search from $K_i'(\tau_0)$ in conditional standard deviations, bisecting back where
+the cdf is NaN, e.g. outside an empirical cgf's hull); `_conditional_cdf_at(tau0=)` reuses
+the denominator saddle point. No lattice `delta`. The approximation: Skovgaard's double saddlepoint,
 $F \approx \Phi(w) + \phi(w)(1/w - 1/u)$ (Broda & Paolella 32.24-32.26), error
 $O(n^{-1})$, exact for the normal. The numerator saddlepoint is the full one, the
 denominator one is the marginal saddlepoint of $X_J$. Near $w=u=0$ the cdf is
@@ -273,6 +281,11 @@ second order; $\hat u$ carries $1/\delta$ for scale invariance); `x` must lie on
 `correction=1` is Butler's `P1` (4.15)-(4.16): numerator saddlepoint at $x_i+\delta$,
 $\tilde u_1=(1-e^{-\hat\tau_i\delta})\sigma/\delta$; Skovgaard backend, one variable of interest.
 Plan: `docs/conditional_cdf_plan.md`.
+
+`ppf(q, loc=None, scale=None, backend=None)` on `MultivariateSaddlePointApprox` is the
+equicoordinate quantile: the point `loc + c * scale` with joint `cdf = q` (as R's
+`mvtnorm::qmvnorm`), returned as points of shape `q.shape + (d,)`; `c` by `_solve_increasing`
+from the median of `(dK0 - loc) / scale`. Marginal quantiles: `approx[i].ppf(q)`.
 
 `conditional_cdf(x, given, i=[a, b, ...])` gives the lower orthant
 $P(X_I\le x_I \mid X_J=x_J)$, Kolassa & Li (2010) Sec. 4 (`x` of shape `(d0,)` or
@@ -462,6 +475,11 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
   `pdf = 0` and `P(W<0)` is 0 or 1 by the sign of the mean of `W`.
 - `ppf` widens a bracket around `E X / E Y` (or 0) and uses Brent's method; pass `bracket`
   for bounded supports.
+- `from_sample(x, y, sample_size=None)` (classmethod): the bootstrap ratio of means, cgf
+  `multivariate_sample_mean(multivariate_empirical([x, y]), n)`, with `definite_pair` from
+  `definite_pair_of_sample(x, y)` (static): sorted angles of the points around the origin; a
+  largest gap `>= pi` means a definite pair, and the normal opposite the gap's middle gives
+  `beta` (`inf` if vertical) and `delta`. Any valid `beta` gives the same cdf (Lemma 1).
 - `from_quadratic_forms(A, B, mu, cov, b, c)` (classmethod): the ratio of two quadratic forms
   with the cgf of `multivariate_quadratic_form`. `_quadratic_form_sign` decides whether the
   denominator has one sign (positive semidefinite rotated matrix, linear term in its range,
