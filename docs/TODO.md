@@ -17,12 +17,20 @@
 - [x] Close GitHub issues #1 (transition to pyproject.toml) and #2 (transition to findiff)
 
 - [ ] Smaller items:
-  - [ ] pff for multivariate
-  - [ ] ppf after conditioning in multivariate or bivariate case
+  - [x] ppf for multivariate: `MultivariateSaddlePointApprox.ppf(q, loc, scale)`, the
+        equicoordinate quantile `loc + c * scale` with joint cdf `q` (as `mvtnorm::qmvnorm`);
+        marginal quantiles were already `approx[i].ppf(q)`
+  - [x] ppf after conditioning in multivariate or bivariate case: `conditional_ppf(q, given,
+        i)`, one continuous variable of interest; replaces the hand-rolled brackets in
+        `examples/example_bootstrap_conditional*.py`. Not done: a lattice variable of
+        interest (`delta`), as for the univariate lattice ppf below
   - [x] endless divide by zero warnings in example_bootstrap_conditional.py: the fallback
         root finders now run quietly (`util.root_with_fallback`), and multivariate `dK_inv`
         no longer accepts `lm`'s nonzero least-squares minimum as a saddle point
-  - [ ] Conditioning syntax unclear, what do we condition on what
+  - [x] Conditioning syntax unclear, what do we condition on what: `given` may be a dict
+        `{index: value}`, e.g. `conditional_cdf(x, given={0: 1.0})` for `X_1 | X_0 = 1`; the
+        variables of interest default to those not given, and variables in neither are
+        integrated out. The positional form still works
   - [ ] Broda, Paolella (2011)
     - [x] Check the partial expectations in Broda, Paolella (2011): `partial_expectation`
           (Martin and Butler-Wood) and `expected_shortfall`, see `docs/expected_shortfall_plan.md`.
@@ -61,8 +69,10 @@
         `RatioSaddlePointApprox`, see `docs/ratio_plan.md`
   - [x] `EstimatingEquationSaddlePointApprox.cdf`/`pdf`/`ppf` lost the pandas type: they
         built the `PandasWrapper` after `np.asarray`
-  - [ ] Detect a definite pair and its `beta` in `RatioSaddlePointApprox`, at least for
-        `multivariate_empirical` (a linear program on the data)
+  - [x] Detect a definite pair and its `beta` in `RatioSaddlePointApprox`, at least for
+        `multivariate_empirical`: `RatioSaddlePointApprox.definite_pair_of_sample(x, y)` (no
+        linear program needed in two dimensions: the largest angular gap of the points around
+        the origin) and `RatioSaddlePointApprox.from_sample(x, y, sample_size)`
   - [ ] Reproduce Kuonen 2001 with package
 
 # Bug backlog

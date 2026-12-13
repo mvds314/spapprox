@@ -59,6 +59,7 @@ References
 """
 
 import operator
+from collections.abc import Mapping
 import warnings
 from abc import ABC, abstractmethod
 
@@ -73,7 +74,9 @@ from .cgfs import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
     _rotate_quadratic_forms,
+    multivariate_empirical,
     multivariate_quadratic_form,
+    multivariate_sample_mean,
     univariate_sample_mean,
 )
 from .domain import Domain
@@ -1696,6 +1699,47 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError(f"given must have shape ({len(J)},) or ({x.size}, {len(J)})")
         return i, J, x, given
 
+    def _resolve_given(self, given, i):
+        r"""
+        Translate the mapping form ``given={j: x_j}`` of the conditional methods into the
+        positional form. Returns ``(approx, i, given)``: ``approx`` is the marginal
+        approximation of the variables of interest and the conditioning variables, or
+        ``self`` if they are all variables, ``i`` the index (or indices) of the variables of
+        interest in it, and ``given`` the conditioning values in increasing order of index,
+        shape ``(len(given),)`` or ``(n, len(given))``. Without ``i``, the variables of
+        interest are all variables not in ``given``; variables in neither are integrated out.
+        """
+        values = {}
+        for j, v in given.items():
+            j = self._normalize_index(j)
+            if j in values:
+                raise ValueError(f"Variable {j} is given twice")
+            values[j] = np.asarray(v, dtype=float)
+            if values[j].ndim > 1:
+                raise ValueError("Each given value must be a scalar or a vector")
+        J = sorted(values)
+        if not J:
+            raise ValueError("given must name at least one conditioning variable")
+        if i is None:
+            I = [k for k in range(self.dim) if k not in values]  # noqa: E741
+            scalar = len(I) == 1
+        else:
+            scalar = not isinstance(i, (list, tuple, np.ndarray))
+            I = [self._normalize_index(k) for k in ([i] if scalar else i)]  # noqa: E741
+        if not I:
+            raise ValueError("No variable of interest is left")
+        if set(I) & set(J):
+            raise ValueError("A variable cannot be both of interest and given")
+        cols = [values[j] for j in J]
+        if all(c.ndim == 0 for c in cols):
+            xJ = np.array(cols)
+        else:
+            xJ = np.column_stack(np.broadcast_arrays(*cols))
+        idx = sorted(I + J)
+        approx = self if len(idx) == self.dim else self[idx]
+        pos = {k: n for n, k in enumerate(idx)}
+        return approx, pos[I[0]] if scalar else [pos[k] for k in I], xJ
+
     def _conditional_denominator_saddle(self, i, J, xJ, **solver_kwargs):
         """Saddlepoint with component i fixed at zero, solving dK_J = x_J."""
         if len(J) == 1:
@@ -1793,7 +1837,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         self,
         x,
         given,
-        i=0,
+        i=None,
         backend=None,
         delta=None,
         fillna=np.nan,
@@ -1870,19 +1914,40 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         only; the second order (:math:`O_p(n^{-1})`) accuracy of the bootstrap requires a
         Studentized (pivotal) statistic, see [6], Sections 2.4 and 5.1, and
         ``examples/example_bootstrap_conditional.py``.
+
+        Examples
+        --------
+        The conditional cdf :math:`P(X_1\leq 0.5\mid X_0=1)` of a correlated normal pair, with
+        conditional mean :math:`0.8` and variance :math:`0.36`:
+
+        >>> import numpy as np
+        >>> import spapprox as spa
+        >>> cov = np.array([[1.0, 0.8], [0.8, 1.0]])
+        >>> approx = spa.BivariateSaddlePointApprox(spa.multivariate_norm(cov=cov))
+        >>> round(approx.conditional_cdf(0.5, given={0: 1.0}), 4)  # Phi(-0.3 / 0.6)
+        0.3085
+
+        The positional form ``approx.conditional_cdf(0.5, [1.0], i=1)`` is the same.
+
         Parameters
         ----------
         x : array_like
             Values of the variable of interest. For :math:`d_0` variables of interest, a
             vector of length :math:`d_0`, or an array of shape ``(n, d_0)``, in the order of
             ``i``.
-        given : array_like
-            Values of the conditioning variables, in increasing order of their index.
-            Either a vector, used for all values of ``x``, or an array with one row for
-            each value of ``x``.
+        given : dict or array_like
+            The conditioning variables and their values. Preferably a dict
+            ``{index: value}``, e.g., ``given={0: 1.5}`` for :math:`X_0=1.5`; a value is a
+            scalar, used for all values of ``x``, or a vector with one entry for each value
+            of ``x``. Variables that are neither given nor of interest are integrated out,
+            i.e., the approximation is that of the marginal of the variables involved.
+            Alternatively, an array with the values of *all* variables other than ``i``, in
+            increasing order of their index: a vector, used for all values of ``x``, or an
+            array with one row for each value of ``x``.
         i : int or list of int, optional
             Index of the variable of interest, or a list with the indices of several
-            variables of interest. Default is the first.
+            variables of interest. Default: with a dict ``given``, all variables that are
+            not given; otherwise the first.
         backend : str, optional
             ``"Skovgaard"`` (default, first order) or ``"Kolassa"`` (second order). For two
             or more variables of interest, only ``"KL"`` is available, which is the default.
@@ -1917,6 +1982,13 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             probability and conditional inference
         [6] Booth, Hall and Wood (1992) - Bootstrap estimation of conditional distributions
         """
+        if isinstance(given, Mapping):
+            approx, i, given = self._resolve_given(given, i)
+            if approx is not self:
+                return approx.conditional_cdf(
+                    x, given, i, backend, delta, fillna, correction, **solver_kwargs
+                )
+        i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
             if len(i) > 1 and _check_correction(correction, delta) == 1:
                 raise NotImplementedError("correction=1 requires a single variable of interest")
@@ -1938,8 +2010,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             raise NotImplementedError("correction=1 requires backend='Skovgaard'")
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
-        i, J, x, given = self._conditional_inputs(x, given, i)
         wrapper = PandasWrapper(x)
+        i, J, x, given = self._conditional_inputs(x, given, i)
         y = np.array(
             [
                 self._conditional_cdf_at(
@@ -2014,13 +2086,23 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         return spa._kl_cdf(xI, t, **solver_kwargs)
 
     def _conditional_cdf_at(
-        self, xi, xJ, i, J, backend="Skovgaard", delta=None, correction=2, **solver_kwargs
+        self,
+        xi,
+        xJ,
+        i,
+        J,
+        backend="Skovgaard",
+        delta=None,
+        correction=2,
+        tau0=None,
+        **solver_kwargs,
     ):
         if not (np.isfinite(xi) and np.isfinite(xJ).all()):
             return np.nan
         if delta is not None:
             xi = xi + (delta if correction == 1 else delta / 2)
-        tau0 = self._conditional_denominator_saddle(i, J, xJ, **solver_kwargs)
+        if tau0 is None:
+            tau0 = self._conditional_denominator_saddle(i, J, xJ, **solver_kwargs)
 
         def point(x):
             xfull = np.empty(self.dim)
@@ -2049,7 +2131,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             return np.polyval(coef, xi - center)
         return point(xi)
 
-    def conditional_pdf(self, x, given, i=0, normalize_pdf=True, fillna=np.nan, **solver_kwargs):
+    def conditional_pdf(
+        self, x, given, i=None, normalize_pdf=True, fillna=np.nan, **solver_kwargs
+    ):
         r"""
         Saddle point approximation of the conditional probability density function of
         :math:`X_i` given :math:`X_J=x_J`, with :math:`J` all other components. It is the
@@ -2076,7 +2160,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         Parameters
         ----------
         x, given, i, fillna :
-            See :meth:`conditional_cdf`.
+            See :meth:`conditional_cdf`. Only a single variable of interest is supported.
         normalize_pdf : bool, optional
             Whether to normalize the density for every value of :math:`x_J`. Default is
             ``True``.
@@ -2085,8 +2169,17 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         ----------
         [1] Butler (2007) - Saddlepoint approximations with applications, Section 4.1
         """
-        i, J, x, given = self._conditional_inputs(x, given, i)
+        if isinstance(given, Mapping):
+            approx, i, given = self._resolve_given(given, i)
+            if approx is not self:
+                return approx.conditional_pdf(
+                    x, given, i, normalize_pdf, fillna, **solver_kwargs
+                )
+        i = 0 if i is None else i
+        if isinstance(i, (list, tuple, np.ndarray)):
+            raise ValueError("conditional_pdf needs a single variable of interest")
         wrapper = PandasWrapper(x)
+        i, J, x, given = self._conditional_inputs(x, given, i)
         y = np.empty(x.size)
         for k, (xi, xJ) in enumerate(zip(x.ravel(), given)):
             if not (np.isfinite(xi) and np.isfinite(xJ).all()):
@@ -2100,6 +2193,90 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             if normalize_pdf and np.isfinite(y[k]):
                 y[k] /= self._conditional_pdf_normalization(i, J, xJ, tau0)
         y = np.where(np.isnan(y), fillna, y).reshape(x.shape)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def conditional_ppf(
+        self, q, given, i=None, backend=None, fillna=np.nan, xtol=1e-10, **solver_kwargs
+    ):
+        r"""
+        Percent point function of the conditional distribution of :math:`X_i` given
+        :math:`X_J=x_J`, the inverse of :meth:`conditional_cdf` in :math:`x`.
+
+        The equation :math:`\hat F(x\mid x_J)=q` is solved by Brent's method, for every
+        pair of ``q`` and ``given``. The bracket is searched from the singular point
+        :math:`K_i'(\tau_0)` of the conditional cdf outwards, in steps of one conditional
+        standard deviation :math:`(K''(\tau_0)^{-1})_{ii}^{-1/2}` that double. Every
+        evaluation of the cdf solves a saddle point equation, so expect some tens of them per
+        quantile.
+
+        Parameters
+        ----------
+        q : array_like
+            Probabilities. For 0 and 1, which would be the bounds of the conditional support,
+            ``fillna`` is returned.
+        given, i, backend :
+            See :meth:`conditional_cdf`. Only a single, continuous variable of interest is
+            supported.
+        fillna : float, optional
+            The value returned where no quantile is found.
+        xtol : float, optional
+            Absolute tolerance on the quantile. Default is 1e-10.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equations.
+
+        Returns
+        -------
+        float or array_like
+            The approximate conditional quantiles, of the shape of ``q``, or of the number of
+            rows of ``given``.
+
+        Examples
+        --------
+        The conditional median and upper quartile of :math:`X_1` given :math:`X_0=1` for a
+        correlated normal pair (conditional mean 0.8, standard deviation 0.6):
+
+        >>> import numpy as np
+        >>> import spapprox as spa
+        >>> cov = np.array([[1.0, 0.8], [0.8, 1.0]])
+        >>> approx = spa.BivariateSaddlePointApprox(spa.multivariate_norm(cov=cov))
+        >>> np.round(approx.conditional_ppf([0.5, 0.75], given={0: 1.0}), 4)
+        array([0.8   , 1.2047])
+        """
+        if isinstance(given, Mapping):
+            approx, i, given = self._resolve_given(given, i)
+            if approx is not self:
+                return approx.conditional_ppf(q, given, i, backend, fillna, xtol, **solver_kwargs)
+        i = 0 if i is None else i
+        if isinstance(i, (list, tuple, np.ndarray)):
+            raise ValueError("conditional_ppf needs a single variable of interest")
+        backend = "Skovgaard" if backend is None else backend
+        if backend not in ("Skovgaard", "Kolassa"):
+            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard' or 'Kolassa'")
+        wrapper = PandasWrapper(q)
+        q = np.asarray(q, dtype=float)
+        given = np.asarray(given, dtype=float)
+        if given.ndim == 2 and q.ndim == 0:  # one quantile for every row of given
+            q = np.broadcast_to(q, (len(given),))
+        if np.any((q < 0) | (q > 1)):
+            raise ValueError("q must lie in [0, 1]")
+        i, J, q, given = self._conditional_inputs(q, given, i)
+        y = np.full(q.size, np.nan)
+        for k, (qq, xJ) in enumerate(zip(q.ravel(), given)):
+            if not (0 < qq < 1 and np.isfinite(xJ).all()):
+                continue
+            tau0 = self._conditional_denominator_saddle(i, J, xJ, **solver_kwargs)
+            H0 = np.asarray(self.cgf.d2K(tau0), dtype=float)
+            if not np.isfinite(H0).all():
+                continue
+            sd = 1 / np.sqrt(np.linalg.inv(H0)[i, i])
+
+            def F(v, xJ=xJ, tau0=tau0):
+                return self._conditional_cdf_at(
+                    v, xJ, i, J, backend, tau0=tau0, **solver_kwargs
+                )
+
+            y[k] = _solve_increasing(F, qq, float(self.cgf.dK(tau0)[i]), sd, xtol=xtol)
+        y = np.where(np.isnan(y), fillna, y).reshape(q.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
     def var_contributions(
@@ -2662,6 +2839,82 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
 
     # Backends of cdf that support lattice spans delta
     _lattice_backends = ("Kolassa", "KL")
+
+    def ppf(self, q, loc=None, scale=None, backend=None, fillna=np.nan, xtol=1e-10, **kwargs):
+        r"""
+        Equicoordinate percent point function: the point :math:`\mathbf{x}=\mathbf{a}+c\,
+        \mathbf{b}` on the line through ``loc`` :math:`\mathbf{a}` in the direction ``scale``
+        :math:`\mathbf{b}` at which the joint cdf equals :math:`q`,
+
+        .. math::
+            P(\mathbf{X}\leq\mathbf{a}+c\,\mathbf{b}) = q.
+
+        With the defaults :math:`\mathbf{a}=\mathbf{0}` and :math:`\mathbf{b}=\mathbf{1}`,
+        :math:`c` is the equicoordinate quantile, as in ``qmvnorm`` of the R package
+        ``mvtnorm``: :math:`P(X_1\leq c,\ldots,X_d\leq c)=q`. For components on different
+        scales, pass their means and standard deviations, so that :math:`c` is in standard
+        units. Quantiles of a single component are those of its marginal,
+        ``approx[i].ppf(q)``.
+
+        The equation is solved for :math:`c` by Brent's method, with the bracket searched
+        outwards from the median of :math:`(K'(\mathbf{0})-\mathbf{a})/\mathbf{b}`, see
+        :meth:`conditional_ppf`. Every evaluation of :meth:`cdf` solves a saddle point
+        equation, unless :meth:`fit_cdf` was called.
+
+        Parameters
+        ----------
+        q : array_like
+            Probabilities. For 0 and 1, ``fillna`` is returned.
+        loc, scale : array_like, optional
+            The vectors :math:`\mathbf{a}` and :math:`\mathbf{b}`, the latter with positive
+            components. Default is zeros and ones.
+        backend : str, optional
+            Backend of :meth:`cdf`.
+        fillna : float, optional
+            The value returned where no quantile is found.
+        xtol : float, optional
+            Absolute tolerance on :math:`c`. Default is 1e-10.
+        **kwargs
+            Passed on to :meth:`cdf`, e.g., ``delta``.
+
+        Returns
+        -------
+        numpy.ndarray
+            The points :math:`\mathbf{a}+c\,\mathbf{b}`, of shape ``q.shape + (d,)``.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> import spapprox as spa
+        >>> cov = np.array([[1.0, 0.5], [0.5, 1.0]])
+        >>> approx = spa.BivariateSaddlePointApprox(spa.multivariate_norm(cov=cov))
+        >>> x = approx.ppf(0.5)
+        >>> round(approx.cdf(x=x), 6)
+        0.5
+        """
+        d = self.dim
+        a = np.zeros(d) if loc is None else np.broadcast_to(np.asarray(loc, float), (d,))
+        b = np.ones(d) if scale is None else np.broadcast_to(np.asarray(scale, float), (d,))
+        if not np.all(b > 0):
+            raise ValueError("scale must be positive")
+        q = np.asarray(q, dtype=float)
+        if np.any((q < 0) | (q > 1)):
+            raise ValueError("q must lie in [0, 1]")
+        mean = np.asarray(self.cgf.dK0, dtype=float)
+        sd = np.sqrt(np.diag(np.atleast_2d(self.cgf.d2K0)))
+        c0 = float(np.median((mean - a) / b))
+        step = float(np.max(sd / b))
+
+        def F(c):
+            with np.errstate(all="ignore"):
+                return float(self.cdf(x=a + c * b, backend=backend, **kwargs))
+
+        c = np.full(q.size, np.nan)
+        for k, qq in enumerate(q.ravel()):
+            if 0 < qq < 1:
+                c[k] = _solve_increasing(F, qq, c0, step, xtol=xtol)
+        x = a + c.reshape(q.shape + (1,)) * b
+        return np.where(np.isnan(x), fillna, x)
 
     def _check_cdf_backend(self, backend):
         """The cdf ``backend``, the default one if ``None``, validated."""
@@ -3906,6 +4159,36 @@ def _parse_delta(delta, dim):
     return delta
 
 
+def _solve_increasing(F, q, x0, step, xtol=1e-10, max_iter=100):
+    r"""
+    Solve :math:`F(x)=q` for an increasing function :math:`F`, such as a cdf, by Brent's
+    method. The bracket is searched from ``x0``, in steps that double from ``step``. Where
+    :math:`F` is NaN, e.g., outside the support, the search bisects between the last finite
+    point and the NaN instead. Returns NaN if no bracket is found.
+    """
+    f0 = F(x0)
+    if not np.isfinite(f0):
+        return np.nan
+    if f0 == q:
+        return x0
+    sign = 1.0 if f0 < q else -1.0
+    limit = None
+    for _ in range(max_iter):
+        if limit is not None and abs(limit - x0) <= xtol:
+            break
+        x1 = x0 + sign * step if limit is None else (x0 + limit) / 2
+        f1 = F(x1)
+        if not np.isfinite(f1):
+            limit = x1
+            continue
+        if sign * (f1 - q) >= 0:
+            a, b = sorted((x0, x1))
+            return spo.brentq(lambda x: F(x) - q, a, b, xtol=xtol)
+        x0 = x1
+        step *= 2
+    return np.nan
+
+
 def _signed_root(sign, arg):
     r"""
     :math:`\text{sign}\cdot\sqrt{\text{arg}}` for an ``arg`` that is nonnegative in exact
@@ -5092,6 +5375,99 @@ class RatioSaddlePointApprox:
             kwargs["definite_pair"] = None if sign == 0 else (np.inf, 1 if sign > 0 else 0)
         return cls(cgf, **kwargs)
 
+    @classmethod
+    def from_sample(cls, x, y, sample_size=None, **kwargs):
+        r"""
+        Approximation for the bootstrap distribution of the ratio of means
+        :math:`\bar x^*/\bar y^*`, the ratio of the means of ``sample_size`` draws with
+        replacement from the pairs :math:`(x_i,y_i)`, with the cgf
+        :func:`multivariate_sample_mean` of :func:`multivariate_empirical`.
+
+        Unless given, ``definite_pair`` is detected from the data by
+        :meth:`definite_pair_of_sample`: the bootstrap means form a definite pair if and only
+        if the data do.
+
+        Parameters
+        ----------
+        x, y : array_like
+            The numerators and denominators of the pairs.
+        sample_size : int, optional
+            The number of draws. Default is the number of pairs.
+        **kwargs
+            Passed on to the constructor, e.g., ``definite_pair``.
+
+        Examples
+        --------
+        The sleep data of Cushny and Peebles (1905), with :math:`x_i\leq y_i` for all
+        :math:`i`:
+
+        >>> import spapprox as spa
+        >>> y = [1.9, 0.8, 1.1, 0.1, -0.1, 4.4, 5.5, 1.6, 4.6, 3.4]
+        >>> x = [0.7, -1.6, -0.2, -1.2, -0.1, 3.4, 3.7, 0.8, 0.0, 2.0]
+        >>> approx = spa.RatioSaddlePointApprox.from_sample(x, y)
+        >>> approx.definite_pair[1]
+        1
+        """
+        data = np.column_stack([np.asarray(x, dtype=float), np.asarray(y, dtype=float)])
+        n = len(data) if sample_size is None else sample_size
+        cgf = multivariate_sample_mean(multivariate_empirical(data), n)
+        if "definite_pair" not in kwargs:
+            kwargs["definite_pair"] = cls.definite_pair_of_sample(data[:, 0], data[:, 1])
+        return cls(cgf, **kwargs)
+
+    @staticmethod
+    def definite_pair_of_sample(x, y, atol=1e-12):
+        r"""
+        Detect whether the pairs :math:`(x_i,y_i)` form a definite pair, and if so return
+        :math:`(\beta,\delta)` with :math:`x_i-\beta y_i` of one sign for all :math:`i`, as
+        ``definite_pair`` of :class:`RatioSaddlePointApprox` expects; otherwise ``None``.
+
+        The pairs form a definite pair if and only if they lie in a closed half-plane through
+        the origin, i.e., if the origin lies outside the interior of their convex hull. In
+        two dimensions this needs no linear program: sort the angles of the points around
+        the origin. They lie in a half-plane if and only if the largest gap between
+        consecutive angles is at least :math:`\pi`. The normal :math:`(a,b)` pointing away
+        from the middle of that gap gives :math:`ax_i+by_i\geq 0`, so
+        :math:`\beta=-b/a` and :math:`\delta=0` if :math:`a>0`, and :math:`\delta=1` if
+        :math:`a<0`. If :math:`a=0`, the denominators have one sign: :math:`\beta=\infty`,
+        with :math:`\delta=1` for positive and :math:`\delta=0` for negative ones. For a
+        gap larger than :math:`\pi`, every :math:`x_i-\beta y_i` is nonzero.
+
+        Parameters
+        ----------
+        x, y : array_like
+            The numerators and denominators of the pairs.
+        atol : float, optional
+            Points closer to the origin than this are ignored, and a gap counts as
+            :math:`\pi` within this tolerance. Default is 1e-12.
+
+        Returns
+        -------
+        tuple or None
+            :math:`(\beta,\delta)`, or ``None`` if the pairs are not a definite pair.
+
+        References
+        ----------
+        [1] Broda, Kan (2016) - On distributions of ratios, Lemma 1
+        """
+        x, y = np.asarray(x, dtype=float).ravel(), np.asarray(y, dtype=float).ravel()
+        if x.shape != y.shape:
+            raise ValueError("x and y must have the same length")
+        keep = np.hypot(x, y) > atol
+        if not keep.any():
+            return None
+        angles = np.sort(np.arctan2(y[keep], x[keep]))
+        gaps = np.diff(np.append(angles, angles[0] + 2 * np.pi))
+        k = int(np.argmax(gaps))
+        if gaps[k] < np.pi - atol:
+            return None
+        # The middle of the empty gap; the points lie around the opposite direction
+        mid = angles[k] + gaps[k] / 2
+        a, b = -np.cos(mid), -np.sin(mid)
+        if abs(a) <= atol * abs(b):
+            return (np.inf, 1 if b > 0 else 0)
+        return (float(-b / a), 0 if a > 0 else 1)
+
     @staticmethod
     def _quadratic_form_sign(AB, mu, cov, b, c, rtol=1e-10):
         r"""
@@ -5128,7 +5504,8 @@ class RatioSaddlePointApprox:
                         "definite_pair=(beta, delta) with delta = P(X - beta Y < 0) in {0, 1}, "
                         "e.g., (np.inf, 1) for a positive denominator. For data (x_i, y_i) "
                         "this happens if the origin lies outside the interior of their convex "
-                        "hull."
+                        "hull; RatioSaddlePointApprox.from_sample or definite_pair_of_sample "
+                        "detect it."
                     )
             self._outer_cache = st
         return self._outer_cache

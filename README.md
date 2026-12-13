@@ -141,8 +141,11 @@ numerically. A `Domain` describes where the cgf is finite.
 ```python
 cgf = spa.multivariate_norm(loc=[0, 0], cov=[[1, 0.5], [0.5, 1]])
 spa_mvn = spa.MultivariateSaddlePointApprox(cgf)
-spa_mvn.conditional_cdf([-1, 0, 1], given=[0.3], i=0)
-spa_mvn.conditional_pdf([-1, 0, 1], given=[0.3], i=0)  # normalized, normalize_pdf=False to skip
+# X_0 given X_1 = 0.3: the dict says which variable is given, the others are of interest
+spa_mvn.conditional_cdf([-1, 0, 1], given={1: 0.3})
+spa_mvn.conditional_pdf([-1, 0, 1], given={1: 0.3})  # normalized, normalize_pdf=False to skip
+spa_mvn.conditional_ppf([0.05, 0.95], given={1: 0.3})
+spa_mvn.ppf(0.5)  # equicoordinate quantile: the point (c, c) with P(X_0 <= c, X_1 <= c) = 0.5
 ```
 
 ### Estimating equations and resampling
