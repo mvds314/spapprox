@@ -31,7 +31,6 @@ is the O(1/n) error of the pivotal bootstrap itself. With h = 0.5, the smoothing
 import matplotlib.pyplot as plt
 import numpy as np
 import scipy.stats as sps
-from scipy.optimize import brentq
 
 import spapprox as spa
 
@@ -45,42 +44,15 @@ rng = np.random.default_rng(1992)
 data = rng.exponential(size=(n_samples, max(sizes)))
 
 
-def sp_quantile(sp, given, p, mu, sd):
-    """Quantile of the conditional saddle point cdf; it is NaN outside the convex hull."""
-    f = lambda q: sp.conditional_cdf(q, given, i=0) - p  # noqa: E731
-    sign = 1 if f(mu) < 0 else -1
-    inside, k = 0.0, 0.5
-    while True:
-        v = f(mu + sign * k * sd)
-        if np.isnan(v):
-            # bisect towards the hull boundary
-            outside = k
-            for _ in range(30):
-                k = (inside + outside) / 2
-                v = f(mu + sign * k * sd)
-                if np.isnan(v):
-                    outside = k
-                elif sign * v > 0:
-                    break
-                else:
-                    inside = k
-            else:
-                return np.nan
-        if sign * v > 0:
-            a, b = sorted([mu + sign * inside * sd, mu + sign * k * sd])
-            return brentq(f, a, b, xtol=1e-4 * sd)
-        inside, k = k, k + 0.5
-
-
 def sp_ci(x):
     n = len(x)
     cgf = spa.multivariate_sample_mean(spa.multivariate_empirical(x), n)
     sp = spa.MultivariateSaddlePointApprox(cgf)
-    c = cgf.cov
-    given = [x[:, 1].mean()]
-    mu = cgf.dK0[0] + c[0, 1] / c[1, 1] * (given[0] - cgf.dK0[1])
-    sd = np.sqrt(c[0, 0] - c[0, 1] ** 2 / c[1, 1])
-    hi, lo = (sp_quantile(sp, given, p, mu, sd) for p in [(1 + level) / 2, (1 - level) / 2])
+    sd = np.sqrt(cgf.cov[0, 0])
+    # The cdf is NaN outside the convex hull of the data; conditional_ppf stops at it
+    hi, lo = sp.conditional_ppf(
+        [(1 + level) / 2, (1 - level) / 2], given={1: x[:, 1].mean()}, xtol=1e-4 * sd
+    )
     # basic interval, as for the nonpivotal bootstrap
     return 2 * x[:, 0].mean() - hi, 2 * x[:, 0].mean() - lo
 
