@@ -1343,6 +1343,42 @@ def test_mvar_lattice_cdf_kolassa_2003_boole():
     assert boole == pytest.approx(0.01709, abs=5e-6)
 
 
+@pytest.mark.parametrize(
+    "make, backend, delta",
+    [
+        (lambda: MultivariateSaddlePointApprox(bivariate_gamma(a=[1.0, 2.0, 2.0])), "Kolassa",
+         None),
+        (lambda: BivariateSaddlePointApprox(bivariate_gamma(a=[1.0, 2.0, 2.0])), "KL", None),
+        (lambda: BivariateSaddlePointApprox(bivariate_gamma(a=[1.0, 2.0, 2.0])), "Wang", None),
+        (lambda: MultivariateSaddlePointApprox(_poisson_sum([1.0, 2.0, 3.0], np.eye(3))),
+         "Kolassa", 1),
+        (lambda: BivariateSaddlePointApprox(_poisson_sum([1.0, 2.0, 3.0], [[1, 0], [0, 1], [1, 1]])),
+         "KL", 1),
+    ],
+)
+def test_mvar_cdf_upper_tail(make, backend, delta):
+    # P(X >= x) is P(-X <= -x), with saddle point -t
+    spa = make()
+    d = spa.dim
+    neg = type(spa)(spa.cgf.ldot(-np.eye(d)))
+    x = np.array([4.0, 5.0, 6.0][:d]) if delta is None else np.array([3.0, 4.0, 5.0][:d])
+    expected = neg.cdf(x=-x, backend=backend, delta=delta)
+    got = spa.cdf(x=x, backend=backend, delta=delta, tail="upper")
+    assert got == pytest.approx(expected, rel=1e-12)
+    assert 0 < got < 1
+    if delta is None:
+        t = spa.cgf.dK_inv(x)
+        assert spa.cdf(t=t, backend=backend, tail="upper") == pytest.approx(got, rel=1e-8)
+    # lists and pandas round-trip
+    assert spa.cdf(x=list(x), backend=backend, delta=delta, tail="upper") == got
+    df = pd.DataFrame([x, x + 1], index=["a", "b"])
+    y = spa.cdf(x=df, backend=backend, delta=delta, tail="upper")
+    assert list(y.index) == ["a", "b"]
+    assert y["a"] == pytest.approx(got, rel=1e-12)
+    with pytest.raises(ValueError, match="tail"):
+        spa.cdf(x=x, tail="both")
+
+
 def test_mvar_lattice_cdf_input_validation():
     spa = MultivariateSaddlePointApprox(_poisson_sum([1.0, 2.0, 3.0], np.eye(3)))
     x = np.array([1.0, 2.0, 3.0])
