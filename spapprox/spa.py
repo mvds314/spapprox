@@ -822,7 +822,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
 
     @type_wrapper(xloc=1)
-    def ppf(self, q, fillna=np.nan, t0=None, ttol=1e-4, order=1, **kwargs):
+    def ppf(
+        self, q, fillna=np.nan, t0=None, ttol=1e-4, order=1, delta=None, correction=None, **kwargs
+    ):
         r"""
         Percent point function computed as the inverse of the saddle point
         approximation of the cumulative distribution function.
@@ -846,6 +848,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         order : int, optional
             Order of the cdf that is inverted, see :meth:`cdf`. Default is 1. The fit of
             :meth:`fit_ppf` is only used for order 1.
+        delta : float, optional
+            Span of a lattice variable. Then the smallest lattice point :math:`x` with
+            :math:`\hat F(x)\geq q` is returned, with :math:`\hat F` the lattice cdf of
+            :meth:`cdf`. The lattice is assumed to contain the lower bound of the support if it
+            is finite, else the upper bound if that is finite, else 0. The fit of
+            :meth:`fit_ppf` is not used.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``, see :meth:`cdf`.
         **kwargs
             Passed on to the root finder, e.g., ``method``.
 
@@ -860,6 +870,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`support`.
         """
         assert np.all((0 <= np.asanyarray(q)) & (np.asanyarray(q) <= 1))
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
         edge = (q == 0) | (q == 1)
         if np.any(edge):
             lower, upper = self.support()
@@ -868,22 +881,86 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 if t0 is not None and np.ndim(t0) > 0:
                     t0 = np.asanyarray(t0)[~edge]
                 out[~edge] = self.ppf(
-                    q[~edge], fillna=fillna, t0=t0, ttol=ttol, order=order, **kwargs
+                    q[~edge],
+                    fillna=fillna,
+                    t0=t0,
+                    ttol=ttol,
+                    order=order,
+                    delta=delta,
+                    correction=correction if delta is not None else None,
+                    **kwargs,
                 )
             return out
+        if delta is not None:
+            return self._lattice_ppf(q, delta, correction, t0, ttol, order, **kwargs)
         return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
 
-    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, **kwargs):
+    def _lattice_ppf(self, q, delta, correction, t0=None, ttol=1e-4, order=1, **kwargs):
+        r"""
+        Smallest lattice point :math:`x` with :math:`\hat F(x)\geq q`, for ``q`` strictly
+        between 0 and 1, see :meth:`ppf`.
+
+        The lattice cdf at :math:`x` uses the saddle point at :math:`x+\delta/2` (second
+        continuity correction) or :math:`x+\delta` (first), and it is smooth and increasing
+        in :math:`x` between the lattice points. So the continuous root :math:`x_c` of
+        :math:`\hat F(x_c)=q` is found as for :meth:`ppf`, and rounded up to the lattice. The
+        rounding is checked against the cdf at the neighbouring lattice points, as the root is
+        only accurate to ``ttol``. Quantiles at a finite bound of the support are handled
+        first, as the saddle point equation may have no root there.
+        """
+        scalar = np.ndim(q) == 0
+        q = np.atleast_1d(np.asanyarray(q, dtype=float))
+        lower, upper = self.support()
+        origin = lower if np.isfinite(lower) else upper if np.isfinite(upper) else 0.0
+        cdf_kwargs = {"delta": delta, "correction": correction}
+
+        def cdf(x):
+            with np.errstate(all="ignore"):
+                y = self.cdf(x=np.asanyarray(x, dtype=float), order=order, **cdf_kwargs)
+            return np.asanyarray(y, dtype=float)
+
+        out = np.full(q.shape, np.nan)
+        solve = np.ones(q.shape, dtype=bool)
+        if np.isfinite(lower):
+            at = q <= cdf(lower)
+            out[at], solve = lower, solve & ~at
+        if np.isfinite(upper):
+            at = solve & (q > cdf(upper - delta))
+            out[at], solve = upper, solve & ~at
+        if np.any(solve):
+            if t0 is not None and np.ndim(t0) > 0:
+                t0 = np.atleast_1d(t0)[solve]
+            t = self._ppf_t(
+                q[solve], t0=t0, ttol=ttol, order=order, cdf_kwargs=cdf_kwargs, **kwargs
+            )
+            offset = delta if correction == 1 else delta / 2
+            xc = np.asanyarray(self.cgf.dK(t), dtype=float) - offset
+            x = origin + delta * np.ceil((xc - origin) / delta)
+            qs = q[solve]
+            x = np.where(cdf(x) < qs, x + delta, x)
+            x = np.where(cdf(x - delta) >= qs, x - delta, x)
+            out[solve] = x
+        return out[0] if scalar else out
+
+    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, cdf_kwargs=None, **kwargs):
         r"""
         Saddle point :math:`t` of the quantile, the solution of :math:`\hat F(K'(t))=q`, for
-        ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``.
+        ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``,
+        and ``cdf_kwargs`` (e.g., a lattice ``delta``) are passed on to it; the cdf is only
+        ever evaluated given ``t``.
         """
         q = np.asanyarray(q)
+        cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
 
         def cdf(*args, **kw):
-            return self.cdf(*args, order=order, **kw)
+            return self.cdf(*args, order=order, **cdf_kwargs, **kw)
 
-        if order == 1 and hasattr(self, "_cdf_cache") and hasattr(self, "_ppf_t_cache"):
+        if (
+            order == 1
+            and not cdf_kwargs
+            and hasattr(self, "_cdf_cache")
+            and hasattr(self, "_ppf_t_cache")
+        ):
             t = np.interp(q, self._cdf_cache, self._ppf_t_cache)
         else:
             if q.ndim == 0:  # Then it is a scalar "array"
@@ -920,8 +997,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                         ub = next(
                             1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i))
                         )
-                        cdf_lb = cdf(x=self.cgf.dK(lb), t=lb, fillna=np.nan)
-                        cdf_ub = cdf(x=self.cgf.dK(ub), t=ub, fillna=np.nan)
+                        cdf_lb = cdf(t=lb, fillna=np.nan)
+                        cdf_ub = cdf(t=ub, fillna=np.nan)
                         assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
                         lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
                         ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
@@ -933,7 +1010,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                             x_new = self.cgf.dK(lb_new)
                             if not np.isnan(x_new):
                                 lb = lb_new
-                                cdf_lb = cdf(x=x_new, t=lb, fillna=np.nan)
+                                cdf_lb = cdf(t=lb, fillna=np.nan)
                                 continue
                             try:
                                 lb_scaling = next(lb_scalings)
@@ -945,7 +1022,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                             x_new = self.cgf.dK(ub_new)
                             if not np.isnan(x_new):
                                 ub = ub_new
-                                cdf_ub = cdf(x=x_new, t=ub, fillna=np.nan)
+                                cdf_ub = cdf(t=ub, fillna=np.nan)
                                 continue
                             try:
                                 ub_scaling = next(ub_scalings)
@@ -977,7 +1054,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 else:
                     t = np.asanyarray(
                         [
-                            self._ppf_t(qq, t0=None if t0 is None else t0[i], order=order)
+                            self._ppf_t(
+                                qq,
+                                t0=None if t0 is None else t0[i],
+                                order=order,
+                                cdf_kwargs=cdf_kwargs,
+                            )
                             for i, qq in enumerate(q)
                         ]
                     )

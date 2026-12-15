@@ -615,6 +615,49 @@ def test_univariate_lattice_cdf_first_correction():
         spa5.cdf(np.arange(5), delta=1, correction=3)
 
 
+@pytest.mark.parametrize("correction", [1, 2])
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize(
+    "cgf, span",
+    [
+        (lambda: poisson(3), 1),
+        (lambda: poisson(0.5), 1),
+        (lambda: binomial(10, 0.3), 1),
+        (lambda: 2 * poisson(3), 2),
+        (lambda: poisson(3) + 0.5, 1),  # lattice 0.5, 1.5, ...
+        (lambda: poisson(3) + -1 * poisson(2), 1),  # Skellam: unbounded both ways
+    ],
+)
+def test_univariate_lattice_ppf(cgf, span, order, correction):
+    spa = UnivariateSaddlePointApprox(cgf())
+    lower, upper = spa.support()
+    origin = lower if np.isfinite(lower) else 0.0
+    q = np.array([0.001, 0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99, 0.999])
+    kw = {"delta": span, "correction": correction, "order": order}
+    x = spa.ppf(q, **kw)
+    # on the lattice
+    np.testing.assert_allclose((x - origin) / span, np.round((x - origin) / span), atol=1e-12)
+    # the smallest lattice point with cdf >= q
+    assert np.all(np.nan_to_num(spa.cdf(x, **kw), nan=1.0) >= q)
+    below = x - span
+    cdf_below = np.where(below < lower, 0.0, spa.cdf(below, **kw))
+    assert np.all(cdf_below < q)
+    # a scalar q gives a scalar
+    assert spa.ppf(0.5, **kw) == x[4]
+    np.testing.assert_allclose(spa.ppf(np.array([0.0, 0.5, 1.0]), **kw), [lower, x[4], upper])
+
+
+def test_univariate_lattice_ppf_matches_exact():
+    q = np.array([0.01, 0.2, 0.5, 0.8, 0.99])
+    for cgf, dist in [(poisson(3), sps.poisson(3)), (binomial(10, 0.3), sps.binom(10, 0.3))]:
+        spa = UnivariateSaddlePointApprox(cgf)
+        np.testing.assert_array_equal(spa.ppf(q, delta=1), dist.ppf(q))
+    with pytest.raises(ValueError):
+        spa.ppf(q, delta=0)
+    with pytest.raises(ValueError):
+        spa.ppf(q, correction=1)
+
+
 @pytest.mark.parametrize("lam", [3, 0.5])
 def test_univariate_lattice_pmf(lam):
     spa = UnivariateSaddlePointApprox(poisson(lam))
