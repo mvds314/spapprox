@@ -2835,9 +2835,19 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     # Lattice spans of the components, see _LatticeMultivariateApprox; None for continuous
     delta = None
 
-    def cdf(self, x=None, t=None, fillna=np.nan, backend=None, delta=None, **solver_kwargs):
+    def cdf(
+        self,
+        x=None,
+        t=None,
+        fillna=np.nan,
+        backend=None,
+        delta=None,
+        tail="lower",
+        **solver_kwargs,
+    ):
         r"""
-        Saddle point approximation of the cumulative distribution function.
+        Saddle point approximation of the cumulative distribution function, or of the upper
+        orthant probability.
 
         Parameters
         ----------
@@ -2880,6 +2890,10 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             is fine for :math:`\sigma\gtrsim\delta/2`, and the lattice correction is closer
             for :math:`\sigma\lesssim\delta/4`. For a lattice variable of interest given
             other variables, see :meth:`conditional_cdf`.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`P(\mathbf{X}\leq\mathbf{x})`, or ``"upper"`` for
+            the upper orthant probability :math:`P(\mathbf{X}\geq\mathbf{x})`, see
+            :meth:`_upper_orthant`.
 
         **solver_kwargs
             Passed on to the solver of the saddle point equation.
@@ -2887,7 +2901,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         Returns
         -------
         float or array_like
-            The approximate :math:`P(\mathbf{X}\leq\mathbf{x})`, a scalar for a single point.
+            The approximate :math:`P(\mathbf{X}\leq\mathbf{x})`, or
+            :math:`P(\mathbf{X}\geq\mathbf{x})` for ``tail="upper"``, a scalar for a single
+            point.
 
         Notes
         -----
@@ -2903,6 +2919,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             and conditional inference
         """
         assert x is not None or t is not None
+        if tail == "upper":
+            return self._upper_orthant(
+                x=x, t=t, fillna=fillna, backend=backend, delta=delta, **solver_kwargs
+            )
+        if tail != "lower":
+            raise ValueError("tail must be either 'lower' or 'upper'")
         backend = self._check_cdf_backend(backend)
         delta = self._lattice_spans(delta, backend)
         if x is None:
@@ -2921,6 +2943,26 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
 
     # Backends of cdf that support lattice spans delta
     _lattice_backends = ("Kolassa", "KL")
+
+    def _upper_orthant(self, x=None, t=None, **kwargs):
+        r"""
+        Upper orthant probability :math:`P(\mathbf{X}\geq\mathbf{x})`, as the lower orthant
+        probability :math:`P(-\mathbf{X}\leq-\mathbf{x})` of :math:`-\mathbf{X}`, whose cgf is
+        :math:`K(-\mathbf{s})` with saddle point :math:`-\mathbf{t}`. Every backend of
+        :meth:`cdf` approximates a tail probability directly, which keeps its relative accuracy
+        far in the upper tail; inclusion-exclusion over lower orthants would cancel badly
+        there. For a lattice, :math:`-\mathbf{x}` lies on the lattice of
+        :math:`-\mathbf{X}`, with the same spans, so ``delta`` carries over. ``kwargs`` are
+        passed on to :meth:`cdf`.
+        """
+        if not hasattr(self, "_negated_cache"):
+            cls = (
+                BivariateSaddlePointApprox
+                if isinstance(self, BivariateSaddlePointApprox)
+                else MultivariateSaddlePointApprox
+            )
+            self._negated_cache = cls(self.cgf.ldot(-np.eye(self.dim)))
+        return self._negated_cache.cdf(x=_negate(x), t=_negate(t), **kwargs)
 
     def ppf(self, q, loc=None, scale=None, backend=None, fillna=np.nan, xtol=1e-10, **kwargs):
         r"""
@@ -2974,6 +3016,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         >>> round(approx.cdf(x=x), 6)
         0.5
         """
+        if kwargs.get("tail", "lower") != "lower":
+            raise ValueError("ppf inverts the lower orthant cdf, tail must be 'lower'")
         d = self.dim
         a = np.zeros(d) if loc is None else np.broadcast_to(np.asarray(loc, float), (d,))
         b = np.ones(d) if scale is None else np.broadcast_to(np.asarray(scale, float), (d,))
@@ -3547,10 +3591,19 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
     _cdf_backends = {"KL": "_kl_cdf", "Wang": "_wang_cdf", "Kolassa": "_kolassa_cdf"}
     _cdf_default_backend = "KL"
 
-    def cdf(self, x=None, t=None, fillna=np.nan, backend=None, delta=None, **solver_kwargs):
+    def cdf(
+        self,
+        x=None,
+        t=None,
+        fillna=np.nan,
+        backend=None,
+        delta=None,
+        tail="lower",
+        **solver_kwargs,
+    ):
         r"""
         Saddle point approximation of the cumulative distribution function in
-        the bivariate case.
+        the bivariate case, or of the upper orthant probability.
 
         Parameters
         ----------
@@ -3590,6 +3643,9 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
               :meth:`MultivariateSaddlePointApprox.cdf`.
 
             In all cases, the saddle point equation is solved at the shifted point.
+        tail : str, optional
+            ``"lower"`` (default) or ``"upper"`` for :math:`P(\mathbf{X}\geq\mathbf{x})`,
+            see :meth:`MultivariateSaddlePointApprox.cdf`.
 
         Notes
         -----
@@ -3605,7 +3661,9 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
 
         [3] Kolassa (2003) - Multivariate saddlepoint tail probability approximations
         """
-        return super().cdf(x=x, t=t, fillna=fillna, backend=backend, delta=delta, **solver_kwargs)
+        return super().cdf(
+            x=x, t=t, fillna=fillna, backend=backend, delta=delta, tail=tail, **solver_kwargs
+        )
 
     _lattice_backends = ("KL", "Wang", "Kolassa")
 
@@ -4213,6 +4271,13 @@ def _check_order(order):
     """Validate the ``order`` argument of the univariate approximations."""
     if order not in (1, 2):
         raise ValueError("order must be 1 or 2")
+
+
+def _negate(v):
+    """``-v`` for an array-like ``v``, keeping pandas containers; ``None`` stays ``None``."""
+    if v is None or isinstance(v, (np.ndarray, pd.Series, pd.DataFrame)):
+        return v if v is None else -v
+    return -np.asarray(v, dtype=float)
 
 
 def _check_correction(correction, delta):

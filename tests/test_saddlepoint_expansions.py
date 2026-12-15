@@ -171,7 +171,6 @@ def test_orthant_lower(cgf, x, expected):
 def test_orthant_upper(cgf, x, expected):
     # P(X >= x) = P(-X <= -x); inclusion-exclusion over lower orthants would cancel badly
     d = len(x)
-    cgf = cgf.ldot(-np.eye(d))
     spa = BivariateSaddlePointApprox(cgf) if d == 2 else MultivariateSaddlePointApprox(cgf)
-    got = spa.cdf(x=-np.asarray(x), backend="Kolassa")
+    got = spa.cdf(x=x, backend="Kolassa", tail="upper")
     assert float(np.squeeze(got)) == pytest.approx(expected, rel=RTOL)
