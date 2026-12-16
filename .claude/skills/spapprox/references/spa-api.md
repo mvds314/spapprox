@@ -525,3 +525,11 @@ is meant for further algebra (sums, means, compound sums).
 - `from_compound(count, severity, p0=None)`: atom `p0 = P(N = 0)` at 0 plus
   `compound(..., given_positive=True)`. Near zero this fixes a ~20% cdf error of the plain
   approximation at mean count 1.
+- `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)`: the bootstrap distribution of
+  the mean with one outlier `x_j` (Kuonen 2001, section 5.2). Component `r` has cgf
+  `r x_j t / n + (n - r) K_{-j}(t / n)`, weight `Binom(r; n, 1/n)`; `r = n` is an atom at
+  `x_j`. Keeps `r` until `P(f_j* > r) < tail_tol` and renormalizes: Kuonen's truncation at
+  `r ~ 4` with renormalized weights lifts the upper tail visibly (0.9996 vs exact 0.9979 at
+  0.8 for Daniels-Young). Default `outlier` is the point farthest from the median. Against
+  exact enumeration (`tests/test_outlier_bootstrap.py`) the cdf error is below 1e-3; the
+  plain approximation is 0.025 off.
