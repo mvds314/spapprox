@@ -1,0 +1,182 @@
+"""
+Tests for the equilibrium cgf, ``spa.equilibrium``, and the ruin probability in the
+Cramér-Lundberg model, ``spa.RuinProbability``.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.linalg as spl
+import scipy.optimize as spo
+
+import spapprox as spa
+from spapprox.cgf_base import has_numdifftools
+
+if has_numdifftools:
+    import numdifftools as nd
+
+
+def _hyperexponential(p, scales):
+    return spa.mixture([spa.exponential(scale=s) for s in scales], p)
+
+
+def _phase_type_psi(pi, T, lam, c, u):
+    r"""
+    Exact ruin probability for phase-type claims ``(pi, T)``, Asmussen and Albrecher (2010),
+    Corollary IX.3.1: :math:`\psi(u)=\pi_+e^{(T+t\pi_+)u}\mathbf{1}`, with
+    :math:`\pi_+=-(\lambda/c)\pi T^{-1}` and :math:`t=-T\mathbf{1}`.
+    """
+    pi, T = np.asarray(pi, dtype=float), np.asarray(T, dtype=float)
+    one = np.ones(len(pi))
+    pi_plus = -(lam / c) * pi @ np.linalg.inv(T)
+    Q = T + np.outer(-T @ one, pi_plus)
+    return np.array([pi_plus @ spl.expm(Q * uu) @ one for uu in np.atleast_1d(u)])
+
+
+# ---------------------------------------------------------------------------------------------
+# equilibrium
+# ---------------------------------------------------------------------------------------------
+
+
+T_GRID = np.array([-3.0, -0.5, -0.03, -1e-3, 0.0, 1e-3, 0.024, 0.026, 0.1, 0.3, 0.45])
+
+
+@pytest.mark.parametrize("scale", [0.5, 2.0])
+def test_equilibrium_exponential_is_exponential(scale):
+    e = spa.exponential(scale=scale)
+    q = spa.equilibrium(e)
+    t = T_GRID / scale
+    for name in ("K", "dK", "d2K", "d3K"):
+        np.testing.assert_allclose(getattr(q, name)(t), getattr(e, name)(t), rtol=1e-8, atol=1e-14)
+    assert q.domain.l == pytest.approx(1 / scale)
+
+
+def test_equilibrium_gamma2_is_mixture():
+    # the equilibrium distribution of a gamma(2, s) is the mixture of gamma(1, s) and gamma(2, s)
+    g = spa.gamma(a=2, scale=1.5)
+    q = spa.equilibrium(g)
+    m = spa.mixture([spa.gamma(a=1, scale=1.5), spa.gamma(a=2, scale=1.5)], [0.5, 0.5])
+    t = np.linspace(-2, 0.6, 27)
+    for name in ("K", "dK", "d2K", "d3K", "d4K"):
+        np.testing.assert_allclose(getattr(q, name)(t), getattr(m, name)(t), rtol=1e-8, atol=1e-12)
+    for name in ("dK0", "d2K0", "d3K0", "d4K0"):
+        assert getattr(q, name) == pytest.approx(getattr(m, name), rel=1e-8)
+
+
+def test_equilibrium_moments():
+    # E X_e^k = E Y^(k+1) / ((k + 1) mu); for a gamma(a, s), E Y^k = s^k a (a+1) ... (a+k-1)
+    a, s = 3.0, 0.7
+    q = spa.equilibrium(spa.gamma(a=a, scale=s))
+    raw = [s**k * np.prod(a + np.arange(k)) for k in range(1, 5)]
+    mu = raw[0]
+    m1, m2, m3 = (raw[k] / ((k + 1) * mu) for k in (1, 2, 3))
+    assert q.dK0 == pytest.approx(m1, rel=1e-10)
+    assert q.d2K0 == pytest.approx(m2 - m1**2, rel=1e-10)
+    assert q.d3K0 == pytest.approx(m3 - 3 * m2 * m1 + 2 * m1**3, rel=1e-10)
+
+
+def test_equilibrium_continuous_at_switch():
+    # the quadrature is used for |t| < h = 0.05 / sd, the recursion beyond
+    g = spa.gamma(a=2, scale=1.5)
+    q = spa.equilibrium(g)
+    h = 0.05 / np.sqrt(float(g.d2K0))
+    for sign in (1, -1):
+        for name in ("K", "dK", "d2K", "d3K"):
+            f = getattr(q, name)
+            lo, hi = f(sign * h * (1 - 1e-9)), f(sign * h * (1 + 1e-9))
+            assert lo == pytest.approx(hi, rel=1e-8)
+
+
+@pytest.mark.skipif(not has_numdifftools, reason="No numdifftools")
+def test_equilibrium_derivatives_numerical():
+    q = spa.equilibrium(_hyperexponential([0.6, 0.4], [1.0, 4.0]))
+    for t in (-1.0, -0.02, 0.0, 0.01, 0.1, 0.2):
+        assert q.dK(t) == pytest.approx(nd.Derivative(q.K)(t), rel=1e-6)
+        assert q.d2K(t) == pytest.approx(nd.Derivative(q.dK)(t), rel=1e-6)
+        assert q.d3K(t) == pytest.approx(nd.Derivative(q.d2K)(t), rel=1e-6)
+
+
+def test_equilibrium_validation():
+    with pytest.raises(ValueError, match="positive mean"):
+        spa.equilibrium(spa.norm())
+    with pytest.raises(TypeError):
+        spa.equilibrium(spa.multivariate_norm(dim=2))
+
+
+def test_equilibrium_pandas():
+    q = spa.equilibrium(spa.exponential(scale=2))
+    t = pd.Series([-0.1, 0.0, 0.1])
+    out = q.K(t)
+    assert isinstance(out, pd.Series)
+
+
+# ---------------------------------------------------------------------------------------------
+# RuinProbability
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rho, mu", [(0.7, 2.0), (0.3, 1.0), (0.95, 1.0)])
+def test_ruin_exponential(rho, mu):
+    lam, c = rho, mu
+    ruin = spa.RuinProbability(spa.exponential(scale=mu), intensity=lam, premium=c)
+    R = (1 - rho) / mu
+    u = np.array([0.0, 0.5, 1, 2, 5, 10, 20, 40]) / R * 0.15
+    exact = rho * np.exp(-R * u)
+    np.testing.assert_allclose(ruin.psi(u), exact, rtol=2e-2)
+    assert ruin.adjustment_coefficient == pytest.approx(R, rel=1e-12)
+    assert ruin.lundberg_constant == pytest.approx(rho, rel=1e-10)
+    np.testing.assert_allclose(ruin.lundberg(u), exact, rtol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "claims, pi, T",
+    [
+        pytest.param(
+            _hyperexponential([0.6, 0.4], [1.0, 4.0]),
+            [0.6, 0.4],
+            [[-1.0, 0.0], [0.0, -0.25]],
+            id="hyperexponential",
+        ),
+        pytest.param(
+            spa.gamma(a=2, scale=1.5),
+            [1.0, 0.0],
+            [[-1 / 1.5, 1 / 1.5], [0.0, -1 / 1.5]],
+            id="erlang2",
+        ),
+    ],
+)
+def test_ruin_phase_type(claims, pi, T):
+    mu = float(claims.dK0)
+    lam, c = 1.0, 1.25 * mu  # rho = 0.8
+    ruin = spa.RuinProbability(claims, intensity=lam, premium=c)
+    R = ruin.adjustment_coefficient
+    u = np.array([0.0, 0.1, 0.5, 1, 2, 5, 10, 20, 40]) / R * 0.15
+    exact = _phase_type_psi(pi, T, lam, c, u)
+    assert exact[0] == pytest.approx(0.8)
+    np.testing.assert_allclose(ruin.psi(u), exact, rtol=2e-2)
+    # the Cramér-Lundberg approximation is exact in the limit
+    assert ruin.lundberg(u[-1]) == pytest.approx(exact[-1], rel=1e-6)
+
+
+def test_ruin_adjustment_coefficient_brentq():
+    claims = _hyperexponential([0.6, 0.4], [1.0, 4.0])
+    lam, c = 1.0, 2.5
+    ruin = spa.RuinProbability(claims, intensity=lam, premium=c)
+
+    def f(r):
+        return lam * np.expm1(float(claims.K(r))) - c * r
+
+    R = spo.brentq(f, 1e-6, 0.25 - 1e-9)
+    assert ruin.adjustment_coefficient == pytest.approx(R, rel=1e-10)
+
+
+def test_ruin_edge_cases():
+    ruin = spa.RuinProbability(spa.exponential(scale=2), intensity=0.7, premium=2)
+    assert ruin.psi(0.0) == 0.7
+    assert ruin.psi(-1.0) == 1.0
+    out = ruin.psi(pd.Series([0.0, 1.0, 5.0]))
+    assert isinstance(out, pd.Series)
+    with pytest.raises(ValueError, match="Ruin is certain"):
+        spa.RuinProbability(spa.exponential(scale=2), intensity=1.0, premium=2)
+    with pytest.raises(ValueError, match="positive"):
+        spa.RuinProbability(spa.exponential(scale=2), intensity=-1.0, premium=2)

@@ -134,12 +134,17 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
   of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
   number of times the outlier is resampled, so the bumps of the distribution survive.
+- **Ruin probabilities:** `RuinProbability(claims, intensity, premium)` gives the
+  infinite-horizon ruin probability `psi(u)` in the Cramér-Lundberg model, from the compound
+  geometric (Pollaczek-Khinchine) representation with `equilibrium(claims)`, the cgf of the
+  integrated tail distribution. Also the adjustment coefficient and the Cramér-Lundberg
+  approximation.
 
 ### Available cgfs
 
 | Univariate | Multivariate | Transformations |
 |---|---|---|
-| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums) |
+| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution) |
 
 Any other cgf can be supplied directly with `UnivariateCumulantGeneratingFunction` or
 `MultivariateCumulantGeneratingFunction`. Derivatives you do not supply are computed
@@ -215,6 +220,7 @@ needs `statsmodels`.
 | [`example_expected_shortfall.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_expected_shortfall.py) | partial expectation and expected shortfall of a quadratic portfolio with one risk factor, against exact values (Broda and Paolella, 2012) |
 | [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor (Kwok and Zheng, 2018) |
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
+| [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value |
 | [`example_mixture.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_mixture.py) | a two-regime mixture: one day by mixing component approximations, the mean of 20 days with the mixture cgf |
 | [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |

@@ -1,6 +1,6 @@
 # Plan: ruin probabilities in the Cramér-Lundberg model
 
-Status: plan. Builds on `docs/mixture_compound_plan.md` (`compound`,
+Status: done (steps 1-4), branch `feature/ruin-probability`; "Later" is open. Builds on `docs/mixture_compound_plan.md` (`compound`,
 `MixtureSaddlePointApprox.from_compound`).
 
 Goal: the infinite-horizon ruin probability `psi(u)` of an insurer with initial capital `u`,
@@ -57,6 +57,8 @@ Prototype (exponential claims, `rho = 0.7`, `mu = 2`, the existing code with
   `g^(k)(t) = int_0^1 s^k M^(k+1)(s t) ds`, Gauss-Legendre with 20 nodes; `M` is analytic
   there. That gives `K_e`, `K_e'`, `K_e''` and `K_e'''` (needs `M''''`, i.e. `d3K` of the
   claims). `K_e''''` falls back to the class's difference of `d3K` (`_d4K_from_d3K`).
+  Correction while implementing: `K_e'''` needs `M''''`, i.e. `d4K` of the claims, not `d3K`.
+  The closed-form cumulants at zero are unnecessary: the quadrature is exact at `t = 0`.
 - Cumulants at zero in closed form from the raw moments of `Y`:
   `E X_e^k = E Y^(k+1) / ((k + 1) mu)`.
 - Domain: that of the claims, in `t` units. Requires `E Y > 0`; the nonnegativity of `Y` is

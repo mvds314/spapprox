@@ -533,3 +533,16 @@ is meant for further algebra (sums, means, compound sums).
   0.8 for Daniels-Young). Default `outlier` is the point farthest from the median. Against
   exact enumeration (`tests/test_outlier_bootstrap.py`) the cdf error is below 1e-3; the
   plain approximation is 0.025 off.
+
+## RuinProbability
+
+`RuinProbability(claims, intensity, premium)`: Pollaczek-Khinchine, `psi(u) = P(Z > u)`, `Z` a
+geometric sum (`negative_binomial(1, 1 - rho)`) of `equilibrium(claims)`. Holds
+`approx = UnivariateSaddlePointApprox(compound(count, eq, given_positive=True, p0=1 - rho))`;
+`psi(u)` is `rho (1 - approx.cdf(u))`, `rho` at `u = 0`, 1 below; `**kwargs` go to `cdf`
+(`order=2` helps). `adjustment_coefficient` reads the upper bound of the compound domain and
+checks `lam (M(R) - 1) = c R`, else `nan`. `lundberg_constant` is
+`(c - lam mu) / (lam M'(R) - c)`. Accuracy (`tests/test_ruin.py`, exact phase-type
+references): ~1-2% relative error up to `psi` ~ 1e-5; the first-order error grows slowly with
+`u`, the second-order one stays below 1%. `rho >= 1` raises. Plan:
+`docs/ruin_probability_plan.md`.
