@@ -48,6 +48,7 @@ import numpy as np
 import pandas as pd
 import scipy as sp
 import scipy.optimize as spo
+from scipy.special import logsumexp
 
 try:
     with warnings.catch_warnings():
@@ -1244,6 +1245,80 @@ def _domain_in_t_units(cgf):
     if isinstance(cgf, UnivariateCumulantGeneratingFunction):
         return cgf.domain.mul(1 / cgf.scale)
     return cgf.domain.ldotinv(cgf.scale_mat.T)
+
+
+def _mixture_terms(cgfs, logp, t, order):
+    r"""
+    The mixture cgf :math:`K(t)=\log\sum_i p_i e^{K_i(t)}` and its derivatives up to
+    ``order`` (at most 4), as a list ``[K, K', ...]`` of arrays of the shape of ``t``.
+
+    With the tilted mixing weights :math:`w_i(t)=p_ie^{K_i(t)-K(t)}` and
+    :math:`d_i=K_i'(t)-K'(t)`, the law of total cumulance gives
+    :math:`K'=\sum_iw_iK_i'`, :math:`K''=\sum_iw_i(K_i''+d_i^2)`,
+    :math:`K'''=\sum_iw_i(K_i'''+3K_i''d_i+d_i^3)` and
+    :math:`K''''=\sum_iw_i(K_i''''+3K_i''^2+4K_i'''d_i+6K_i''d_i^2+d_i^4)-3K''^2`. The centred
+    form avoids the cancellation of the raw moments.
+    """
+    t = np.asarray(t, dtype=float)
+
+    def stack(name):
+        return np.stack([np.asarray(getattr(c, name)(t), dtype=float) for c in cgfs])
+
+    a = logp.reshape((-1,) + (1,) * t.ndim) + stack("K")
+    K = logsumexp(a, axis=0)
+    out = [K]
+    if order == 0:
+        return out
+    w = np.exp(a - K)
+    d1 = stack("dK")
+    k1 = np.sum(w * d1, axis=0)
+    out.append(k1)
+    if order == 1:
+        return out
+    d = d1 - k1
+    d2 = stack("d2K")
+    k2 = np.sum(w * (d2 + d**2), axis=0)
+    out.append(k2)
+    if order == 2:
+        return out
+    d3 = stack("d3K")
+    out.append(np.sum(w * (d3 + 3 * d2 * d + d**3), axis=0))
+    if order == 3:
+        return out
+    d4 = stack("d4K")
+    k4 = np.sum(w * (d4 + 3 * d2**2 + 4 * d3 * d + 6 * d2 * d**2 + d**4), axis=0) - 3 * k2**2
+    out.append(k4)
+    return out
+
+
+def _mixture(cgfs, weights):
+    r"""
+    Cumulant generating function of a finite mixture, see :func:`spapprox.mixture`.
+    """
+    cgfs = list(cgfs)
+    if len(cgfs) == 0:
+        raise ValueError("A mixture needs at least one component")
+    if not all(isinstance(c, UnivariateCumulantGeneratingFunction) for c in cgfs):
+        raise TypeError("Mixture components should be UnivariateCumulantGeneratingFunction")
+    weights = np.asarray(weights, dtype=float)
+    if weights.shape != (len(cgfs),):
+        raise ValueError("There should be one weight per component")
+    if not np.all(np.isfinite(weights)) or np.any(weights <= 0):
+        raise ValueError("Mixture weights should be positive")
+    if not np.isclose(weights.sum(), 1, rtol=0, atol=1e-8):
+        raise ValueError("Mixture weights should sum to one")
+    logp = np.log(weights / weights.sum())
+    domain = _domain_in_t_units(cgfs[0])
+    for c in cgfs[1:]:
+        domain = domain.intersect(_domain_in_t_units(c))
+    return UnivariateCumulantGeneratingFunction(
+        lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 0)[0],
+        dK=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 1)[1],
+        d2K=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 2)[2],
+        d3K=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 3)[3],
+        d4K=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 4)[4],
+        domain=domain,
+    )
 
 
 class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):

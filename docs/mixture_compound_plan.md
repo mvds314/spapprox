@@ -1,6 +1,6 @@
 # Plan: mixtures and compound (random) sums
 
-Status: plan, nothing implemented yet. Branch `feature/mixture-compound`.
+Status: step 1 done (`spa.mixture`, `tests/test_mixture.py`). Branch `feature/mixture-compound`.
 
 Goal: two new cgf combinators next to `+` and `ldot` in `cgf_base.py`,
 
@@ -170,8 +170,13 @@ Not a `SaddlePointApprox` subclass, as with `RatioSaddlePointApprox`: there is n
 - Heavy-tailed severities (lognormal, Pareto) have no cgf for `t > 0`; out of reach of the
   plain saddle point method.
 
-## Open questions
+## Decisions
 
-1. Is one PR for steps 1 to 4 right, or should step 3 (mixing approximations) be its own PR?
-2. Naming: `mixture` / `compound` as classmethod plus factory, or factories only?
-3. Should `compound` require `N` to have `loc=0, scale=1`?
+1. One PR for steps 1 to 4.
+2. Factories only: `spa.mixture`, `spa.compound`, `spa.compound_poisson`. The math lives in
+   `cgf_base.py` as module-level functions beside the algebra; the factories in `cgfs.py`
+   call them. No classmethod or method on the cgf classes.
+3. No restriction on the count's `loc`/`scale`: `K_N(K_Y(t))` is exact for any count with
+   values in `{0, 1, 2, ...}` (e.g. `N + 1`, `2N`). The count's domain goes through its scale,
+   as in `add`, and `p0 = lim_{u -> -inf} exp(K_N(u))` is right for shifted counts too. A
+   non-integer count gives a meaningless result; the docstring says so, nothing checks it.
