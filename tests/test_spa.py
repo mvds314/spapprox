@@ -615,6 +615,49 @@ def test_univariate_lattice_cdf_first_correction():
         spa5.cdf(np.arange(5), delta=1, correction=3)
 
 
+@pytest.mark.parametrize("correction", [1, 2])
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize(
+    "cgf, span",
+    [
+        (lambda: poisson(3), 1),
+        (lambda: poisson(0.5), 1),
+        (lambda: binomial(10, 0.3), 1),
+        (lambda: 2 * poisson(3), 2),
+        (lambda: poisson(3) + 0.5, 1),  # lattice 0.5, 1.5, ...
+        (lambda: poisson(3) + -1 * poisson(2), 1),  # Skellam: unbounded both ways
+    ],
+)
+def test_univariate_lattice_ppf(cgf, span, order, correction):
+    spa = UnivariateSaddlePointApprox(cgf())
+    lower, upper = spa.support()
+    origin = lower if np.isfinite(lower) else 0.0
+    q = np.array([0.001, 0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99, 0.999])
+    kw = {"delta": span, "correction": correction, "order": order}
+    x = spa.ppf(q, **kw)
+    # on the lattice
+    np.testing.assert_allclose((x - origin) / span, np.round((x - origin) / span), atol=1e-12)
+    # the smallest lattice point with cdf >= q
+    assert np.all(np.nan_to_num(spa.cdf(x, **kw), nan=1.0) >= q)
+    below = x - span
+    cdf_below = np.where(below < lower, 0.0, spa.cdf(below, **kw))
+    assert np.all(cdf_below < q)
+    # a scalar q gives a scalar
+    assert spa.ppf(0.5, **kw) == x[4]
+    np.testing.assert_allclose(spa.ppf(np.array([0.0, 0.5, 1.0]), **kw), [lower, x[4], upper])
+
+
+def test_univariate_lattice_ppf_matches_exact():
+    q = np.array([0.01, 0.2, 0.5, 0.8, 0.99])
+    for cgf, dist in [(poisson(3), sps.poisson(3)), (binomial(10, 0.3), sps.binom(10, 0.3))]:
+        spa = UnivariateSaddlePointApprox(cgf)
+        np.testing.assert_array_equal(spa.ppf(q, delta=1), dist.ppf(q))
+    with pytest.raises(ValueError):
+        spa.ppf(q, delta=0)
+    with pytest.raises(ValueError):
+        spa.ppf(q, correction=1)
+
+
 @pytest.mark.parametrize("lam", [3, 0.5])
 def test_univariate_lattice_pmf(lam):
     spa = UnivariateSaddlePointApprox(poisson(lam))
@@ -1298,6 +1341,42 @@ def test_mvar_lattice_cdf_kolassa_2003_boole():
             neg = MultivariateSaddlePointApprox(cgf.ldot(-np.eye(3)[list(A)]))
             boole += (-1) ** (r + 1) * neg.cdf(x=-c[list(A)], delta=1)
     assert boole == pytest.approx(0.01709, abs=5e-6)
+
+
+@pytest.mark.parametrize(
+    "make, backend, delta",
+    [
+        (lambda: MultivariateSaddlePointApprox(bivariate_gamma(a=[1.0, 2.0, 2.0])), "Kolassa",
+         None),
+        (lambda: BivariateSaddlePointApprox(bivariate_gamma(a=[1.0, 2.0, 2.0])), "KL", None),
+        (lambda: BivariateSaddlePointApprox(bivariate_gamma(a=[1.0, 2.0, 2.0])), "Wang", None),
+        (lambda: MultivariateSaddlePointApprox(_poisson_sum([1.0, 2.0, 3.0], np.eye(3))),
+         "Kolassa", 1),
+        (lambda: BivariateSaddlePointApprox(_poisson_sum([1.0, 2.0, 3.0], [[1, 0], [0, 1], [1, 1]])),
+         "KL", 1),
+    ],
+)
+def test_mvar_cdf_upper_tail(make, backend, delta):
+    # P(X >= x) is P(-X <= -x), with saddle point -t
+    spa = make()
+    d = spa.dim
+    neg = type(spa)(spa.cgf.ldot(-np.eye(d)))
+    x = np.array([4.0, 5.0, 6.0][:d]) if delta is None else np.array([3.0, 4.0, 5.0][:d])
+    expected = neg.cdf(x=-x, backend=backend, delta=delta)
+    got = spa.cdf(x=x, backend=backend, delta=delta, tail="upper")
+    assert got == pytest.approx(expected, rel=1e-12)
+    assert 0 < got < 1
+    if delta is None:
+        t = spa.cgf.dK_inv(x)
+        assert spa.cdf(t=t, backend=backend, tail="upper") == pytest.approx(got, rel=1e-8)
+    # lists and pandas round-trip
+    assert spa.cdf(x=list(x), backend=backend, delta=delta, tail="upper") == got
+    df = pd.DataFrame([x, x + 1], index=["a", "b"])
+    y = spa.cdf(x=df, backend=backend, delta=delta, tail="upper")
+    assert list(y.index) == ["a", "b"]
+    assert y["a"] == pytest.approx(got, rel=1e-12)
+    with pytest.raises(ValueError, match="tail"):
+        spa.cdf(x=x, tail="both")
 
 
 def test_mvar_lattice_cdf_input_validation():
