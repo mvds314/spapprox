@@ -1,6 +1,7 @@
 # Plan: CreditRisk+, Gordy's expected shortfall, and the rest of Kwok's chapter 5
 
-Status: plan. Builds on `docs/mixture_compound_plan.md` (`compound`) and
+Status: done (steps 1-5, branch `feature/creditrisk-plus`), with corrections, see "Outcome" at
+the end; "Later" is open. Builds on `docs/mixture_compound_plan.md` (`compound`) and
 `docs/expected_shortfall_plan.md`, whose "Open" list this plan picks up.
 
 Goal: the loss distribution of a CreditRisk+ portfolio from its cgf, with VaR and expected
@@ -136,3 +137,36 @@ lattice quantile. With Gordy's form, `E[L 1{L >= v}] = mu P(L~ >= v)`, the latti
   the derivative of `K` in the exposure of obligor `i`. Overlaps with the TODO item on ES
   contributions (`docs/second_order_followups_plan.md`).
 - Compound gamma sector factors (Ebmeyer, 2005), sector correlation (Giese, 2003).
+
+## Outcome
+
+Built as planned: `spa.discrete` (shares its code with `univariate_empirical`),
+`spa.creditrisk_plus`, `spa.size_biased`, and `expected_shortfall(backend="Gordy", delta=None,
+correction=None)` with the coherent lattice ES; tests in `tests/test_creditrisk_plus.py`, the new
+`examples/example_creditrisk_plus.py`, and Table 5.2 in `examples/example_credit_portfolio_es.py`.
+Corrections to the plan above:
+
+- **The sign in (5.23).** The coherent ES of Acerbi and Tasche is
+  `(E[L 1{L >= v}] - v (q - P(L < v))) / (1 - q)`, with a minus: it must run from
+  `E[L | L >= v]` at `q = P(L < v)` to `E[L | L > v]` at `q = P(L <= v)`. The plan had a plus,
+  and so had the exact column of `example_credit_portfolio_es.py` (Table 5.1), which made its ES
+  fall as `q` rose for a Poisson. With the sign fixed the saddle point ES of Table 5.1 is within
+  0.2% of the exact coherent ES at all three levels (before: "between two exact columns 0.5-4%
+  apart"). `MixtureSaddlePointApprox.expected_shortfall` had it right.
+- **`Q_m`.** With the intensity `p_i (w_i0 + sum_m w_im X_m / nu_m)`, the gamma mixing gives
+  `Q_m = s_m^2 mu_m / (1 + s_m^2 mu_m)`, `s_m^2 = sigma_m^2 / nu_m^2`, and `alpha_m = 1 / s_m^2`,
+  not `sigma_m^2 / (sigma_m^2 + nu_m)`; the FFT reference and the cumulants confirm it. Only the
+  relative variance matters, so `sector_mean` only rescales `sector_var`. `pd` must lie in
+  [0, 1].
+- **Table 5.2 is not reproduced to 1e-3, and should not be.** The exact values (one obligor at a
+  time per Gauss-Hermite node) are VaR 2082, 1429, 1126 and coherent ES 2432.87, 1828.42,
+  1544.79. The saddle point gives 2082.00, 1428.92, 1126.16 and 2432.73, 1828.41, 1544.84: within
+  0.01%. Kwok and Zheng's (5.32)/(5.33), and their Monte Carlo column, are up to 0.2% lower
+  (ES 2427.47 at 99%). The slow test checks the exact values to 2e-4 and the table to 3e-3.
+- **Accuracy on CreditRisk+ portfolios.** With exposures 1 to 20 the exact pmf ripples, and the
+  lattice tail probability is 2-5% off in the body, 2-3% in the tail (order 2: up to 1.5%). On
+  the example's portfolio the first-order lattice VaR is one unit low at 95% and 99%, where the
+  exact tail sits only 1.2-1.4% above `1 - q`; order 2 gets it right. Gordy's lattice ES is
+  0.9-1.4% high (order 2: 0.1-0.8%), while the continuous BW and order-2 Martin ES are within
+  0.3% there. On a Poisson, Gordy's lattice ES is within 5e-4 (order 2: 5e-5).
+- Not done: the Panjer failure mode in the example (optional in step 5).

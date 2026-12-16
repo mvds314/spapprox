@@ -92,6 +92,7 @@ from .cgf_base import (
     _ruin_kappa,
     _ruin_maximum_cgf,
     _ruin_time_cgf,
+    _size_biased,
 )
 from .domain import Domain
 from .kl import _kl_cdf as _kl_cdf_general
@@ -1331,6 +1332,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         t0=None,
         ttol=1e-4,
         order=1,
+        delta=None,
+        correction=None,
         **kwargs,
     ):
         r"""
@@ -1349,6 +1352,28 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         quantile is :meth:`ppf`, the tail expectation :meth:`partial_expectation`, both with
         the saddle point of the quantile, so no extra root finding is needed.
 
+        ``backend="Gordy"`` instead writes the tail expectation of a nonnegative loss as a
+        tail probability of its size-biased version :math:`\tilde X`, see
+        :func:`~spapprox.size_biased`: :math:`\mathbb{E}[X1_{X>x}]=\mu P(\tilde X>x)`, so
+
+        .. math::
+            \text{ES}_q = \frac{\mu}{1-q}P(\tilde X>\text{VaR}_q),
+
+        Gordy (2004), Kwok and Zheng (2018), (5.33). The tail probability is the
+        Lugannani-Rice cdf of :math:`\tilde X`, at the cost of one more saddle point. Being a
+        tail probability, it also works for a lattice loss: with ``delta``, :math:`\text{VaR}_q`
+        is the lattice quantile :math:`v` of :meth:`ppf` and the expected shortfall is the
+        coherent one of Acerbi and Tasche (2002), Kwok and Zheng (2018), (5.23),
+
+        .. math::
+            \text{ES}_q = \frac{\mathbb{E}[X1_{X\geq v}]-v\big(q-P(X<v)\big)}{1-q},
+            \qquad \mathbb{E}[X1_{X\geq v}]=\mu P(\tilde X\geq v),
+
+        with both probabilities from the lattice cdf. The correction term removes the part of
+        the atom at :math:`v` that lies below level :math:`q`: the expected shortfall runs from
+        :math:`\mathbb{E}[X\mid X\geq v]` at :math:`q=P(X<v)` to
+        :math:`\mathbb{E}[X\mid X>v]` at :math:`q=P(X\leq v)`. Only for ``tail="upper"``.
+
         Parameters
         ----------
         q : array_like
@@ -1356,13 +1381,19 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         tail : str, optional
             ``"upper"`` (default) or ``"lower"``, see above.
         backend : str, optional
-            ``"Martin"`` (default) or ``"BW"``, see :meth:`partial_expectation`.
+            ``"Martin"`` (default) or ``"BW"``, see :meth:`partial_expectation`, or
+            ``"Gordy"``, see above.
         fillna : float, optional
             The value to replace NaNs with.
         order : int, optional
             1 (default), or 2 for the second-order partial expectation and quantile, see
             :meth:`partial_expectation` and :meth:`cdf`. Order 2 requires
-            ``backend="Martin"``.
+            ``backend="Martin"`` or ``"Gordy"``.
+        delta : float, optional
+            Span of a lattice loss, only with ``backend="Gordy"``, see above. The lattice is
+            assumed to contain the lower bound of the support, as in :meth:`ppf`.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``, see :meth:`cdf`.
         t0, ttol, **kwargs
             Passed on to the quantile solver, see :meth:`ppf`.
 
@@ -1380,16 +1411,71 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
             Section 5.2.
+
+        [4] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.),
+            CreditRisk+ in the Banking Industry.
+
+        [5] Acerbi, Tasche (2002) - On the coherence of expected shortfall. Journal of Banking
+            & Finance.
         """
         if not np.all((0 < q) & (q < 1)):
             raise ValueError("q must lie strictly between 0 and 1")
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend == "Gordy":
+            if tail != "upper":
+                raise ValueError("backend='Gordy' requires tail='upper'")
+            _check_order(order)
+            return self._expected_shortfall_gordy(
+                q, fillna, t0, ttol, order, delta, correction, **kwargs
+            )
+        if delta is not None or correction is not None:
+            raise ValueError("delta and correction require backend='Gordy'")
         _check_pe_options(backend, order)
         t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
         pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order)
         y = pe / (1 - q) if tail == "upper" else pe / q
         return np.where(np.isnan(y), fillna, y)
+
+    @property
+    def _size_biased_approx(self):
+        """The approximation of the size-biased variable, see :func:`~spapprox.size_biased`."""
+        if not hasattr(self, "_size_biased_approx_cache"):
+            self._size_biased_approx_cache = UnivariateSaddlePointApprox(_size_biased(self.cgf))
+        return self._size_biased_approx_cache
+
+    def _expected_shortfall_gordy(self, q, fillna, t0, ttol, order, delta, correction, **kwargs):
+        r"""
+        Expected shortfall of a nonnegative loss from the tail probability of its size-biased
+        version, see :meth:`expected_shortfall`.
+        """
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        mu = float(self.cgf.dK0)
+        sb = self._size_biased_approx  # raises for a nonpositive mean
+        q = np.asanyarray(q, dtype=float)
+        with np.errstate(all="ignore"):
+            if delta is None:
+                t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+                var = np.asanyarray(self.cgf.dK(t), dtype=float)
+                tail = 1 - np.asanyarray(sb.cdf(x=var, order=order), dtype=float)
+                y = mu * tail / (1 - q)
+            else:
+                lattice = {"delta": delta, "correction": correction, "order": order}
+                var = np.asanyarray(self.ppf(q, t0=t0, ttol=ttol, **lattice, **kwargs))
+                below = np.atleast_1d(var - delta)
+                # Below the support P(X < v) = 0 and P(X~ >= v) = 1; the cdfs may fail there
+                inside = below >= self.support()[0]
+                F, tail = np.zeros(below.shape), np.ones(below.shape)
+                if np.any(inside):
+                    xb = below[inside]
+                    F[inside] = np.asanyarray(self.cdf(x=xb, **lattice), dtype=float)
+                    tail[inside] = 1 - np.asanyarray(sb.cdf(x=xb, **lattice), dtype=float)
+                F, tail = F.reshape(np.shape(var)), tail.reshape(np.shape(var))
+                y = (mu * tail - var * (q - F)) / (1 - q)
+        return np.where(np.isnan(y), fillna, y)
+
 
     def support(self):
         r"""
