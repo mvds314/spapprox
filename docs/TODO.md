@@ -1260,14 +1260,19 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           data: his Great Barrier Reef subsample is not listed) and expected shortfall
           (`expected_shortfall`); open: section 3.5.2 (test for linearity)
     - [ ] Imhof's exact method as a public function (now `tests/quadratic_form_data.py`)
-  - [ ] saddlepoint mixture approximation for bootstrap distributions with an outlier
+  - [x] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per
         resample count `r` of `x_j`), the plain saddle point approximation is unimodal. Use
         `P(X* <= x) = sum_r F_s(x | f_j* = r) Binom(r; n, 1/n)`, truncated at `r ~ 4`, with `F_s` the
         saddle point cdf given `f_j* = r`. Benchmark: Daniels and Young (1991) data,
         `-0.4621, -0.4608, -0.4492, -0.3830, -0.3109, -0.2282, -0.0896, 0.0927, 0.2183, 2.0723`.
         Natural on top of a generic mixture combinator (below). Kuonen's rule of thumb: the plain
-        approximation fails beyond the boxplot fence at about 3 IQR
+        approximation fails beyond the boxplot fence at about 3 IQR. Done:
+        `MixtureSaddlePointApprox.from_bootstrap_outlier`, keeping every `r` (truncating at 4
+        and renormalizing lifts the upper tail); exact enumeration as the benchmark;
+        `examples/example_bootstrap_outlier.py`, see `docs/outlier_bootstrap_plan.md`. Open:
+    - [ ] several outliers: multinomial joint counts, one component per count vector
+    - [ ] statistics other than the mean, e.g. Huber M-estimates given the outlier count
   - [ ] studentized bootstrap distributions (chapter 6; Daniels and Young 1991; Kuonen 2001,
         Statistics and Computing; Davison and Hinkley 1997, section 9.5): the bootstrap
         distribution of `(t* - t) / v*^(1/2)` for the mean and for (studentized) Huber M-estimates,
@@ -1287,8 +1292,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `lambda (M_Y(t) - 1)`, for aggregate losses in insurance and operational risk:
         `spa.compound`, `spa.compound_poisson`, and `MixtureSaddlePointApprox.from_compound`
         for the atom at zero
-  - [ ] follow-ups: multivariate mixtures and compound sums (vector severity); the outlier
-        bootstrap mixture (above) on top of `MixtureSaddlePointApprox`
+  - [ ] follow-ups: multivariate mixtures and compound sums (vector severity). Done: the
+        outlier bootstrap mixture (above), `MixtureSaddlePointApprox.from_bootstrap_outlier`
 - [ ] extended empirical saddlepoint (Feuerverger 1989; Fasiolo, Wood, Hartig and Bravington
       2018, Electron. J. Stat. 12(1), R package `esaddle`). The empirical cgf
       `K_m(l) = log (1/m) sum_i exp(l^T s_i)` (`univariate_empirical` is the 1-d version) only has a
