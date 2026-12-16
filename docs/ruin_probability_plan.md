@@ -109,7 +109,7 @@ for steep cgfs the relative error stays bounded as `u` grows, while de Vylder's 
   3.6): the Gâteaux derivative becomes the derivative of the Lugannani-Rice formula along a
   uniform perturbation of the equilibrium distribution (Lemma 3.2). Needs `d/d eps` of `K`,
   `K'` at the saddle point; a dedicated method on the ruin class.
-- Finite-horizon ruin and ruin with diffusion (Gatto and Baumgartner, 2016): conditional
+- Done, see `docs/ruin_finite_horizon_plan.md`: finite-horizon ruin and ruin with diffusion (Gatto and Baumgartner, 2016): conditional
   saddle point approximation for the time of ruin.
 - Claims without a closed-form cgf (Weibull with shape > 1, as in Gatto's examples) need a cgf
   by quadrature, like `generalized_normal`. A `weibull` factory would be its own small PR.

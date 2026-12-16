@@ -1630,6 +1630,328 @@ def _equilibrium(cgf):
     )
 
 
+def _ruin_kappa(claims, lam, c, sigma, v, order):
+    r"""
+    :math:`\kappa(v)=\lambda(M_Y(v)-1)-cv+\sigma^2v^2/2`, the exponent of the claim surplus
+    process, and its derivatives up to ``order`` (at most 3), as a list.
+    """
+    v = np.asarray(v, dtype=float)
+    KY = np.asarray(claims.K(v), dtype=float)
+    out = [lam * np.expm1(KY) - c * v + sigma**2 * v**2 / 2]
+    if order:
+        M = np.exp(KY)
+        m = _tilted_raw_moments(claims, v, order)
+        out.append(lam * M * m[0] - c + sigma**2 * v)
+        if order >= 2:
+            out.append(lam * M * m[1] + sigma**2)
+        if order >= 3:
+            out.append(lam * M * m[2])
+    return out
+
+
+def _ruin_h(eq, lam, mu, c, sigma, v, order):
+    r"""
+    :math:`h(v)=\kappa(v)/v=\lambda\mu M_e(v)-c+\sigma^2v/2`, with :math:`M_e` the mgf of the
+    equilibrium distribution ``eq``, and its derivatives up to ``order`` (at most 3).
+    """
+    v = np.asarray(v, dtype=float)
+    Me = lam * mu * np.exp(np.asarray(eq.K(v), dtype=float))
+    out = [Me - c + sigma**2 * v / 2]
+    if order:
+        m = _tilted_raw_moments(eq, v, order)
+        out.append(Me * m[0] + sigma**2 / 2)
+        out.extend(Me * mk for mk in m[1:])
+    return out
+
+
+def _divided_difference(f, b, r, width):
+    r"""
+    The divided difference :math:`D=(f(b)-f(r))/(b-r)` and its partial derivatives
+    ``D, D_b, D_r, D_bb, D_br, D_rr``, with ``f(v, order)`` returning :math:`f,\ldots,f'''`.
+    Directly for :math:`|b-r|\ge` ``width``; closer, where that cancels, from
+    :math:`D=\int_0^1f'(r+s(b-r))\,ds` by Gauss-Legendre quadrature.
+    """
+    d = b - r
+    near = np.abs(d) < width
+    out = [np.full(b.shape, np.nan) for _ in range(6)]
+    if np.any(~near):
+        bf, rf = b[~near], r[~near]
+        dd = bf - rf
+        fb, fr = f(bf, 2), f(rf, 2)
+        D = (fb[0] - fr[0]) / dd
+        Db = (fb[1] - D) / dd
+        Dr = (D - fr[1]) / dd
+        vals = [D, Db, Dr, (fb[2] - 2 * Db) / dd, (Db - Dr) / dd, (2 * Dr - fr[2]) / dd]
+        for o, v in zip(out, vals):
+            o[~near] = v
+    if np.any(near):
+        bn, rn = b[near], r[near]
+        s, w = _GL_S[:, None], _GL_W[:, None]
+        v = rn + s * (bn - rn)
+        fv = [x.reshape(v.shape) for x in f(v.reshape(-1), 3)]
+        vals = [
+            np.sum(w * fv[1], axis=0),
+            np.sum(w * s * fv[2], axis=0),
+            np.sum(w * (1 - s) * fv[2], axis=0),
+            np.sum(w * s**2 * fv[3], axis=0),
+            np.sum(w * s * (1 - s) * fv[3], axis=0),
+            np.sum(w * (1 - s) ** 2 * fv[3], axis=0),
+        ]
+        for o, val in zip(out, vals):
+            o[near] = val
+    return out
+
+
+class _RuinTimeCGF:
+    r"""
+    Pieces of the joint cgf of the time of ruin :math:`T` and the initial capital :math:`X`
+    under :math:`\nu(dt,dx)=P_x(T\in dt)\,dx`, normalized, see :func:`_ruin_time_cgf`.
+    """
+
+    def __init__(self, claims, lam, c, sigma):
+        self.claims, self.lam, self.c, self.sigma = claims, float(lam), float(c), float(sigma)
+        self.mu = float(claims.dK0)
+        self.eq = _equilibrium(claims)
+        ey2 = float(claims.d2K0) + self.mu**2
+        self.kappa1_0 = self.lam * self.mu - self.c  # kappa'(0) < 0
+        self.logC0 = np.log((self.lam * ey2 + self.sigma**2) / (2 * -self.kappa1_0))
+        self.width = 0.1 / np.sqrt(ey2)
+        dom = _domain_in_t_units(claims)
+        ub = [float(x) for x in (dom.l, dom.le) if x is not None and np.isfinite(x)]
+        self.v_max = min(ub) if ub else np.inf
+        # r* = argmin kappa, on (0, v_max): kappa' increases from kappa'(0) < 0
+        if np.isfinite(self.v_max):
+            hi = self.v_max * (1 - 1e-12)
+            k1 = float(self.kappa(hi, 1)[1])
+            if np.isfinite(k1) and k1 <= 0:
+                raise ValueError("The claims cgf is not steep: kappa' stays negative")
+        else:
+            hi = 1.0
+            while not float(self.kappa(hi, 1)[1]) > 0:
+                hi *= 2
+        lo = 0.0
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            if mid in (lo, hi):
+                break
+            k1 = self.kappa(mid, 1)[1]
+            if np.isfinite(k1) and k1 < 0:
+                lo = mid
+            else:
+                hi = mid
+        self.r_star = lo
+        self.a_max = -float(self.kappa(lo, 0)[0])
+
+    def kappa(self, v, order):
+        return _ruin_kappa(self.claims, self.lam, self.c, self.sigma, v, order)
+
+    def h(self, v, order):
+        return _ruin_h(self.eq, self.lam, self.mu, self.c, self.sigma, v, order)
+
+    def r_of(self, a):
+        r"""The smaller root of :math:`\kappa(r)=-a`, by Newton from the left; NaN for
+        :math:`a\ge a_{max}`."""
+        a = np.asarray(a, dtype=float)
+        ok = a < self.a_max
+        r = np.where(ok, -(np.abs(a) + 1) / -self.kappa1_0, np.nan)
+        for _ in range(300):
+            k0, k1 = self.kappa(np.where(ok, r, 0.0), 1)
+            step = np.where(ok, (k0 + a) / k1, 0.0)
+            r = r - step
+            if np.all(np.abs(step) <= 1e-15 * (1 + np.abs(r))):
+                break
+        return np.where(ok, np.minimum(r, self.r_star), np.nan)
+
+    def terms(self, z, order):
+        r"""``[K]``, ``[K, grad]`` or ``[K, grad, hess]`` at the points ``z[..., (a, b)]``."""
+        z = np.asarray(z, dtype=float)
+        shape = z.shape[:-1]
+        a, b = z[..., 0].reshape(-1), z[..., 1].reshape(-1)
+        r = self.r_of(a)
+        ok = np.isfinite(r) & (b < self.v_max)
+        K = np.full(a.shape, np.nan)
+        grad = np.full(a.shape + (2,), np.nan)
+        hess = np.full(a.shape + (2, 2), np.nan)
+        if np.any(ok):
+            bo, ro = b[ok], r[ok]
+            H = _divided_difference(self.h, bo, ro, self.width)
+            G = _divided_difference(self.kappa, bo, ro, self.width)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                valid = (H[0] > 0) & (G[0] < 0)
+                Kv = np.where(valid, np.log(H[0]) - np.log(-G[0]) - self.logC0, np.nan)
+                K[ok] = Kv
+                if order:
+                    k1, k2 = self.kappa(ro, 2)[1:]
+                    r1 = -1 / k1
+                    r2 = k2 * r1**3
+                    hb, hr = H[1] / H[0], H[2] / H[0]
+                    gb, gr = G[1] / G[0], G[2] / G[0]
+                    Fb, Fr = hb - gb, hr - gr
+                    g = np.stack([Fr * r1, Fb], axis=-1)
+                    grad[ok] = np.where(valid[:, None], g, np.nan)
+                    if order >= 2:
+                        Fbb = H[3] / H[0] - hb**2 - G[3] / G[0] + gb**2
+                        Fbr = H[4] / H[0] - hb * hr - G[4] / G[0] + gb * gr
+                        Frr = H[5] / H[0] - hr**2 - G[5] / G[0] + gr**2
+                        Kaa = Frr * r1**2 + Fr * r2
+                        Kab = Fbr * r1
+                        hm = np.stack([np.stack([Kaa, Kab], -1), np.stack([Kab, Fbb], -1)], -2)
+                        hess[ok] = np.where(valid[:, None, None], hm, np.nan)
+        out = [K.reshape(shape)]
+        if order:
+            out.append(grad.reshape(shape + (2,)))
+        if order >= 2:
+            out.append(hess.reshape(shape + (2, 2)))
+        return out
+
+    def _steps(self, z):
+        # finite-difference steps, well inside the distance to the bound a < a_max
+        return 1e-5 * np.array([min(1.0, max(self.a_max - z[0], 1e-12)), 1.0])
+
+    def d3K(self, z):
+        r"""Third derivative tensor by central differences of the analytic Hessian."""
+        z = np.asarray(z, dtype=float)
+        if z.ndim > 1:
+            out = np.array([self.d3K(zz) for zz in z.reshape(-1, 2)])
+            return out.reshape(z.shape[:-1] + (2, 2, 2))
+        e, E = self._steps(z), np.eye(2)
+        return np.array(
+            [
+                (self.terms(z + e[i] * E[i], 2)[2] - self.terms(z - e[i] * E[i], 2)[2]) / (2 * e[i])
+                for i in range(2)
+            ]
+        )
+
+    def d4K(self, z):
+        r"""Fourth derivative tensor by central differences of :meth:`d3K`."""
+        z = np.asarray(z, dtype=float)
+        if z.ndim > 1:
+            out = np.array([self.d4K(zz) for zz in z.reshape(-1, 2)])
+            return out.reshape(z.shape[:-1] + (2, 2, 2, 2))
+        e, E = 30 * self._steps(z), np.eye(2)
+        return np.array(
+            [(self.d3K(z + e[i] * E[i]) - self.d3K(z - e[i] * E[i])) / (2 * e[i]) for i in range(2)]
+        )
+
+    def dK_inv(self, y, max_iter=200):
+        r"""
+        The saddle point :math:`z=(a,b)` with :math:`\nabla K(z)=y`: the minimizer of the convex
+        :math:`K(z)-z\cdot y`, by damped Newton from 0, which keeps :math:`z` inside the curved
+        domain.
+        """
+        y = np.asarray(y, dtype=float)
+        if y.ndim == 2:
+            return np.array([self.dK_inv(yy, max_iter) for yy in y])
+        z = np.zeros(2)
+        phi = 0.0
+        for _ in range(max_iter):
+            _, g, H = self.terms(z, 2)
+            g = g - y
+            small = np.abs(g) <= 1e-7 * (1 + np.abs(y))
+            if np.all(np.abs(g) <= 1e-8 * (1 + np.abs(y))):
+                return z
+            try:
+                step = -np.linalg.solve(H, g)
+            except np.linalg.LinAlgError:
+                return np.full(2, np.nan)
+            if not np.all(np.isfinite(step)) or g @ step >= 0:
+                step = -g  # not a descent direction: steepest descent
+            t = 1.0
+            for _ in range(80):
+                zn = z + t * step
+                pn = float(self.terms(zn, 0)[0]) - zn @ y
+                if np.isfinite(pn) and pn <= phi + 1e-4 * t * (g @ step):
+                    break
+                t /= 2
+            else:
+                # no decrease left: rounding in K, fine if the gradient is already small
+                return z if np.all(small) else np.full(2, np.nan)
+            z, phi = zn, pn
+        return z if np.all(small) else np.full(2, np.nan)
+
+
+def _ruin_maximum_cgf(claims, lam, c, sigma):
+    r"""
+    Cumulant generating function of the maximum :math:`M` of the claim surplus process with
+    diffusion ``sigma``, :math:`E[e^{bM}]=h(0)/h(b)`, :math:`h(v)=\kappa(v)/v`, see
+    :class:`~spapprox.RuinProbability`. Its domain is :math:`b<R`, the positive root of
+    :math:`h`, found by bisection (:math:`h` increases).
+    """
+    eq = _equilibrium(claims)
+    lam, c, sigma, mu = float(lam), float(c), float(sigma), float(claims.dK0)
+
+    def h(v, order):
+        return _ruin_h(eq, lam, mu, c, sigma, v, order)
+
+    h0 = float(h(0.0, 0)[0])
+    dom = _domain_in_t_units(claims)
+    ub = [float(x) for x in (dom.l, dom.le) if x is not None and np.isfinite(x)]
+    v_max = min(ub) if ub else np.inf
+
+    def neg(v):
+        with np.errstate(all="ignore"):
+            hv = float(h(v, 0)[0])
+        return np.isfinite(hv) and hv < 0
+
+    hi = v_max * (1 - 1e-12) if np.isfinite(v_max) else 1.0
+    while not np.isfinite(v_max) and neg(hi):
+        hi *= 2
+    if neg(hi):
+        raise ValueError("No adjustment coefficient: the claims cgf is not steep")
+    lo = 0.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if mid in (lo, hi):
+            break
+        lo, hi = (mid, hi) if neg(mid) else (lo, mid)
+
+    def terms(b, order):
+        H = h(b, order)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out = [np.log(-h0) - np.log(-H[0])]
+            if order:
+                q1 = H[1] / H[0]
+                out.append(-q1)
+            if order >= 2:
+                q2 = H[2] / H[0]
+                out.append(-q2 + q1**2)
+            if order >= 3:
+                out.append(-H[3] / H[0] + 3 * q2 * q1 - 2 * q1**3)
+        return out
+
+    return UnivariateCumulantGeneratingFunction(
+        lambda b: terms(b, 0)[0],
+        dK=lambda b: terms(b, 1)[1],
+        d2K=lambda b: terms(b, 2)[2],
+        d3K=lambda b: terms(b, 3)[3],
+        domain=Domain(l=hi),
+    )
+
+
+def _ruin_time_cgf(claims, lam, c, sigma=0.0):
+    r"""
+    Joint cumulant generating function of :math:`(T,X)`, the time of ruin and the initial
+    capital, under the measure :math:`\nu(dt,dx)=P_x(T\in dt)\,dx/\int_0^\infty\psi(x)\,dx`,
+    for the Cramér-Lundberg model with intensity ``lam``, premium rate ``c`` and diffusion
+    ``sigma``. See ``docs/ruin_finite_horizon_plan.md``: with :math:`h(v)=\kappa(v)/v` and
+    :math:`r(a)` the smaller root of :math:`\kappa(r)=-a`,
+    :math:`K(a,b)=\log h[b,r]-\log(-\kappa[b,r])-\log\int\psi`. Returns the cgf and the
+    helper object.
+    """
+    rt = _RuinTimeCGF(claims, lam, c, sigma)
+    cgf = MultivariateCumulantGeneratingFunction(
+        lambda z: rt.terms(z, 0)[0],
+        dim=2,
+        dK=lambda z: rt.terms(z, 1)[1],
+        d2K=lambda z: rt.terms(z, 2)[2],
+        d3K=rt.d3K,
+        d4K=rt.d4K,
+        dK_inv=rt.dK_inv,
+        domain=Domain(l=np.array([rt.a_max, rt.v_max]), dim=2),
+    )
+    return cgf, rt
+
+
 class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
     r"""
     Class for cumulant generating function of a multivariate distribution

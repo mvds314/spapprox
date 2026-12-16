@@ -259,7 +259,9 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   `psi(u)` (Cramér-Lundberg model) as `rho (1 - F(u))`, `F` the approximation of the compound
   geometric sum of `equilibrium(claims)` given `N > 0`. `adjustment_coefficient` is the upper
   bound of that cgf's domain; `lundberg(u)` is `C exp(-R u)`; `sensitivity(u, x=None, cgf=None)`
-  is the Gâteaux derivative of `psi(u)` towards a point mass at `x` or a distribution `G`. Not a `SaddlePointApprox` subclass.
+  is the Gâteaux derivative of `psi(u)` towards a point mass at `x` or a distribution `G`.
+  `diffusion=sigma` adds a Brownian motion; `psi(u, t)` is ruin before `t`, a conditional cdf
+  of the time of ruin given the capital (`_ruin_time_cgf`; accurate only for large capital). Not a `SaddlePointApprox` subclass.
 - `RatioSaddlePointApprox(cgf, definite_pair=None)` -- ratio `X / Y` from the bivariate
   cgf of `(X, Y)`, denominator of either sign (Broda and Kan, 2016). The cdf is assembled
   from existing cdfs, `P(W<0) + P(Y<0) - 2 P(W<0, Y<0)` with `W = X - rY`; the density is
