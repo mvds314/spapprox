@@ -51,6 +51,7 @@ from .spa import (
     MultivariateSaddlePointApprox,
     RatioSaddlePointApprox,
     RuinProbability,
+    StudentizedMeanSaddlePointApprox,
     UnivariateSaddlePointApprox,
     UnivariateSaddlePointApproxMean,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "multivariate_sample_mean",
     "MultivariateCumulantGeneratingFunction",
     "MultivariateEstimatingEquationSaddlePointApprox",
+    "StudentizedMeanSaddlePointApprox",
     "MultivariateSaddlePointApprox",
     "negative_binomial",
     "noncentral_chi2",
