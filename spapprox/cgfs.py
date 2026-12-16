@@ -39,7 +39,9 @@ References
 [2] Johnson, Kotz, Balakrishnan (1994) - Continuous Univariate Distributions
 """
 
+import functools
 import itertools
+import operator
 
 import numpy as np
 from scipy.special import expit, gammaln, log_expit, log_ndtr, logsumexp, softmax
@@ -50,6 +52,7 @@ from .cgf_base import (
     _compound,
     _equilibrium,
     _mixture,
+    _size_biased,
 )
 from .domain import Domain
 from .util import type_wrapper
@@ -1801,6 +1804,128 @@ def compound_poisson(mu, severity, given_positive=False):
     return _compound(poisson(mu), severity, given_positive=given_positive, p0=p0)
 
 
+def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1):
+    r"""
+    Cumulant generating function of the portfolio loss in the CreditRisk+ model.
+
+    Obligor :math:`i` has exposure :math:`v_i` and default probability :math:`p_i`, and its
+    number of defaults is Poisson, given sector factors :math:`X_1,\ldots,X_M`, with intensity
+    :math:`p_i\big(w_{i0}+\sum_m w_{im}X_m/\nu_m\big)`. The factors are independent gamma
+    variables with means :math:`\nu_m` and variances :math:`\sigma_m^2`, the loadings
+    :math:`w_{im}\geq 0` sum to at most one, and :math:`w_{i0}=1-\sum_mw_{im}` is the
+    idiosyncratic weight. The loss is :math:`L=\sum_iv_iD_i`, with :math:`D_i` the number of
+    defaults of obligor :math:`i`. Its pgf is (Kwok and Zheng, 2018, (5.8))
+
+    .. math::
+        F(z) = e^{\mu_0(P_0(z)-1)}\prod_{m=1}^M\Big(\frac{1-Q_m}{1-Q_mP_m(z)}\Big)^{\alpha_m},
+
+    with :math:`\mu_m=\sum_iw_{im}p_i`, :math:`P_m(z)=\sum_iw_{im}p_iz^{v_i}/\mu_m`,
+    :math:`\alpha_m=\nu_m^2/\sigma_m^2` and :math:`Q_m=s_m^2\mu_m/(1+s_m^2\mu_m)`, where
+    :math:`s_m^2=\sigma_m^2/\nu_m^2`. So :math:`L` is a sum of independent compound sums: the
+    idiosyncratic part is compound Poisson with mean count :math:`\mu_0`, and sector :math:`m`
+    is a compound negative binomial (a gamma mixed Poisson) with :math:`r=\alpha_m` and
+    :math:`p=1-Q_m`, both with the :func:`discrete` severity :math:`P_m`. This factory builds
+    :math:`L` that way with :func:`compound` and :func:`compound_poisson`; the domain of each
+    sector follows from :math:`Q_mP_m(e^t)<1`. A sector with :math:`\sigma_m^2=0` is
+    Poisson.
+
+    With integer exposures, :math:`L` is a lattice variable with span
+    :math:`\gcd(v_1,\ldots,v_n)`, which should be passed as ``delta`` to the lattice cdf. Its
+    expected shortfall is best computed with ``backend="Gordy"`` of
+    :meth:`UnivariateSaddlePointApprox.expected_shortfall`, see
+    ``examples/example_creditrisk_plus.py``.
+
+    Parameters
+    ----------
+    exposures : array_like
+        The exposures :math:`v_i>0`, shape ``(n,)``, in a common loss unit.
+    pd : array_like
+        The default probabilities :math:`p_i\in[0,1]`, shape ``(n,)``.
+    loadings : array_like, optional
+        The sector loadings :math:`w_{im}\geq 0`, shape ``(n, M)``, with row sums at most one.
+        Default: no sectors, all defaults independent.
+    sector_var : array_like, optional
+        The variances :math:`\sigma_m^2\geq 0` of the sector factors, shape ``(M,)``. Required
+        with ``loadings``.
+    sector_mean : array_like, optional
+        The means :math:`\nu_m>0` of the sector factors, a scalar or shape ``(M,)``. Default
+        1. Only the relative variance :math:`\sigma_m^2/\nu_m^2` matters.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the loss :math:`L`.
+
+    Examples
+    --------
+    Three obligors in one sector, with half of their default risk idiosyncratic:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.creditrisk_plus(
+    ...     [1, 2, 3], [0.01, 0.02, 0.03], [[0.5], [0.5], [0.5]], sector_var=[2.0]
+    ... )
+    >>> round(float(cgf.dK0), 6)  # sum_i v_i p_i
+    0.14
+    >>> round(float(cgf.d2K0), 6)  # sum_i v_i^2 p_i + s^2 (sum_i w_i v_i p_i)^2
+    0.3698
+
+    References
+    ----------
+    [1] Credit Suisse First Boston (1997) - CreditRisk+: A credit risk management framework
+    [2] Gordy (2002) - Saddlepoint approximation of CreditRisk+. Journal of Banking & Finance
+    [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+        Section 5.1.1
+    """
+    v = np.asanyarray(exposures, dtype=float).ravel()
+    p = np.asanyarray(pd, dtype=float).ravel()
+    if v.shape != p.shape or v.size == 0:
+        raise ValueError("exposures and pd should be nonempty and of the same length")
+    if not (np.all(np.isfinite(v)) and np.all(v > 0)):
+        raise ValueError("exposures should be positive")
+    if not (np.all(p >= 0) and np.all(p <= 1)):
+        raise ValueError("pd should lie in [0, 1]")
+    if loadings is None:
+        if sector_var is not None:
+            raise ValueError("sector_var requires loadings")
+        W = np.zeros((v.size, 0))
+        s2 = np.zeros(0)
+    else:
+        W = np.asanyarray(loadings, dtype=float)
+        W = W.reshape(-1, 1) if W.ndim == 1 else W
+        if W.shape[0] != v.size:
+            raise ValueError(f"loadings should have {v.size} rows, got {W.shape[0]}")
+        if not (np.all(np.isfinite(W)) and np.all(W >= 0)):
+            raise ValueError("loadings should be nonnegative")
+        if sector_var is None:
+            raise ValueError("loadings require sector_var")
+        var = np.broadcast_to(np.asanyarray(sector_var, dtype=float), W.shape[1:])
+        nu = np.broadcast_to(np.asanyarray(sector_mean, dtype=float), W.shape[1:])
+        if not (np.all(np.isfinite(var)) and np.all(var >= 0)):
+            raise ValueError("sector_var should be nonnegative")
+        if not (np.all(np.isfinite(nu)) and np.all(nu > 0)):
+            raise ValueError("sector_mean should be positive")
+        s2 = var / nu**2
+    w0 = 1 - W.sum(axis=1)
+    if np.any(w0 < -1e-12):
+        raise ValueError("The loadings of each obligor should sum to at most one")
+    w0 = np.clip(w0, 0, None)
+
+    parts = []
+    for w, s2m in [(w0, 0.0)] + [(W[:, m], s2[m]) for m in range(W.shape[1])]:
+        mu = w @ p
+        if not mu > 0:
+            continue  # a sector without loading
+        severity = discrete(v, w * p / mu)
+        if s2m > 0:
+            Q = s2m * mu / (1 + s2m * mu)
+            parts.append(compound(negative_binomial(r=1 / s2m, p=1 - Q), severity))
+        else:
+            parts.append(compound_poisson(mu, severity))
+    if not parts:
+        raise ValueError("All default probabilities are zero")
+    return functools.reduce(operator.add, parts)
+
+
 def equilibrium(cgf):
     r"""
     Cumulant generating function of the equilibrium (integrated tail) distribution of a
@@ -1849,6 +1974,52 @@ def equilibrium(cgf):
     return _equilibrium(cgf)
 
 
+def size_biased(cgf):
+    r"""
+    Cumulant generating function of the size-biased distribution of a nonnegative variable
+    :math:`X` with mean :math:`\mu>0`: the distribution with density (or probability function)
+    :math:`xf(x)/\mu`. Its moment generating function is :math:`M'(t)/\mu`, so
+
+    .. math::
+        \tilde K(t) = K(t) + \log K'(t) - \log K'(0),
+
+    finite where :math:`K` is. The first three derivatives follow from those of :math:`K` up
+    to the fourth; the fourth is computed numerically from the third.
+
+    Its use is the tail expectation :math:`E[X1_{X>x}]=\mu P(\tilde X>x)`, which turns an
+    expected shortfall into a tail probability (Gordy, 2004), see
+    :meth:`UnivariateSaddlePointApprox.expected_shortfall` with ``backend="Gordy"``. Example:
+    the size-biased :math:`\text{Gamma}(a, s)` is :math:`\text{Gamma}(a+1, s)`, and the
+    size-biased Poisson is one plus the same Poisson.
+
+    Parameters
+    ----------
+    cgf : UnivariateCumulantGeneratingFunction
+        The cgf :math:`K` of a nonnegative variable with positive mean. Nonnegativity is not
+        checked; with mass below zero, :math:`xf(x)/\mu` is no density.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the size-biased distribution.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.size_biased(spa.gamma(a=2, scale=3))
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)  # Gamma(3, 3)
+    (9.0, 27.0)
+
+    References
+    ----------
+    [1] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.), CreditRisk+
+        in the Banking Industry
+    [2] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+        (5.33)-(5.34)
+    """
+    return _size_biased(cgf)
+
+
 def univariate_empirical(x):
     r"""
     Empirical distribution of a sample: the cgf of drawing one of the observations
@@ -1894,24 +2065,87 @@ def univariate_empirical(x):
     [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 3.4
     """
 
+    return _weighted_discrete(x, None)
+
+
+def discrete(values, probs):
+    r"""
+    Finite discrete distribution: :math:`X=v_j` with probability :math:`p_j`, so
+
+    .. math::
+        K(t) = \log\sum_j p_j e^{tv_j}, \qquad t\in\mathbb{R}.
+
+    As in :func:`univariate_empirical`, the cgf is that of the standardized variable, with
+    ``loc`` and ``scale`` the mean and standard deviation, and :math:`K` and its first four
+    derivatives are exact: with the tilted weights :math:`w_j(t)\propto p_je^{tv_j}`,
+    :math:`K'(t)` is the tilted mean and :math:`K''(t)`, :math:`K'''(t)` and :math:`K''''(t)`
+    are the tilted cumulants. The inverse of :math:`K'` is numerical. If the values are
+    integers, :math:`X` is a lattice variable; pass their greatest common divisor as ``delta``
+    to the lattice cdf.
+
+    A typical use is the severity of a compound sum, as in :func:`creditrisk_plus`.
+
+    Parameters
+    ----------
+    values : array_like
+        The values :math:`v_j`, finite. They need not be distinct or sorted.
+    probs : array_like
+        The probabilities :math:`p_j`, nonnegative and summing to one. Values with probability
+        0 are dropped.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the discrete distribution.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.discrete([0, 1, 5], [0.5, 0.3, 0.2])
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)
+    (1.3, 3.61)
+    """
+    values = np.asanyarray(values, dtype=float).ravel()
+    probs = np.asanyarray(probs, dtype=float).ravel()
+    if values.shape != probs.shape or values.size == 0:
+        raise ValueError("values and probs should be nonempty and of the same length")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("values should be finite")
+    if not (np.all(np.isfinite(probs)) and np.all(probs >= 0)):
+        raise ValueError("probs should be nonnegative")
+    if not np.isclose(probs.sum(), 1, rtol=0, atol=1e-10):
+        raise ValueError(f"probs should sum to one, got {probs.sum()}")
+    keep = probs > 0
+    return _weighted_discrete(values[keep], probs[keep] / probs[keep].sum())
+
+
+def _weighted_discrete(x, p):
+    r"""
+    The cgf of :math:`X=x_j` with probability :math:`p_j` (equal if ``p`` is ``None``), see
+    :func:`discrete` and :func:`univariate_empirical`.
+    """
     x = np.asanyarray(x, dtype=float)
-    loc = x.mean()
-    scale = x.std()
+    p = np.full(len(x), 1 / len(x)) if p is None else np.asanyarray(p, dtype=float)
+    logp = np.log(p)
+    loc = p @ x
+    scale = np.sqrt(p @ (x - loc) ** 2)
     scale = 1.0 if not scale > 0 else scale
     x = (x - loc) / scale
 
+    def log_terms(t):
+        tx = t * x if t.ndim == 0 else np.atleast_2d(t).T.dot(np.atleast_2d(x))
+        return tx + logp
+
     # Use logsumexp and softmax to prevent overflow for large t * x
     @type_wrapper(xloc=0)
-    def K(t, x=x):
-        tx = t * x if t.ndim == 0 else np.atleast_2d(t).T.dot(np.atleast_2d(x))
-        y = logsumexp(tx, axis=-1) - np.log(len(x))
+    def K(t):
+        y = logsumexp(log_terms(t), axis=-1)
         return y.tolist() if t.ndim == 1 else y
 
     def tilted_weights(t):
-        tx = t * x if t.ndim == 0 else np.atleast_2d(t).T.dot(np.atleast_2d(x))
-        return softmax(tx, axis=-1)
+        return softmax(log_terms(t), axis=-1)
 
-    # The derivatives are the mean and central moments of the exponentially tilted sample
+    # The derivatives are the mean and central moments of the exponentially tilted distribution
     def tilted_central_moment(t, k):
         w = tilted_weights(t)
         m = (w * x).sum(axis=-1, keepdims=True)

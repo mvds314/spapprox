@@ -53,9 +53,14 @@
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
     - [x] VaR and CVaR of a credit portfolio, Table 5.1: `examples/example_credit_portfolio_es.py`
           (Vasicek model, conditional on the factor)
-    - [ ] Table 5.2 (the Vasicek model again, not CreditRisk+), CreditRisk+, Gordy's ES via
-          the cgf `K + log K' - log K'(0)`, lattice ES (5.23), copulas. Plan:
-          `docs/creditrisk_plus_plan.md`
+    - [x] Table 5.2 (the Vasicek model again, not CreditRisk+), CreditRisk+
+          (`creditrisk_plus`, on the new `discrete`), Gordy's ES via `size_biased` and
+          `expected_shortfall(backend="Gordy")`, lattice ES (5.23) with `delta`. See
+          `docs/creditrisk_plus_plan.md`, Outcome: (5.23) needs a minus sign, and Table 5.2 is
+          0.2% below the exact values
+    - [ ] copulas (Kwok and Zheng, chapter 5)
+    - [ ] risk contributions in CreditRisk+ (Kwok and Zheng 5.2.2; Gordy 2002), compound gamma
+          sector factors and sector correlation, see "Later" in `docs/creditrisk_plus_plan.md`
   - [x] Work on distributions of quotients: `RatioSaddlePointApprox` and ratios of quadratic
         forms (`multivariate_quadratic_form`), see `docs/ratio_plan.md` and
         `docs/ratio_quadratic_forms_plan.md`

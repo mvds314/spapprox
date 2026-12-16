@@ -131,6 +131,11 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   for normal components, it keeps every mode of a multimodal mixture, and
   `MixtureSaddlePointApprox.from_compound` splits off the atom `P(S = 0) = P(N = 0)` of a
   compound sum, with VaR and expected shortfall.
+- **Credit risk:** `creditrisk_plus` gives the cgf of the portfolio loss in the CreditRisk+
+  model, a sum of compound Poisson and compound negative binomial sums with `discrete`
+  severities. `expected_shortfall(backend="Gordy")` turns the expected shortfall of a
+  nonnegative loss into a tail probability of the size-biased loss (`size_biased`), which also
+  gives the coherent expected shortfall of a lattice loss (`delta=1`).
   `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
   of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
   number of times the outlier is resampled, so the bumps of the distribution survive.
@@ -147,7 +152,7 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 
 | Univariate | Multivariate | Transformations |
 |---|---|---|
-| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution) |
+| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
 
 Any other cgf can be supplied directly with `UnivariateCumulantGeneratingFunction` or
 `MultivariateCumulantGeneratingFunction`. Derivatives you do not supply are computed
@@ -221,7 +226,8 @@ needs `statsmodels`.
 | [`example_ratio.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ratio.py) | ratios with a denominator of either sign: a bootstrapped ratio of means and generalized confidence intervals (Broda and Kan, 2016) |
 | [`example_delta_gamma_var.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_delta_gamma_var.py) | delta-gamma Value-at-Risk and expected shortfall of an option portfolio (a quadratic form with a linear term) |
 | [`example_expected_shortfall.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_expected_shortfall.py) | partial expectation and expected shortfall of a quadratic portfolio with one risk factor, against exact values (Broda and Paolella, 2012) |
-| [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor (Kwok and Zheng, 2018) |
+| [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor, with Gordy's expected shortfall (Kwok and Zheng, 2018, Tables 5.1 and 5.2) |
+| [`example_creditrisk_plus.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_creditrisk_plus.py) | loss distribution, VaR and expected shortfall of a CreditRisk+ portfolio, against an exact FFT, including the coherent lattice expected shortfall |
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
 | [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
 | [`example_ruin_finite_horizon.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_finite_horizon.py) | ruin before a time horizon, with and without diffusion, against exact values and Monte Carlo |

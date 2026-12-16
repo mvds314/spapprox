@@ -232,6 +232,15 @@ derivatives are analytic, so nothing is differentiated numerically.
   (`_zero_truncated`, `log M_N(u) + log(-expm1(-d))`, `d = K_N - log p0`, so neither end
   overflows); `_count_p0` evaluates `exp(K_N(-700))`, and returns 0 when `K_N` still falls
   between `-350` and `-700` (a shifted count).
+- `size_biased(cgf)` (`_size_biased`, `_size_biased_terms`): `K + log K' - log mu`, analytic
+  `dK`..`d3K` from `K`..`d4K`, `d4K` numerical; the domain of `K`; raises for `dK0 <= 0`.
+- `discrete(values, probs)`: tilted moments like `univariate_empirical` (both call
+  `cgfs._weighted_discrete`, standardized with the weighted mean and sd), exact `d4K`.
+- `creditrisk_plus(exposures, pd, loadings, sector_var, sector_mean=1)`: sum of
+  `compound_poisson(mu_0, discrete)` (idiosyncratic) and per sector
+  `compound(negative_binomial(1/s2, 1 - Q), discrete)`, `Q = s2 mu / (1 + s2 mu)`,
+  `s2 = var / mean^2`. Lattice span `gcd(exposures)`. FFT reference in
+  `tests/test_creditrisk_plus.py`.
 - `equilibrium(cgf)` (`_equilibrium`, `_equilibrium_terms`): cgf of the integrated tail
   distribution, `log((M(t) - 1) / t) - log mu`. With `r_k = g^(k) / g`, `g = (M - 1) / t`,
   the derivatives are the cumulants of the "moments" `r_k`. For `|t| >= h` the recursion
