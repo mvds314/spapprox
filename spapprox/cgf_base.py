@@ -1614,7 +1614,8 @@ def _equilibrium(cgf):
     domain = _domain_in_t_units(cgf)
     if domain.has_ineq_constraints:
         raise NotImplementedError("Domains with linear constraints are not supported")
-    h = 0.05 / np.sqrt(float(cgf.d2K0))
+    sd = np.sqrt(max(float(cgf.d2K0), 0.0))
+    h = 0.05 / (sd if sd > 0 else mu)  # a point mass has sd 0
     for b in (domain.l, domain.le, domain.g, domain.ge):
         if b is not None and np.isfinite(b):
             if b == 0:

@@ -546,3 +546,11 @@ checks `lam (M(R) - 1) = c R`, else `nan`. `lundberg_constant` is
 references): ~1-2% relative error up to `psi` ~ 1e-5; the first-order error grows slowly with
 `u`, the second-order one stays below 1%. `rho >= 1` raises. Plan:
 `docs/ruin_probability_plan.md`.
+
+`sensitivity(u, x=None, cgf=None)`: `d/d eps psi(u)` for claims `(1 - eps) H + eps G`, `G` the
+point mass at `x` (broadcast with `u`) or a cgf. `A = lam (M - 1) / (c t) = rho M_e` is linear
+in `eps`, which gives `K_dot` of `Z0` in closed form; then the exact derivative of the LR tail
+(envelope theorem for `w`). Point mass via closed-form `g(z) = expm1(z) / z` (series for
+`|z| < 0.5`). Cubic interpolation in `t` for `|t| sd0 < 2 * 0.02` (u near `E Z0`). `inf` when
+`t` is beyond `G`'s domain. Matches finite differences of `psi` to 1e-7, the exact derivative
+(hyperexponential) to 2%. Plan: `docs/ruin_sensitivity_plan.md`.

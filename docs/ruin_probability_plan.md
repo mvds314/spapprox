@@ -105,7 +105,7 @@ for steep cgfs the relative error stays bounded as `u` grows, while de Vylder's 
 
 ## Later (not this PR)
 
-- Sensitivity of `psi(u)` to a perturbation of `H` at a claim size `x` (Gatto 2020, Theorem
+- Done, see `docs/ruin_sensitivity_plan.md`: sensitivity of `psi(u)` to a perturbation of `H` at a claim size `x` (Gatto 2020, Theorem
   3.6): the Gâteaux derivative becomes the derivative of the Lugannani-Rice formula along a
   uniform perturbation of the equilibrium distribution (Lemma 3.2). Needs `d/d eps` of `K`,
   `K'` at the saddle point; a dedicated method on the ruin class.

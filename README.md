@@ -137,8 +137,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 - **Ruin probabilities:** `RuinProbability(claims, intensity, premium)` gives the
   infinite-horizon ruin probability `psi(u)` in the Cramér-Lundberg model, from the compound
   geometric (Pollaczek-Khinchine) representation with `equilibrium(claims)`, the cgf of the
-  integrated tail distribution. Also the adjustment coefficient and the Cramér-Lundberg
-  approximation.
+  integrated tail distribution. Also the adjustment coefficient, the Cramér-Lundberg
+  approximation, and the sensitivity of `psi(u)` to extra claims of a given size (Gatto, 2020).
 
 ### Available cgfs
 
@@ -220,7 +220,7 @@ needs `statsmodels`.
 | [`example_expected_shortfall.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_expected_shortfall.py) | partial expectation and expected shortfall of a quadratic portfolio with one risk factor, against exact values (Broda and Paolella, 2012) |
 | [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor (Kwok and Zheng, 2018) |
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
-| [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value |
+| [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
 | [`example_mixture.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_mixture.py) | a two-regime mixture: one day by mixing component approximations, the mean of 20 days with the mixture cgf |
 | [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |
