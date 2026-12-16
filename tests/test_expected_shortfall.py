@@ -3,6 +3,8 @@ Tests of the saddle point partial expectation and expected shortfall, see
 ``UnivariateSaddlePointApprox.partial_expectation`` and ``expected_shortfall``.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -137,6 +139,17 @@ def test_expected_shortfall_risk_factor(q):
     exact = (1 - _bp_partial_expectation(var)) / (1 - q)
     assert np.isclose(approx.expected_shortfall(q, backend="BW"), exact, rtol=0.01)
     assert np.isclose(approx.expected_shortfall(q), exact, rtol=0.12)
+
+
+def test_scalar_ppf_is_quiet():
+    # The scalar quantile search tries methods that hit a zero derivative on the way; those
+    # are expected and must not reach the user
+    approx = spa.UnivariateSaddlePointApprox(spa.quadratic_form(np.array([[1.0]]), b=[1.0]))
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        x = approx.ppf(0.95)
+    assert not rec
+    assert np.isclose(approx.cdf(x), 0.95, atol=1e-4)
 
 
 def test_cdf_window_skewed():
