@@ -1382,13 +1382,13 @@ where the approximation is undefined, now give NaN instead of garbage.
   - [ ] VaR contributions in a conditionally independent model (Vasicek, as in
         `examples/example_credit_portfolio_es.py`): average numerator and density over the
         factor, as the tail probabilities there
-  - [ ] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
+  - [x] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
         zero" warnings while it searches; quiet them as `util.root_with_fallback` does
   - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see
         the plan's Outcome
-  - [ ] ppf for a lattice variable: `ppf(q, delta=...)` fails at any order (it solves the
-        continuous saddle point equation); it should return the smallest lattice point with
-        `cdf >= q`
+  - [x] ppf for a lattice variable: `ppf(q, delta=..., correction=...)` returns the smallest
+        lattice point with `cdf >= q`, at either order. The lattice contains the lower bound of
+        the support if finite, else the upper bound, else 0
   - [x] second-order multivariate density: `MultivariateSaddlePointApprox.pdf(order=2)`
   - [x] the curvature-based difference step for the univariate `d4K` fallback: adopted, as a
         cap on the old step (the curvature step alone is far too large where `K''` is tiny,
@@ -1437,8 +1437,8 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
       the gamma and lattice tails (e.g. gamma(5) at 8: 1.1e-4 against 5.7e-4), except
       gamma(3) at 20 (6.1e-4 against 5.0e-4); the two are equal for `ncx2(5, 10)`, and the
       Kolassa conditional cdf is more accurate. Their orders 3 and up have no counterpart here
-- [ ] an upper orthant `P(X >= x)` in the multivariate cdf. Now the user has to flip signs,
-      `cgf.ldot(-np.eye(d))` with `cdf(x=-x)`; inclusion-exclusion over lower orthants cancels
+- [x] an upper orthant `P(X >= x)` in the multivariate cdf: `cdf(x, tail="upper")`, all
+      backends and lattices, as `P(-X <= -x)`; inclusion-exclusion over lower orthants cancels
       badly in the tail (for the trivariate common component case at 1.2e-6 it gives 2.9e-6)
 - [ ] compare speed and robustness, e.g. close to the domain boundary and for dependent
       components, where our numerical derivatives are weakest

@@ -6,6 +6,8 @@ from spapprox.diff import _has_findiff as has_findiff
 if has_numdifftools:
     from spapprox.cgf_base import nd
 
+import warnings
+
 import numpy as np
 import pytest
 import scipy.stats as sps
@@ -1229,3 +1231,16 @@ def test_asymmetric_generalized_normal_special_cases():
     assert np.allclose([cgf.dK0, cgf.d2K0], ref.stats("mv"))
     with pytest.raises(ValueError):
         asymmetric_generalized_normal(beta=(0.5, 2))
+
+
+def test_dK_inv_bernoulli_sum_is_quiet():
+    # The scalar saddle point search tries methods that overflow or hit a zero derivative
+    # on the way; those are expected and must not reach the user
+    p = np.random.default_rng(3).uniform(0.005, 0.05, 20)
+    cgf = MultivariateCumulantGeneratingFunction.from_univariate(
+        *[bernoulli(pi) for pi in p]
+    ).ldot(np.ones(20))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        t = cgf.dK_inv(4.0)
+    assert np.isclose(cgf.dK(t), 4.0)

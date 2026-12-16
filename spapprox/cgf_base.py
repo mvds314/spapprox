@@ -691,70 +691,74 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                         "ridder",
                         "toms748",
                     ]
-                for method in methods:
-                    kwargs["method"] = method
-                    if method in bracket_methods and "bracket" not in kwargs:
-                        # find valid lb and ub
-                        lb = next(
-                            -1 * 0.9**i
-                            for i in range(10000)
-                            if ~np.isnan(self.dK(-1 * 0.9**i, loc=0, scale=1))
-                        )
-                        ub = next(
-                            1 * 0.9**i
-                            for i in range(10000)
-                            if ~np.isnan(self.dK(1 * 0.9**i, loc=0, scale=1))
-                        )
-                        dKlb = self.dK(lb, loc=0, scale=1)
-                        dKub = self.dK(ub, loc=0, scale=1)
-                        assert lb < ub and dKlb < dKub, "dK is assumed to be increasing"
-                        lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
-                        ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
-                        lb_scaling = next(lb_scalings)
-                        ub_scaling = next(ub_scalings)
-                        max_expansions = 1000
-                        for _ in range(max_expansions):
-                            if x > dKlb:
-                                break
-                            lb_new = lb / lb_scaling
-                            dKlb_new = self.dK(lb_new, loc=0, scale=1)
-                            if ~np.isnan(dKlb_new):
-                                lb = lb_new
-                                dKlb = dKlb_new
-                                continue
-                            try:
-                                lb_scaling = next(lb_scalings)
-                            except StopIteration:
+                # Failing methods and the bracket search hit overflow, division by zero and
+                # "Derivative was zero"; the caller learns of a failure from the exception
+                with np.errstate(all="ignore"), warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    for method in methods:
+                        kwargs["method"] = method
+                        if method in bracket_methods and "bracket" not in kwargs:
+                            # find valid lb and ub
+                            lb = next(
+                                -1 * 0.9**i
+                                for i in range(10000)
+                                if ~np.isnan(self.dK(-1 * 0.9**i, loc=0, scale=1))
+                            )
+                            ub = next(
+                                1 * 0.9**i
+                                for i in range(10000)
+                                if ~np.isnan(self.dK(1 * 0.9**i, loc=0, scale=1))
+                            )
+                            dKlb = self.dK(lb, loc=0, scale=1)
+                            dKub = self.dK(ub, loc=0, scale=1)
+                            assert lb < ub and dKlb < dKub, "dK is assumed to be increasing"
+                            lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
+                            ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
+                            lb_scaling = next(lb_scalings)
+                            ub_scaling = next(ub_scalings)
+                            max_expansions = 1000
+                            for _ in range(max_expansions):
+                                if x > dKlb:
+                                    break
+                                lb_new = lb / lb_scaling
+                                dKlb_new = self.dK(lb_new, loc=0, scale=1)
+                                if ~np.isnan(dKlb_new):
+                                    lb = lb_new
+                                    dKlb = dKlb_new
+                                    continue
+                                try:
+                                    lb_scaling = next(lb_scalings)
+                                except StopIteration:
+                                    raise Exception("Could not find valid lb")
+                            else:
                                 raise Exception("Could not find valid lb")
-                        else:
-                            raise Exception("Could not find valid lb")
-                        for _ in range(max_expansions):
-                            if x < dKub:
-                                break
-                            ub_new = ub / ub_scaling
-                            dKub_new = self.dK(ub_new, loc=0, scale=1)
-                            if ~np.isnan(dKub_new):
-                                ub = ub_new
-                                dKub = dKub_new
-                                continue
-                            try:
-                                ub_scaling = next(ub_scalings)
-                            except StopIteration:
+                            for _ in range(max_expansions):
+                                if x < dKub:
+                                    break
+                                ub_new = ub / ub_scaling
+                                dKub_new = self.dK(ub_new, loc=0, scale=1)
+                                if ~np.isnan(dKub_new):
+                                    ub = ub_new
+                                    dKub = dKub_new
+                                    continue
+                                try:
+                                    ub_scaling = next(ub_scalings)
+                                except StopIteration:
+                                    raise Exception("Could not find valid ub")
+                            else:
                                 raise Exception("Could not find valid ub")
-                        else:
-                            raise Exception("Could not find valid ub")
-                        assert self.dK(lb, loc=0, scale=1) < x < self.dK(ub, loc=0, scale=1)
-                        kwargs["bracket"] = [lb, ub]
-                    try:
-                        res = spo.root_scalar(
-                            lambda t, x=x: self.dK(t, loc=0, scale=1) - x, **kwargs
-                        )
-                    except Exception:
-                        continue
-                    if res.converged:
-                        break
-                else:
-                    raise Exception("Failed to solve the saddle point equation.")
+                            assert self.dK(lb, loc=0, scale=1) < x < self.dK(ub, loc=0, scale=1)
+                            kwargs["bracket"] = [lb, ub]
+                        try:
+                            res = spo.root_scalar(
+                                lambda t, x=x: self.dK(t, loc=0, scale=1) - x, **kwargs
+                            )
+                        except Exception:
+                            continue
+                        if res.converged:
+                            break
+                    else:
+                        raise Exception("Failed to solve the saddle point equation.")
                 y = np.asanyarray(res.root)
             else:
                 x0 = np.zeros(x.shape) if t0 is None else np.asanyarray(t0)

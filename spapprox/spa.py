@@ -822,7 +822,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
 
     @type_wrapper(xloc=1)
-    def ppf(self, q, fillna=np.nan, t0=None, ttol=1e-4, order=1, **kwargs):
+    def ppf(
+        self, q, fillna=np.nan, t0=None, ttol=1e-4, order=1, delta=None, correction=None, **kwargs
+    ):
         r"""
         Percent point function computed as the inverse of the saddle point
         approximation of the cumulative distribution function.
@@ -846,6 +848,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         order : int, optional
             Order of the cdf that is inverted, see :meth:`cdf`. Default is 1. The fit of
             :meth:`fit_ppf` is only used for order 1.
+        delta : float, optional
+            Span of a lattice variable. Then the smallest lattice point :math:`x` with
+            :math:`\hat F(x)\geq q` is returned, with :math:`\hat F` the lattice cdf of
+            :meth:`cdf`. The lattice is assumed to contain the lower bound of the support if it
+            is finite, else the upper bound if that is finite, else 0. The fit of
+            :meth:`fit_ppf` is not used.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``, see :meth:`cdf`.
         **kwargs
             Passed on to the root finder, e.g., ``method``.
 
@@ -860,6 +870,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`support`.
         """
         assert np.all((0 <= np.asanyarray(q)) & (np.asanyarray(q) <= 1))
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
         edge = (q == 0) | (q == 1)
         if np.any(edge):
             lower, upper = self.support()
@@ -868,22 +881,86 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 if t0 is not None and np.ndim(t0) > 0:
                     t0 = np.asanyarray(t0)[~edge]
                 out[~edge] = self.ppf(
-                    q[~edge], fillna=fillna, t0=t0, ttol=ttol, order=order, **kwargs
+                    q[~edge],
+                    fillna=fillna,
+                    t0=t0,
+                    ttol=ttol,
+                    order=order,
+                    delta=delta,
+                    correction=correction if delta is not None else None,
+                    **kwargs,
                 )
             return out
+        if delta is not None:
+            return self._lattice_ppf(q, delta, correction, t0, ttol, order, **kwargs)
         return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
 
-    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, **kwargs):
+    def _lattice_ppf(self, q, delta, correction, t0=None, ttol=1e-4, order=1, **kwargs):
+        r"""
+        Smallest lattice point :math:`x` with :math:`\hat F(x)\geq q`, for ``q`` strictly
+        between 0 and 1, see :meth:`ppf`.
+
+        The lattice cdf at :math:`x` uses the saddle point at :math:`x+\delta/2` (second
+        continuity correction) or :math:`x+\delta` (first), and it is smooth and increasing
+        in :math:`x` between the lattice points. So the continuous root :math:`x_c` of
+        :math:`\hat F(x_c)=q` is found as for :meth:`ppf`, and rounded up to the lattice. The
+        rounding is checked against the cdf at the neighbouring lattice points, as the root is
+        only accurate to ``ttol``. Quantiles at a finite bound of the support are handled
+        first, as the saddle point equation may have no root there.
+        """
+        scalar = np.ndim(q) == 0
+        q = np.atleast_1d(np.asanyarray(q, dtype=float))
+        lower, upper = self.support()
+        origin = lower if np.isfinite(lower) else upper if np.isfinite(upper) else 0.0
+        cdf_kwargs = {"delta": delta, "correction": correction}
+
+        def cdf(x):
+            with np.errstate(all="ignore"):
+                y = self.cdf(x=np.asanyarray(x, dtype=float), order=order, **cdf_kwargs)
+            return np.asanyarray(y, dtype=float)
+
+        out = np.full(q.shape, np.nan)
+        solve = np.ones(q.shape, dtype=bool)
+        if np.isfinite(lower):
+            at = q <= cdf(lower)
+            out[at], solve = lower, solve & ~at
+        if np.isfinite(upper):
+            at = solve & (q > cdf(upper - delta))
+            out[at], solve = upper, solve & ~at
+        if np.any(solve):
+            if t0 is not None and np.ndim(t0) > 0:
+                t0 = np.atleast_1d(t0)[solve]
+            t = self._ppf_t(
+                q[solve], t0=t0, ttol=ttol, order=order, cdf_kwargs=cdf_kwargs, **kwargs
+            )
+            offset = delta if correction == 1 else delta / 2
+            xc = np.asanyarray(self.cgf.dK(t), dtype=float) - offset
+            x = origin + delta * np.ceil((xc - origin) / delta)
+            qs = q[solve]
+            x = np.where(cdf(x) < qs, x + delta, x)
+            x = np.where(cdf(x - delta) >= qs, x - delta, x)
+            out[solve] = x
+        return out[0] if scalar else out
+
+    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, cdf_kwargs=None, **kwargs):
         r"""
         Saddle point :math:`t` of the quantile, the solution of :math:`\hat F(K'(t))=q`, for
-        ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``.
+        ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``,
+        and ``cdf_kwargs`` (e.g., a lattice ``delta``) are passed on to it; the cdf is only
+        ever evaluated given ``t``.
         """
         q = np.asanyarray(q)
+        cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
 
         def cdf(*args, **kw):
-            return self.cdf(*args, order=order, **kw)
+            return self.cdf(*args, order=order, **cdf_kwargs, **kw)
 
-        if order == 1 and hasattr(self, "_cdf_cache") and hasattr(self, "_ppf_t_cache"):
+        if (
+            order == 1
+            and not cdf_kwargs
+            and hasattr(self, "_cdf_cache")
+            and hasattr(self, "_ppf_t_cache")
+        ):
             t = np.interp(q, self._cdf_cache, self._ppf_t_cache)
         else:
             if q.ndim == 0:  # Then it is a scalar "array"
@@ -920,8 +997,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                         ub = next(
                             1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i))
                         )
-                        cdf_lb = cdf(x=self.cgf.dK(lb), t=lb, fillna=np.nan)
-                        cdf_ub = cdf(x=self.cgf.dK(ub), t=ub, fillna=np.nan)
+                        cdf_lb = cdf(t=lb, fillna=np.nan)
+                        cdf_ub = cdf(t=ub, fillna=np.nan)
                         assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
                         lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
                         ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
@@ -933,7 +1010,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                             x_new = self.cgf.dK(lb_new)
                             if not np.isnan(x_new):
                                 lb = lb_new
-                                cdf_lb = cdf(x=x_new, t=lb, fillna=np.nan)
+                                cdf_lb = cdf(t=lb, fillna=np.nan)
                                 continue
                             try:
                                 lb_scaling = next(lb_scalings)
@@ -945,7 +1022,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                             x_new = self.cgf.dK(ub_new)
                             if not np.isnan(x_new):
                                 ub = ub_new
-                                cdf_ub = cdf(x=x_new, t=ub, fillna=np.nan)
+                                cdf_ub = cdf(t=ub, fillna=np.nan)
                                 continue
                             try:
                                 ub_scaling = next(ub_scalings)
@@ -977,7 +1054,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 else:
                     t = np.asanyarray(
                         [
-                            self._ppf_t(qq, t0=None if t0 is None else t0[i], order=order)
+                            self._ppf_t(
+                                qq,
+                                t0=None if t0 is None else t0[i],
+                                order=order,
+                                cdf_kwargs=cdf_kwargs,
+                            )
                             for i, qq in enumerate(q)
                         ]
                     )
@@ -2753,9 +2835,19 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     # Lattice spans of the components, see _LatticeMultivariateApprox; None for continuous
     delta = None
 
-    def cdf(self, x=None, t=None, fillna=np.nan, backend=None, delta=None, **solver_kwargs):
+    def cdf(
+        self,
+        x=None,
+        t=None,
+        fillna=np.nan,
+        backend=None,
+        delta=None,
+        tail="lower",
+        **solver_kwargs,
+    ):
         r"""
-        Saddle point approximation of the cumulative distribution function.
+        Saddle point approximation of the cumulative distribution function, or of the upper
+        orthant probability.
 
         Parameters
         ----------
@@ -2798,6 +2890,10 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             is fine for :math:`\sigma\gtrsim\delta/2`, and the lattice correction is closer
             for :math:`\sigma\lesssim\delta/4`. For a lattice variable of interest given
             other variables, see :meth:`conditional_cdf`.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`P(\mathbf{X}\leq\mathbf{x})`, or ``"upper"`` for
+            the upper orthant probability :math:`P(\mathbf{X}\geq\mathbf{x})`, see
+            :meth:`_upper_orthant`.
 
         **solver_kwargs
             Passed on to the solver of the saddle point equation.
@@ -2805,7 +2901,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         Returns
         -------
         float or array_like
-            The approximate :math:`P(\mathbf{X}\leq\mathbf{x})`, a scalar for a single point.
+            The approximate :math:`P(\mathbf{X}\leq\mathbf{x})`, or
+            :math:`P(\mathbf{X}\geq\mathbf{x})` for ``tail="upper"``, a scalar for a single
+            point.
 
         Notes
         -----
@@ -2821,6 +2919,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             and conditional inference
         """
         assert x is not None or t is not None
+        if tail == "upper":
+            return self._upper_orthant(
+                x=x, t=t, fillna=fillna, backend=backend, delta=delta, **solver_kwargs
+            )
+        if tail != "lower":
+            raise ValueError("tail must be either 'lower' or 'upper'")
         backend = self._check_cdf_backend(backend)
         delta = self._lattice_spans(delta, backend)
         if x is None:
@@ -2839,6 +2943,26 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
 
     # Backends of cdf that support lattice spans delta
     _lattice_backends = ("Kolassa", "KL")
+
+    def _upper_orthant(self, x=None, t=None, **kwargs):
+        r"""
+        Upper orthant probability :math:`P(\mathbf{X}\geq\mathbf{x})`, as the lower orthant
+        probability :math:`P(-\mathbf{X}\leq-\mathbf{x})` of :math:`-\mathbf{X}`, whose cgf is
+        :math:`K(-\mathbf{s})` with saddle point :math:`-\mathbf{t}`. Every backend of
+        :meth:`cdf` approximates a tail probability directly, which keeps its relative accuracy
+        far in the upper tail; inclusion-exclusion over lower orthants would cancel badly
+        there. For a lattice, :math:`-\mathbf{x}` lies on the lattice of
+        :math:`-\mathbf{X}`, with the same spans, so ``delta`` carries over. ``kwargs`` are
+        passed on to :meth:`cdf`.
+        """
+        if not hasattr(self, "_negated_cache"):
+            cls = (
+                BivariateSaddlePointApprox
+                if isinstance(self, BivariateSaddlePointApprox)
+                else MultivariateSaddlePointApprox
+            )
+            self._negated_cache = cls(self.cgf.ldot(-np.eye(self.dim)))
+        return self._negated_cache.cdf(x=_negate(x), t=_negate(t), **kwargs)
 
     def ppf(self, q, loc=None, scale=None, backend=None, fillna=np.nan, xtol=1e-10, **kwargs):
         r"""
@@ -2892,6 +3016,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         >>> round(approx.cdf(x=x), 6)
         0.5
         """
+        if kwargs.get("tail", "lower") != "lower":
+            raise ValueError("ppf inverts the lower orthant cdf, tail must be 'lower'")
         d = self.dim
         a = np.zeros(d) if loc is None else np.broadcast_to(np.asarray(loc, float), (d,))
         b = np.ones(d) if scale is None else np.broadcast_to(np.asarray(scale, float), (d,))
@@ -3465,10 +3591,19 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
     _cdf_backends = {"KL": "_kl_cdf", "Wang": "_wang_cdf", "Kolassa": "_kolassa_cdf"}
     _cdf_default_backend = "KL"
 
-    def cdf(self, x=None, t=None, fillna=np.nan, backend=None, delta=None, **solver_kwargs):
+    def cdf(
+        self,
+        x=None,
+        t=None,
+        fillna=np.nan,
+        backend=None,
+        delta=None,
+        tail="lower",
+        **solver_kwargs,
+    ):
         r"""
         Saddle point approximation of the cumulative distribution function in
-        the bivariate case.
+        the bivariate case, or of the upper orthant probability.
 
         Parameters
         ----------
@@ -3508,6 +3643,9 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
               :meth:`MultivariateSaddlePointApprox.cdf`.
 
             In all cases, the saddle point equation is solved at the shifted point.
+        tail : str, optional
+            ``"lower"`` (default) or ``"upper"`` for :math:`P(\mathbf{X}\geq\mathbf{x})`,
+            see :meth:`MultivariateSaddlePointApprox.cdf`.
 
         Notes
         -----
@@ -3523,7 +3661,9 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
 
         [3] Kolassa (2003) - Multivariate saddlepoint tail probability approximations
         """
-        return super().cdf(x=x, t=t, fillna=fillna, backend=backend, delta=delta, **solver_kwargs)
+        return super().cdf(
+            x=x, t=t, fillna=fillna, backend=backend, delta=delta, tail=tail, **solver_kwargs
+        )
 
     _lattice_backends = ("KL", "Wang", "Kolassa")
 
@@ -4131,6 +4271,13 @@ def _check_order(order):
     """Validate the ``order`` argument of the univariate approximations."""
     if order not in (1, 2):
         raise ValueError("order must be 1 or 2")
+
+
+def _negate(v):
+    """``-v`` for an array-like ``v``, keeping pandas containers; ``None`` stays ``None``."""
+    if v is None or isinstance(v, (np.ndarray, pd.Series, pd.DataFrame)):
+        return v if v is None else -v
+    return -np.asarray(v, dtype=float)
 
 
 def _check_correction(correction, delta):

@@ -129,6 +129,12 @@ widening with Fibonacci scalings `1 - 1/fib(i)`.
 bounds of the domain of $K$, found by stepping $t$ geometrically towards each bound
 and Aitken-extrapolating; divergence gives `-inf`/`inf`. Cached in `_support_cache`.
 
+With `delta` (and `correction`), `ppf` returns the smallest lattice point with lattice
+`cdf >= q` (`_lattice_ppf`): it solves for the continuous root through `_ppf_t(...,
+cdf_kwargs={"delta": ..., "correction": ...})`, which evaluates the cdf given `t` only, rounds
+up to the lattice and checks the neighbours. Quantiles at a finite support bound are settled
+first. The lattice origin is the lower support bound, else the upper, else 0.
+
 ## Partial expectation and expected shortfall
 
 ```python
@@ -286,6 +292,10 @@ Plan: `docs/conditional_cdf_plan.md`.
 equicoordinate quantile: the point `loc + c * scale` with joint `cdf = q` (as R's
 `mvtnorm::qmvnorm`), returned as points of shape `q.shape + (d,)`; `c` by `_solve_increasing`
 from the median of `(dK0 - loc) / scale`. Marginal quantiles: `approx[i].ppf(q)`.
+
+`cdf(x, tail="upper")` gives the upper orthant $P(X\ge x)$ for every backend and lattice, as
+the lower orthant of $-X$ (`_upper_orthant`, a cached approximation of `cgf.ldot(-np.eye(d))`
+in `_negated_cache`, evaluated at `-x`, `-t`). `ppf` refuses `tail="upper"`.
 
 `conditional_cdf(x, given, i=[a, b, ...])` gives the lower orthant
 $P(X_I\le x_I \mid X_J=x_J)$, Kolassa & Li (2010) Sec. 4 (`x` of shape `(d0,)` or
