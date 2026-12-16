@@ -131,6 +131,9 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   for normal components, it keeps every mode of a multimodal mixture, and
   `MixtureSaddlePointApprox.from_compound` splits off the atom `P(S = 0) = P(N = 0)` of a
   compound sum, with VaR and expected shortfall.
+  `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
+  of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
+  number of times the outlier is resampled, so the bumps of the distribution survive.
 
 ### Available cgfs
 

@@ -1,6 +1,6 @@
 # Plan: the bootstrap of the mean with an outlier (Kuonen, section 5.2)
 
-Status: planned. Branch `feature/outlier-bootstrap`. Builds on `MixtureSaddlePointApprox`
+Status: done. Branch `feature/outlier-bootstrap`. Builds on `MixtureSaddlePointApprox`
 (`docs/mixture_compound_plan.md`).
 
 ## Problem

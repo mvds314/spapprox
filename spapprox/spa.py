@@ -80,6 +80,7 @@ from .cgfs import (
     multivariate_empirical,
     multivariate_quadratic_form,
     multivariate_sample_mean,
+    univariate_empirical,
     univariate_sample_mean,
 )
 from .cgf_base import _compound, _count_p0
@@ -5990,6 +5991,92 @@ class MixtureSaddlePointApprox:
             return cls([_compound(count, severity)], [1.0])
         positive = _compound(count, severity, given_positive=True, p0=p0)
         return cls([positive], [1 - p0], atoms={0.0: p0})
+
+    @classmethod
+    def from_bootstrap_outlier(cls, x, outlier=None, tail_tol=1e-10):
+        r"""
+        The bootstrap distribution of the mean of a sample with one outlier :math:`x_j`, split
+        by the number of times :math:`r` the outlier is resampled (Kuonen, 2001, section 5.2).
+
+        The resample count :math:`f_j^*` of :math:`x_j` is :math:`\text{Binom}(n, 1/n)`. Given
+        :math:`f_j^*=r`, the other :math:`n-r` draws are i.i.d. from the remaining :math:`n-1`
+        points, with empirical cgf :math:`K_{-j}`, so the mean has cgf
+        :math:`K_r(t)=rx_jt/n+(n-r)K_{-j}(t/n)` and
+
+        .. math::
+            P(\bar X^*\le x) = \sum_{r=0}^{n}\binom{n}{r}\frac{(n-1)^{n-r}}{n^n}\hat F_r(x),
+
+        with :math:`\hat F_r` the saddle point approximation of :math:`K_r`. For :math:`r=n`
+        the mean is :math:`x_j`, an atom of mass :math:`n^{-n}`.
+
+        The plain approximation, of :math:`nK(t/n)` with :math:`K` the empirical cgf of the
+        whole sample, is unimodal; with an outlier the bootstrap distribution has a bump for
+        each :math:`r`. Kuonen's rule of thumb: the plain approximation fails when the outlier
+        lies beyond about 3 interquartile ranges from the quartiles. For the Daniels and Young
+        (1991) data the mixture is 10 to 100 times closer to the exact bootstrap cdf.
+
+        Parameters
+        ----------
+        x : array_like
+            The sample, one-dimensional, at least 3 points.
+        outlier : int, optional
+            The index :math:`j` of the outlier. By default the point farthest from the median.
+        tail_tol : float, optional
+            Keep :math:`r` up to the first with :math:`P(f_j^*>r)<` ``tail_tol``, and
+            renormalize the weights. Default ``1e-10``, which keeps all :math:`r` for
+            :math:`n\le10` and about 12 components for any larger :math:`n`; ``0`` keeps all.
+
+        Returns
+        -------
+        MixtureSaddlePointApprox
+            The approximation of the bootstrap distribution of the mean.
+
+        Examples
+        --------
+        >>> import spapprox as spa
+        >>> x = [-0.4621, -0.4608, -0.4492, -0.3830, -0.3109, -0.2282, -0.0896, 0.0927,
+        ...      0.2183, 2.0723]
+        >>> approx = spa.MixtureSaddlePointApprox.from_bootstrap_outlier(x)
+        >>> round(float(approx.cdf(-0.2)), 3)  # exact 0.232, plain approximation 0.208
+        0.232
+
+        See ``examples/example_bootstrap_outlier.py``.
+
+        References
+        ----------
+        [1] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+            with applications in bootstrap and robust inference, EPFL thesis 2449, section 5.2
+        [2] Daniels, Young (1991) - Saddlepoint approximation for the studentized mean, with an
+            application to the bootstrap
+        """
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 1 or x.size < 3:
+            raise ValueError("x should be one-dimensional with at least 3 points")
+        if not np.all(np.isfinite(x)):
+            raise ValueError("x should be finite")
+        n = x.size
+        if outlier is None:
+            j = int(np.argmax(np.abs(x - np.median(x))))
+        else:
+            if isinstance(outlier, bool) or not isinstance(outlier, (int, np.integer)):
+                raise ValueError("outlier should be an integer index")
+            if not -n <= outlier < n:
+                raise ValueError(f"outlier index {outlier} out of range for {n} points")
+            j = int(outlier) % n
+        if not 0 <= tail_tol < 1:
+            raise ValueError("tail_tol should be in [0, 1)")
+        xj, rest = x[j], np.delete(x, j)
+        r = np.arange(n + 1)
+        pmf = sps.binom.pmf(r, n, 1 / n)
+        r_max = n if tail_tol == 0 else int(np.argmax(sps.binom.sf(r, n, 1 / n) < tail_tol))
+        pmf = pmf[: r_max + 1] / pmf[: r_max + 1].sum()
+        K_rest = univariate_empirical(rest)
+        components = [
+            univariate_sample_mean(K_rest, n - k) * ((n - k) / n) + k * xj / n
+            for k in range(min(r_max, n - 1) + 1)
+        ]
+        atoms = {float(xj): float(pmf[n])} if r_max == n else None
+        return cls(components, pmf[: len(components)], atoms=atoms)
 
     def _support(self, c):
         r"""
