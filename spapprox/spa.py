@@ -78,6 +78,7 @@ from .cgfs import (
     UnivariateCumulantGeneratingFunction,
     _rotate_quadratic_forms,
     equilibrium,
+    mixture,
     multivariate_empirical,
     multivariate_quadratic_form,
     multivariate_sample_mean,
@@ -6488,7 +6489,7 @@ class RuinProbability:
 
     _sensitivity_singular_width = 0.02
 
-    def sensitivity(self, u, x=None, cgf=None):
+    def sensitivity(self, u, x=None, cgf=None, order=1):
         r"""
         Sensitivity of the ruin probability to the claim distribution: the Gâteaux derivative
 
@@ -6521,9 +6522,16 @@ class RuinProbability:
         exact derivative of the approximation. Close to :math:`t=0`, where :math:`u` is near
         the mean of :math:`Z\mid N>0`, it cancels and is interpolated by a cubic in :math:`t`.
 
+        With ``order=2`` it is the derivative of ``psi(u, order=2)``, by a second-order forward
+        difference in :math:`\varepsilon` with step :math:`10^{-4}` (relative error about
+        :math:`10^{-6}`): differentiating the second-order term exactly would need
+        :math:`K^{(5)}`. It builds two extra :class:`RuinProbability` objects per distinct
+        claim size ``x``, so it is slower. Against the exact derivative for hyperexponential
+        claims it is within 1%, where ``order=1`` is within 2% and drifts as :math:`u` grows.
+
         For :math:`u=0`, :math:`\dot\psi=\dot\rho`; for :math:`u<0`, 0. If the saddle point
         lies beyond the domain of :math:`G`'s cgf, :math:`G` moves the adjustment coefficient
-        itself, and the result is ``inf``.
+        itself, and the result is ``inf`` (``order=1`` only).
 
         Parameters
         ----------
@@ -6535,6 +6543,8 @@ class RuinProbability:
         cgf : UnivariateCumulantGeneratingFunction, optional
             The cgf of the direction :math:`G`, a nonnegative claim distribution with positive
             mean.
+        order : int, optional
+            1 (default), or 2 for the derivative of the second-order approximation, see above.
 
         Returns
         -------
@@ -6561,6 +6571,7 @@ class RuinProbability:
         """
         if (x is None) == (cgf is None):
             raise ValueError("Give either x or cgf")
+        _check_order(order)
         wrapper = PandasWrapper(u)
         u = np.asarray(u, dtype=float)
         if x is not None:
@@ -6577,7 +6588,9 @@ class RuinProbability:
         rho_dot = self.intensity * (mu_g - self.mu) / self.premium
         out = np.where(u < 0, 0.0, rho_dot).astype(float)
         pos = u > 0
-        if np.any(pos):
+        if np.any(pos) and order == 2:
+            out[pos] = self._sensitivity_order2(u[pos], None if x is None else x[pos], cgf)
+        elif np.any(pos):
             if x is not None:
                 xp = x[pos]
 
@@ -6591,6 +6604,31 @@ class RuinProbability:
 
             out[pos] = self._sensitivity_pos(u[pos], rho_dot[pos], a_g)
         return out.tolist() if out.ndim == 0 else wrapper.wrap(out)
+
+    _sensitivity_step = 1e-4
+
+    def _sensitivity_order2(self, u, x, cgf):
+        r"""
+        :meth:`sensitivity` with ``order=2``: the second-order forward difference
+        :math:`(-3\psi_0+4\psi_\varepsilon-\psi_{2\varepsilon})/(2\varepsilon)` of
+        ``psi(u, order=2)`` for the claims :math:`(1-\varepsilon)H+\varepsilon G`, one
+        :math:`G` per distinct ``x``.
+        """
+        eps = self._sensitivity_step
+        f0 = np.asarray(self.psi(u, order=2), dtype=float)
+        out = np.empty(u.shape)
+        if x is None:
+            groups = [(np.ones(u.shape, dtype=bool), cgf)]
+        else:
+            groups = [(x == xv, _point_mass(xv)) for xv in np.unique(x)]
+        for mask, direction in groups:
+            f = []
+            for e in (eps, 2 * eps):
+                claims = mixture([self.claims, direction], [1 - e, e])
+                ruin = RuinProbability(claims, intensity=self.intensity, premium=self.premium)
+                f.append(np.asarray(ruin.psi(u[mask], order=2), dtype=float))
+            out[mask] = (-3 * f0[mask] + 4 * f[0] - f[1]) / (2 * eps)
+        return out
 
     def _sensitivity_pos(self, u, rho_dot, a_g):
         """:meth:`sensitivity` for a flat array of positive ``u``."""
@@ -6670,3 +6708,19 @@ class RuinProbability:
             Q_dot = sps.norm.pdf(w) * (w_dot * (1 / w**2 - w / s) - s_dot / s**2)
             out = rho_dot * Q + rho * Q_dot
         return np.where(np.isnan(B) & (t > 0), np.inf, out)
+
+
+def _point_mass(x):
+    """Cumulant generating function :math:`K(t)=xt` of the point mass at ``x``."""
+    x = float(x)
+
+    def zero(t):
+        return np.zeros(np.shape(t))
+
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t: x * np.asarray(t, dtype=float),
+        dK=lambda t: x + zero(t),
+        d2K=zero,
+        d3K=zero,
+        d4K=zero,
+    )
