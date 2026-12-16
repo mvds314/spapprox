@@ -1533,6 +1533,102 @@ def _compound(count, severity, given_positive=False, p0=None):
     )
 
 
+_GL_S, _GL_W = np.polynomial.legendre.leggauss(20)
+_GL_S, _GL_W = (_GL_S + 1) / 2, _GL_W / 2  # Gauss-Legendre on [0, 1]
+
+
+def _tilted_raw_moments(cgf, t, order):
+    r"""
+    The tilted raw moments :math:`m_k(t)=M^{(k)}(t)/M(t)`, :math:`k=1,\ldots,` ``order`` (at
+    most 4), from the derivatives :math:`K',\ldots,K^{(k)}` of the cgf.
+    """
+    k1 = np.asarray(cgf.dK(t), dtype=float)
+    k2 = np.asarray(cgf.d2K(t), dtype=float) if order >= 2 else 0.0
+    k3 = np.asarray(cgf.d3K(t), dtype=float) if order >= 3 else 0.0
+    k4 = np.asarray(cgf.d4K(t), dtype=float) if order >= 4 else 0.0
+    m = [k1, k2 + k1**2, k3 + 3 * k2 * k1 + k1**3]
+    m.append(k4 + 4 * k3 * k1 + 3 * k2**2 + 6 * k2 * k1**2 + k1**4)
+    return m[:order]
+
+
+def _equilibrium_terms(cgf, mu, h, t, order):
+    r"""
+    The equilibrium cgf :math:`K_e(t)=\log g(t)-\log\mu`, :math:`g(t)=(M(t)-1)/t`, and its
+    derivatives up to ``order`` (at most 3), as a list ``[K_e, K_e', ...]``.
+
+    With :math:`r_k=g^{(k)}/g`, the derivatives of :math:`\log g` are the cumulants belonging
+    to the "raw moments" :math:`r_k`. For :math:`|t|\ge h`, :math:`tg=M-1` gives the recursion
+    :math:`tr_k=q\,m_k-kr_{k-1}`, with :math:`r_0=1`, :math:`q=tM/(M-1)` and :math:`m_k` the
+    tilted raw moments. For :math:`|t|<h` it cancels, and
+    :math:`g^{(k)}(t)=\int_0^1s^kM^{(k+1)}(st)\,ds` by Gauss-Legendre quadrature instead.
+    """
+    t = np.asarray(t, dtype=float)
+    shape = t.shape
+    t = t.reshape(-1)
+    near = np.abs(t) < h
+    logg = np.empty_like(t)
+    r = [np.empty_like(t) for _ in range(order)]
+    if np.any(~near):
+        tf = t[~near]
+        Kf = np.asarray(cgf.K(tf), dtype=float)
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            # log((M - 1) / t), with M - 1 = expm1(K) of the sign of t
+            pos = Kf + np.log(-np.expm1(-Kf)) - np.log(np.abs(tf))
+            neg = np.log(-np.expm1(Kf)) - np.log(np.abs(tf))
+            logg[~near] = np.where(tf > 0, pos, neg)
+            if order:
+                q = tf / -np.expm1(-Kf)
+                m = _tilted_raw_moments(cgf, tf, order)
+                prev = 1.0
+                for k in range(order):
+                    prev = (q * m[k] - (k + 1) * prev) / tf
+                    r[k][~near] = prev
+    if np.any(near):
+        st = _GL_S[:, None] * t[near][None, :]
+        flat = st.reshape(-1)
+        M = np.exp(np.asarray(cgf.K(flat), dtype=float)).reshape(st.shape)
+        m = [mk.reshape(st.shape) for mk in _tilted_raw_moments(cgf, flat, order + 1)]
+        w = _GL_W[:, None]
+        s = _GL_S[:, None]
+        g = np.sum(w * M * m[0], axis=0)
+        logg[near] = np.log(g)
+        for k in range(order):
+            r[k][near] = np.sum(w * s ** (k + 1) * M * m[k + 1], axis=0) / g
+    out = [logg - np.log(mu)]
+    if order:
+        zeros = [0.0] * (4 - order)
+        out.extend(_cumulants_from_moments(*r, *zeros)[:order])
+    return [o.reshape(shape) for o in out]
+
+
+def _equilibrium(cgf):
+    r"""
+    Cumulant generating function of the equilibrium distribution, see
+    :func:`spapprox.equilibrium`.
+    """
+    if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+        raise TypeError("The cgf should be a UnivariateCumulantGeneratingFunction")
+    mu = float(cgf.dK0)
+    if not mu > 0:
+        raise ValueError(f"The equilibrium distribution needs a positive mean, got {mu}")
+    domain = _domain_in_t_units(cgf)
+    if domain.has_ineq_constraints:
+        raise NotImplementedError("Domains with linear constraints are not supported")
+    h = 0.05 / np.sqrt(float(cgf.d2K0))
+    for b in (domain.l, domain.le, domain.g, domain.ge):
+        if b is not None and np.isfinite(b):
+            if b == 0:
+                raise ValueError("The cgf should be finite around 0")
+            h = min(h, abs(float(b)) / 2)
+    return UnivariateCumulantGeneratingFunction(
+        lambda t, c=cgf: _equilibrium_terms(c, mu, h, t, 0)[0],
+        dK=lambda t, c=cgf: _equilibrium_terms(c, mu, h, t, 1)[1],
+        d2K=lambda t, c=cgf: _equilibrium_terms(c, mu, h, t, 2)[2],
+        d3K=lambda t, c=cgf: _equilibrium_terms(c, mu, h, t, 3)[3],
+        domain=domain,
+    )
+
+
 class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
     r"""
     Class for cumulant generating function of a multivariate distribution

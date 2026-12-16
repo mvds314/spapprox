@@ -61,7 +61,7 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`,
-`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `univariate_empirical`,
+`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
@@ -255,6 +255,10 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   distribution of the mean of a sample with one outlier, one component per resample count `r`
   of the outlier (Kuonen, section 5.2). Components are not evaluated outside their support, estimated as `K'` at the
   ends of the domain. Only `x`, no `t`. Not a `SaddlePointApprox` subclass.
+- `RuinProbability(claims, intensity, premium)` -- infinite-horizon ruin probability
+  `psi(u)` (Cramér-Lundberg model) as `rho (1 - F(u))`, `F` the approximation of the compound
+  geometric sum of `equilibrium(claims)` given `N > 0`. `adjustment_coefficient` is the upper
+  bound of that cgf's domain; `lundberg(u)` is `C exp(-R u)`. Not a `SaddlePointApprox` subclass.
 - `RatioSaddlePointApprox(cgf, definite_pair=None)` -- ratio `X / Y` from the bivariate
   cgf of `(X, Y)`, denominator of either sign (Broda and Kan, 2016). The cdf is assembled
   from existing cdfs, `P(W<0) + P(Y<0) - 2 P(W<0, Y<0)` with `W = X - rY`; the density is

@@ -232,6 +232,14 @@ derivatives are analytic, so nothing is differentiated numerically.
   (`_zero_truncated`, `log M_N(u) + log(-expm1(-d))`, `d = K_N - log p0`, so neither end
   overflows); `_count_p0` evaluates `exp(K_N(-700))`, and returns 0 when `K_N` still falls
   between `-350` and `-700` (a shifted count).
+- `equilibrium(cgf)` (`_equilibrium`, `_equilibrium_terms`): cgf of the integrated tail
+  distribution, `log((M(t) - 1) / t) - log mu`. With `r_k = g^(k) / g`, `g = (M - 1) / t`,
+  the derivatives are the cumulants of the "moments" `r_k`. For `|t| >= h` the recursion
+  `t r_k = q m_k - k r_{k-1}`, `q = t M / (M - 1)`; for `|t| < h = 0.05 / sd` (at most half
+  the distance to a domain bound) 20-point Gauss-Legendre for `int_0^1 s^k M^(k+1)(st) ds`,
+  which is exact at `t = 0`, so `dK0`... come out right without closed forms. `d3K` needs the
+  input's `d4K`; no `d4K` is supplied, it falls back to `_d4K_from_d3K`. Used by
+  `RuinProbability`.
 
 ## Multivariate-only API
 
