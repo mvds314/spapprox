@@ -289,3 +289,36 @@ def test_equilibrium_point_mass_is_uniform():
     np.testing.assert_allclose(q.K(t), exact, atol=1e-12)
     assert q.dK0 == pytest.approx(x / 2)
     assert q.d2K0 == pytest.approx(x**2 / 12)
+
+
+def test_sensitivity_order2_exact_hyperexponential():
+    # the derivative of the second-order approximation is closer to the exact derivative
+    lam, c = 1.0, 2.5
+    ruin = spa.RuinProbability(spa.exponential(scale=2.0), intensity=lam, premium=c)
+    T = [[-0.5, 0.0], [0.0, -0.2]]
+    u = np.array([0.5, 1.0, 5.0, 20.0, 50.0])
+    e = 1e-5
+    exact = (
+        _phase_type_psi([1 - e, e], T, lam, c, u) - _phase_type_psi([1 + e, -e], T, lam, c, u)
+    ) / (2 * e)
+    G = spa.exponential(scale=5.0)
+    err1 = np.abs(ruin.sensitivity(u, cgf=G) / exact - 1)
+    err2 = np.abs(ruin.sensitivity(u, cgf=G, order=2) / exact - 1)
+    assert err2.max() < 1.2e-2
+    assert err2.max() < err1.max()
+
+
+def test_sensitivity_order2_point_mass():
+    ruin = spa.RuinProbability(spa.gamma(a=2, scale=1.0), intensity=1.0, premium=2.5)
+    u = np.array([[1.0], [5.0]])
+    x = np.array([0.5, 4.0])
+    out = ruin.sensitivity(u, x=x, order=2)
+    assert out.shape == (2, 2)
+    np.testing.assert_allclose(
+        out[:, 1], ruin.sensitivity(u[:, 0], cgf=_point_mass(4.0), order=2), rtol=1e-7
+    )
+    # close to the first-order derivative, but not equal
+    np.testing.assert_allclose(out, ruin.sensitivity(u, x=x), rtol=5e-2)
+    assert ruin.sensitivity(0.0, x=3.0, order=2) == pytest.approx(1.0 / 2.5)
+    with pytest.raises(ValueError, match="order"):
+        ruin.sensitivity(1.0, x=3.0, order=3)
