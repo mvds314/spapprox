@@ -29,13 +29,22 @@ has integer values, and its probability function follows by adding one obligor a
 recursion behind the binomial expansion method of Huang et al., Appendix A). The loss is
 integer valued, so the VaR and ES depend on their exact definitions, while the saddle point
 approximation treats the loss as continuous. The exact columns give ``E[L | L >= VaR]`` and the
-coherent discrete ES of Kwok and Zheng (2018), (5.23),
-``(E[L 1{L >= VaR}] + VaR (q - P(L < VaR))) / (1 - q)``. They differ by 0.5-4%, and the saddle
-point ES lies between them at all three levels, 0.1% above ``E[L | L >= VaR]`` at 99%. So does
-Kwok and Zheng's, except at 99%, where it is 0.6% below both.
+coherent discrete ES of Acerbi and Tasche (2002), Kwok and Zheng (2018), (5.23),
+``(E[L 1{L >= VaR}] - VaR (q - P(L < VaR))) / (1 - q)``. They differ by 0.1-2.4%, and the
+saddle point ES is within 0.2% of the coherent one at all three levels. Kwok and Zheng's is
+0.7% below it at 99%, 0.4% at 95% and 0.1% at 90%.
+
+The second table is Kwok and Zheng's Table 5.2, Example 2 of Huang et al. (2007): 100 obligors
+with exposures 1, 2, ..., 100, default probability 0.1 and asset correlation 0.2. There the
+expected shortfall is Gordy's, (5.33): ``E[L 1{L > x} | Z] = mu(Z) P(L~ > x | Z)``, with ``L~``
+the size-biased loss of ``spa.size_biased`` and ``mu(Z)`` the conditional mean, so the tail
+expectation is a tail probability too. The VaR is (5.32), as above. The saddle point VaR and ES
+are within 0.01% of the exact values. Kwok and Zheng's are up to 0.2% lower, and so is their
+Monte Carlo column, so their simulation seems not to match the stated model exactly.
 
 References: Kwok and Zheng (2018), Saddlepoint Approximation Methods in Financial Engineering,
-Section 5.2; Huang, Oosterlee and van der Weide (2007), Higher-order saddlepoint
+Section 5.2; Acerbi and Tasche (2002), On the coherence of expected shortfall; Gordy (2004),
+Saddlepoint approximation, in CreditRisk+ in the Banking Industry; Huang, Oosterlee and van der Weide (2007), Higher-order saddlepoint
 approximations in the Vasicek portfolio credit loss model; Glasserman (2006), Measuring
 marginal risk contributions in credit portfolios; Martin (2006), The saddlepoint method and
 portfolio optionalities.
@@ -90,7 +99,7 @@ def exact_var_es(q):
     """Exact VaR, E[L | L >= VaR] and the coherent ES (5.23) of Kwok and Zheng (2018)."""
     var = np.searchsorted(cdf, q)
     upper = (loss * pmf)[var:].sum()
-    return var, upper / pmf[var:].sum(), (upper + var * (q - cdf[var - 1])) / (1 - q)
+    return var, upper / pmf[var:].sum(), (upper - var * (q - cdf[var - 1])) / (1 - q)
 
 
 # Kwok and Zheng (2018), Table 5.1: VaR (saddle point), ES (5.22a), ES (Monte Carlo)
@@ -112,6 +121,86 @@ for q, (kv, kes, kmc) in kwok.items():
         f"{q:5.2f} {var:8.2f} {es['Martin']:8.2f} {es['BW']:8.2f} {v_ex:6d}"
         f" {es_ge:8.2f} {es_at:8.2f}"
         f" | {kv:8.2f} {kes:8.2f} {kmc:8.2f}"
+    )
+
+
+
+def bernoulli_sum(v, p):
+    """The cgf of sum_i v_i B_i, with independent B_i ~ Bernoulli(p), with four derivatives."""
+    logit = np.log(p) - np.log1p(-p)
+
+    def cumulant(t, k):  # sum_i v_i^k kappa_k(B_i) under the tilt t
+        w = 1 / (1 + np.exp(-(np.multiply.outer(np.asarray(t, dtype=float), v) + logit)))
+        kappa = [w, w * (1 - w), w * (1 - w) * (1 - 2 * w), w * (1 - w) * (1 - 6 * w * (1 - w))]
+        return (kappa[k - 1] * v**k).sum(-1)
+
+    return spa.UnivariateCumulantGeneratingFunction(
+        lambda t: np.logaddexp(np.log1p(-p), np.log(p) + np.multiply.outer(t, v)).sum(-1),
+        dK=lambda t: cumulant(t, 1),
+        d2K=lambda t: cumulant(t, 2),
+        d3K=lambda t: cumulant(t, 3),
+        d4K=lambda t: cumulant(t, 4),
+    )
+
+
+def gordy_var_es(v, p, rho, levels, nodes=64):
+    """VaR (5.32) and Gordy's ES (5.33) in the Vasicek model, averaged over the factor."""
+    z, wz = np.polynomial.hermite_e.hermegauss(nodes)
+    wz = wz / wz.sum()
+    pz = sps.norm.cdf((sps.norm.ppf(p) - np.sqrt(rho) * z) / np.sqrt(1 - rho))
+    grid = np.linspace(0, v.sum(), 20001)
+    sf, tail = np.zeros_like(grid), np.zeros_like(grid)
+    t = np.concatenate([-np.geomspace(2, 1e-5, 200), np.geomspace(1e-5, 1, 400)])
+    for pj, wj in zip(pz[wz > 1e-16], wz[wz > 1e-16]):
+        cgf = bernoulli_sum(v, pj)
+        # P(L > x | z) and E[L 1{L > x} | z] = mu(z) P(L~ > x | z), on the grid
+        for out, c, factor in ((sf, cgf, 1.0), (tail, spa.size_biased(cgf), cgf.dK0)):
+            x = np.asarray(c.dK(t))
+            with np.errstate(all="ignore"):
+                s = 1 - np.asarray(spa.UnivariateSaddlePointApprox(c).cdf(t=t))
+            ok = np.isfinite(x) & np.isfinite(s)
+            out += wj * factor * np.interp(grid, x[ok], s[ok], left=1, right=0)
+    var = np.array([np.interp(-(1 - q), -sf, grid) for q in levels])
+    return var, np.interp(var, grid, tail) / (1 - np.asarray(levels))
+
+
+def exact_tables(v, p, rho, levels, nodes=128):
+    """Exact lattice VaR and coherent ES (5.23), adding one obligor at a time per node."""
+    z, wz = np.polynomial.hermite_e.hermegauss(nodes)
+    wz = wz / wz.sum()
+    pz = sps.norm.cdf((sps.norm.ppf(p) - np.sqrt(rho) * z) / np.sqrt(1 - rho))
+    pmf = np.zeros(int(v.sum()) + 1)
+    for pj, wj in zip(pz, wz):
+        f = np.zeros_like(pmf)
+        f[0] = 1
+        for e in v.astype(int):
+            f[e:], f[:e] = (1 - pj) * f[e:] + pj * f[:-e], (1 - pj) * f[:e]
+        pmf += wj * f
+    c, loss = np.cumsum(pmf), np.arange(pmf.size)
+    var = np.searchsorted(c, levels)
+    es = [((loss * pmf)[k:].sum() - k * (q - c[k - 1])) / (1 - q) for k, q in zip(var, levels)]
+    return var, np.array(es)
+
+
+# Kwok and Zheng (2018), Table 5.2: VaR (5.32), VaR MC, ES (5.33), ES MC
+kwok52 = {
+    0.99: (2080.75, 2079.96, 2427.47, 2427.55),
+    0.95: (1428.64, 1428.51, 1826.93, 1827.26),
+    0.9: (1126.03, 1125.88, 1543.95, 1544.08),
+}
+levels = list(kwok52)
+v52 = np.arange(1, 101.0)
+var52, es52 = gordy_var_es(v52, 0.1, 0.2, levels)
+var_ex, es_ex = exact_tables(v52, 0.1, 0.2, levels)
+print("\nTable 5.2: exposures 1, ..., 100, p = 0.1, rho = 0.2")
+print(
+    f"{'q':>5} {'VaR':>8} {'ES':>8} {'exact':>6} {'(5.23)':>8}"
+    f" | {'Kwok VaR':>8} {'VaR MC':>8} {'ES':>8} {'ES MC':>8}"
+)
+for i, (q, (kv, kvmc, kes, kesmc)) in enumerate(kwok52.items()):
+    print(
+        f"{q:5.2f} {var52[i]:8.2f} {es52[i]:8.2f} {var_ex[i]:6d} {es_ex[i]:8.2f}"
+        f" | {kv:8.2f} {kvmc:8.2f} {kes:8.2f} {kesmc:8.2f}"
     )
 
 fig, ax = plt.subplots(facecolor="w")

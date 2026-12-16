@@ -61,7 +61,8 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`,
-`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `univariate_empirical`,
+`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`,
+`discrete`, `creditrisk_plus`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
@@ -165,6 +166,7 @@ domain through the matching `Domain` operation):
 | `MultivariateCumulantGeneratingFunction.from_univariate(*cgfs)` | stack *independent* univariates |
 | `spa.mixture(cgfs, weights)` | finite mixture, `log sum p_i exp(K_i)`; univariate only |
 | `spa.compound(count, severity)`, `spa.compound_poisson(mu, severity)` | random sum `K_N(K_Y(t))`; univariate only |
+| `spa.size_biased(cgf)` | density `x f(x) / mu`, cgf `K + log K' - log K'(0)`; for Gordy's ES |
 
 The numerical differentiation backend is chosen per object via
 `numdiff_backend="numdifftools"` (default) or `"findiff"`, and the derivative
@@ -228,7 +230,8 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
 
 - `UnivariateSaddlePointApprox(cgf)` -- `pdf`, `cdf`, `ppf`, and for risk measures
   `partial_expectation` (`E[X 1{X <= x}]` or the upper tail; Martin (2006) or Butler-Wood
-  (2004), `backend="BW"`) and `expected_shortfall(q)`.
+  (2004), `backend="BW"`) and `expected_shortfall(q)` (also `backend="Gordy"`: `mu P(L~ > VaR)`
+  with `L~` from `size_biased`; with `delta`, the coherent ES of a lattice loss).
 - `UnivariateSaddlePointApproxMean(cgf, sample_size)` -- sample mean; thin
   subclass wiring in `univariate_sample_mean`.
 - `MultivariateSaddlePointApprox(cgf)` -- `pdf`, marginals (`spa[i]`,
