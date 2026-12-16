@@ -55,7 +55,7 @@ Dependencies run strictly one way:
 `util / diff / domain -> cgf_base -> cgfs -> spa` (and `mvn -> kl -> spa`). Nothing in `diff.py` or
 `domain.py` knows about CGFs; keep it that way when adding code.
 
-Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the eight
+Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
@@ -249,7 +249,10 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   Not a `SaddlePointApprox` subclass, since it holds a family of cgfs.
 - `MultivariateEstimatingEquationSaddlePointApprox(psi, x, weights, given=None)` --
   vector `tau`, weighted structure only: joint pdf, `fit_pdf` grid, marginal
-  pdf/cdf/ppf, `mean`, `cov`.
+  pdf/cdf/ppf, `mean`, `cov`. Marginals by `backend="grid"` (default), `"laplace"`,
+  `"temme"` (cdf/ppf) or `"integrate"` (`p = 2`), the last three without a `p`-dimensional grid.
+- `StudentizedMeanSaddlePointApprox(x)` -- bootstrap distribution of the studentized mean
+  (Daniels and Young, 1991) and the bootstrap-t `interval`, on the class above.
 - `MixtureSaddlePointApprox(components, weights, atoms=None)` -- mixes the approximations of
   components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
   `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche).
