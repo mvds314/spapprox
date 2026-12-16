@@ -86,7 +86,13 @@ from .cgfs import (
     univariate_empirical,
     univariate_sample_mean,
 )
-from .cgf_base import _compound, _count_p0
+from .cgf_base import (
+    _compound,
+    _count_p0,
+    _ruin_kappa,
+    _ruin_maximum_cgf,
+    _ruin_time_cgf,
+)
 from .domain import Domain
 from .kl import _kl_cdf as _kl_cdf_general
 from .mvn import _kolassa_orthant, _mvn_logtail
@@ -6347,6 +6353,17 @@ class RuinProbability:
     small :math:`u`. Claims without a moment generating function (Pareto, lognormal) have no
     adjustment coefficient and are out of reach.
 
+    **Diffusion.** With ``diffusion`` :math:`\sigma>0` the capital also moves as
+    :math:`\sigma W_s`, a Brownian motion. With :math:`\kappa(v)=\lambda(M_Y(v)-1)-cv+
+    \sigma^2v^2/2` and :math:`h(v)=\kappa(v)/v`, the maximum :math:`M` of the claim surplus has
+    :math:`E[e^{bM}]=h(0)/h(b)` (for :math:`\sigma=0` the compound geometric form above), and
+    :math:`\psi(u)=P(M>u)` is the Lugannani-Rice tail of that cgf. There is no atom:
+    :math:`\psi(0)=1`, as the Brownian motion crosses zero at once. :math:`R` is the positive
+    root of :math:`\kappa`.
+
+    **Finite horizon.** ``psi(u, t)`` is the probability of ruin before time :math:`t`, see
+    :meth:`psi`.
+
     Parameters
     ----------
     claims : UnivariateCumulantGeneratingFunction
@@ -6355,13 +6372,16 @@ class RuinProbability:
         The claim arrival rate :math:`\lambda`, positive.
     premium : float
         The premium rate :math:`c`, with :math:`c>\lambda\mu` (net profit condition).
+    diffusion : float, optional
+        The volatility :math:`\sigma\ge0` of the Brownian perturbation. Default 0.
 
     Attributes
     ----------
     rho : float
-        :math:`\rho=\lambda\mu/c=\psi(0)`.
+        :math:`\rho=\lambda\mu/c`, which is :math:`\psi(0)` for :math:`\sigma=0`.
     approx : UnivariateSaddlePointApprox
-        The approximation of :math:`Z\mid N>0`.
+        The approximation of :math:`Z\mid N>0` (:math:`\sigma=0`) or of :math:`M`
+        (:math:`\sigma>0`).
 
     Examples
     --------
@@ -6384,14 +6404,20 @@ class RuinProbability:
     [1] Asmussen, Albrecher (2010) - Ruin Probabilities, chapters IV and IX
     [2] Gatto (2020) - The stability of the probability of ruin, Stochastic Models 36(1)
     [3] Butler (2007) - Saddlepoint Approximations with Applications
+    [4] Gatto, Baumgartner (2016) - Saddlepoint approximations to the probability of ruin in
+        finite time for the compound Poisson risk process perturbed by diffusion
+    [5] Dufresne, Gerber (1991) - Risk theory for the compound Poisson process that is
+        perturbed by diffusion
     """
 
-    def __init__(self, claims, intensity, premium):
+    def __init__(self, claims, intensity, premium, diffusion=0.0):
         if not isinstance(claims, UnivariateCumulantGeneratingFunction):
             raise TypeError("claims should be a UnivariateCumulantGeneratingFunction")
-        intensity, premium = float(intensity), float(premium)
+        intensity, premium, diffusion = float(intensity), float(premium), float(diffusion)
         if not intensity > 0 or not premium > 0:
             raise ValueError("intensity and premium should be positive")
+        if not diffusion >= 0:
+            raise ValueError("diffusion should be nonnegative")
         mu = float(claims.dK0)
         if not mu > 0:
             raise ValueError(f"The mean claim size should be positive, got {mu}")
@@ -6405,55 +6431,153 @@ class RuinProbability:
         self.premium = premium
         self.mu = mu
         self.rho = rho
-        count = negative_binomial(r=1, p=1 - rho)
+        self.diffusion = diffusion
         self._equilibrium = equilibrium(claims)
-        cgf = _compound(count, self._equilibrium, given_positive=True, p0=1 - rho)
+        if diffusion > 0:
+            cgf = _ruin_maximum_cgf(claims, intensity, premium, diffusion)
+        else:
+            count = negative_binomial(r=1, p=1 - rho)
+            cgf = _compound(count, self._equilibrium, given_positive=True, p0=1 - rho)
         self.approx = UnivariateSaddlePointApprox(cgf)
+
+    def _kappa(self, v, order=0):
+        r""":math:`\kappa(v)=\lambda(M_Y(v)-1)-cv+\sigma^2v^2/2` and its derivatives."""
+        return _ruin_kappa(self.claims, self.intensity, self.premium, self.diffusion, v, order)
 
     @property
     def adjustment_coefficient(self):
         r"""
         The adjustment coefficient :math:`R`, the positive root of
-        :math:`\lambda(M_Y(R)-1)=cR`, or ``nan`` if :math:`M_Y` stays too small for one to
-        exist. It is the upper bound of the domain of the cgf of :math:`Z`.
+        :math:`\kappa(R)=\lambda(M_Y(R)-1)-cR+\sigma^2R^2/2=0`, or ``nan`` if :math:`M_Y` stays
+        too small for one to exist. It is the upper bound of the domain of the cgf of
+        :math:`Z` (or :math:`M`).
         """
         if not hasattr(self, "_adjustment_coefficient_cache"):
             dom = self.approx.cgf.domain
             R = min((float(b) for b in (dom.l, dom.le) if b is not None), default=np.inf)
-            with np.errstate(over="ignore"):
-                res = self.intensity * np.expm1(float(self.claims.K(R))) - self.premium * R
+            with np.errstate(over="ignore", invalid="ignore"):
+                res = float(self._kappa(R)[0])
             if not (np.isfinite(R) and abs(res) <= 1e-6 * self.premium * R):
                 R = np.nan
             self._adjustment_coefficient_cache = R
         return self._adjustment_coefficient_cache
 
     @type_wrapper(xloc=1)
-    def psi(self, u, fillna=np.nan, **kwargs):
+    def psi(self, u, t=None, fillna=np.nan, **kwargs):
         r"""
-        Saddle point approximation of the ruin probability :math:`\psi(u)`.
+        Saddle point approximation of the ruin probability :math:`\psi(u)`, or, with ``t``,
+        of the probability :math:`\psi(u,t)=P(T\le t)` of ruin before time :math:`t`.
+
+        **Finite horizon** (Gatto and Baumgartner, 2016). Treat the capital as a variable
+        :math:`X`: :math:`\nu(ds,dx)=P_x(T\in ds)\,dx` is a joint (defective) distribution of
+        :math:`(T,X)`, and :math:`\psi(u,t)=\psi(u)\,P_\nu(T\le t\mid X=u)`, a conditional
+        cdf, approximated by Skovgaard's formula,
+        :meth:`BivariateSaddlePointApprox.conditional_cdf`. With :math:`r(a)` the smaller root
+        of :math:`\kappa(r)=-a`, the fluctuation identity for spectrally negative Lévy
+        processes (Kyprianou, 2014, Theorem 8.1) gives the transform
+
+        .. math::
+            \int\!\!\int e^{as+bx}\,\nu(ds,dx) = \frac{h[b,r(a)]}{-\kappa[b,r(a)]},
+
+        with :math:`f[b,r]=(f(b)-f(r))/(b-r)` the divided difference, normalized by
+        :math:`\int\psi=(\lambda E[Y^2]+\sigma^2)/(2(c-\lambda\mu))`. Its gradient and Hessian
+        are analytic; its saddle point minimizes a convex function, by damped Newton steps.
+
+        This is accurate for large capital only, and poor with diffusion. Against the exact
+        :math:`\psi(u,t)` for exponential claims (mean 1, :math:`\lambda=0.7`, :math:`c=1`,
+        :math:`\sigma=0`), for :math:`t` from 1 to 100, the largest relative errors are:
+
+        ============  ===========  ===========
+        :math:`u`     order 1      order 2
+        ============  ===========  ===========
+        0.5           +19%         -35%
+        1             +15%         -22%
+        3             +8%          -7%
+        10            +4%          -1.8%
+        20            +3.2%        -1.0%
+        ============  ===========  ===========
+
+        With diffusion (:math:`\lambda=1`, :math:`c=1.1`, :math:`\sigma=0.5`, against Monte
+        Carlo) ``order=1`` is 24-34% too high for :math:`u\le3` and 11% at :math:`u=10`;
+        ``order=2`` is worse. The difficulty is the time of ruin itself: under :math:`\nu` its
+        density is positive at 0 and it has a long tail (its cgf is finite only for
+        :math:`a<0.027` against :math:`E[T]=11`, and with diffusion :math:`a<0.0021` against
+        :math:`E[T]=121`). About 1.5 s per point.
 
         Parameters
         ----------
         u : array_like
-            Initial capital. :math:`\psi(u)=1` for :math:`u<0` and :math:`\rho` for
-            :math:`u=0`.
+            Initial capital. :math:`\psi(u)=1` for :math:`u<0`; :math:`\psi(0)=\rho` for
+            :math:`\sigma=0` and 1 for :math:`\sigma>0`.
+        t : array_like, optional
+            Time horizon, broadcast against ``u``. Default ``None``: infinite.
+            :math:`\psi(u,t)=0` for :math:`t\le0`. For :math:`u=0` and :math:`\sigma=0` the
+            result is NaN.
         fillna : float, optional
             Replaces NaNs, see :meth:`UnivariateSaddlePointApprox.cdf`.
         **kwargs
             Passed to :meth:`UnivariateSaddlePointApprox.cdf`, e.g., ``backend`` or ``order``.
+            With ``t``, only ``order``: 2 uses the second-order conditional approximation of
+            Kolassa (1996), ``backend="Kolassa"``, with third and fourth derivatives by
+            differences of the analytic Hessian.
 
         Returns
         -------
         array_like
-            :math:`\psi(u)`.
+            :math:`\psi(u)` or :math:`\psi(u,t)`.
+
+        Examples
+        --------
+        >>> import spapprox as spa
+        >>> ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1)
+        >>> round(float(ruin.psi(10.0, t=30.0)), 4)  # exact 0.0240
+        0.0247
+
+        References
+        ----------
+        [1] Gatto, Baumgartner (2016) - Saddlepoint approximations to the probability of ruin
+            in finite time for the compound Poisson risk process perturbed by diffusion
+        [2] Kyprianou (2014) - Fluctuations of Lévy Processes with Applications, Theorem 8.1
+        [3] Asmussen, Albrecher (2010) - Ruin Probabilities, chapter V
+        [4] Kolassa (1996) - Higher-order approximations to conditional distribution functions
         """
+        if t is not None:
+            return self._psi_finite(u, t, fillna=fillna, **kwargs)
         u = np.asarray(u, dtype=float)
-        out = np.where(u < 0, 1.0, self.rho)
+        at0 = 1.0 if self.diffusion > 0 else self.rho
+        out = np.where(u < 0, 1.0, at0)
         pos = u > 0
         if np.any(pos):
             F = np.asarray(self.approx.cdf(x=u[pos], fillna=fillna, **kwargs), dtype=float)
-            out[pos] = self.rho * (1 - F)
+            out[pos] = (1.0 if self.diffusion > 0 else self.rho) * (1 - F)
         return out
+
+    def _psi_finite(self, u, t, fillna=np.nan, order=1):
+        r""":meth:`psi` with a finite horizon ``t``."""
+        _check_order(order)
+        u, t = np.broadcast_arrays(np.asarray(u, dtype=float), np.asarray(t, dtype=float))
+        out = np.where(u < 0, 1.0, np.nan)
+        out = np.where((u >= 0) & (t <= 0), 0.0, out)
+        if self.diffusion > 0:
+            out = np.where((u == 0) & (t > 0), 1.0, out)
+        todo = (u > 0) & (t > 0)
+        if np.any(todo):
+            if not hasattr(self, "_time_approx_cache"):
+                cgf, _ = _ruin_time_cgf(self.claims, self.intensity, self.premium, self.diffusion)
+                self._time_approx_cache = BivariateSaddlePointApprox(cgf)
+            approx = self._time_approx_cache
+            backend = "Kolassa" if order == 2 else "Skovgaard"
+            psi_u = np.asarray(self.psi(u[todo], order=order), dtype=float)
+            cond = np.array(
+                [
+                    approx.conditional_cdf(float(tt), given={1: float(uu)}, backend=backend)
+                    for uu, tt in zip(u[todo], t[todo])
+                ],
+                dtype=float,
+            )
+            out = out.copy()
+            out[todo] = psi_u * np.clip(cond, 0.0, 1.0)
+        return np.where(np.isnan(out), fillna, out)
 
     @type_wrapper(xloc=1)
     def lundberg(self, u):
@@ -6462,10 +6586,12 @@ class RuinProbability:
         :math:`R` the :attr:`adjustment_coefficient` and
 
         .. math::
-            C = \frac{c-\lambda\mu}{\lambda M_Y'(R)-c},
+            C = \frac{c-\lambda\mu}{\kappa'(R)}, \qquad
+            \kappa'(R) = \lambda M_Y'(R)-c+\sigma^2R,
 
-        Asmussen and Albrecher (2010), chapter IV. Exact for exponential claims, where
-        :math:`C=\rho`; otherwise accurate only for large :math:`u`.
+        Asmussen and Albrecher (2010), chapter IV, from the pole of :math:`E[e^{bM}]` at
+        :math:`R`. Exact for exponential claims without diffusion, where :math:`C=\rho`;
+        otherwise accurate only for large :math:`u`.
 
         Parameters
         ----------
@@ -6483,9 +6609,7 @@ class RuinProbability:
     def lundberg_constant(self):
         r"""The constant :math:`C` of the Cramér-Lundberg approximation, see :meth:`lundberg`."""
         R = self.adjustment_coefficient
-        dM = np.exp(float(self.claims.K(R))) * float(self.claims.dK(R))
-        lam, c = self.intensity, self.premium
-        return (c - lam * self.mu) / (lam * dM - c)
+        return (self.premium - self.intensity * self.mu) / float(self._kappa(R, 1)[1])
 
     _sensitivity_singular_width = 0.02
 
@@ -6569,6 +6693,8 @@ class RuinProbability:
         [1] Gatto (2020) - The stability of the probability of ruin, Stochastic Models 36(1),
             Theorem 3.6
         """
+        if self.diffusion > 0:
+            raise NotImplementedError("The sensitivity is not implemented with diffusion")
         if (x is None) == (cgf is None):
             raise ValueError("Give either x or cgf")
         _check_order(order)

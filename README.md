@@ -139,6 +139,9 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   geometric (Pollaczek-Khinchine) representation with `equilibrium(claims)`, the cgf of the
   integrated tail distribution. Also the adjustment coefficient, the Cramér-Lundberg
   approximation, and the sensitivity of `psi(u)` to extra claims of a given size (Gatto, 2020).
+  With `diffusion=sigma` the capital also follows a Brownian motion. `psi(u, t)` gives ruin
+  before time `t` (Gatto and Baumgartner, 2016): accurate for capital of several mean claims,
+  poor for small capital and with diffusion.
 
 ### Available cgfs
 
@@ -221,6 +224,7 @@ needs `statsmodels`.
 | [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor (Kwok and Zheng, 2018) |
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
 | [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
+| [`example_ruin_finite_horizon.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_finite_horizon.py) | ruin before a time horizon, with and without diffusion, against exact values and Monte Carlo |
 | [`example_mixture.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_mixture.py) | a two-regime mixture: one day by mixing component approximations, the mean of 20 days with the mixture cgf |
 | [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |
