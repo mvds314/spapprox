@@ -47,6 +47,7 @@ from scipy.special import expit, gammaln, log_expit, log_ndtr, logsumexp, softma
 from .cgf_base import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
+    _mixture,
 )
 from .domain import Domain
 from .util import type_wrapper
@@ -1643,6 +1644,57 @@ def univariate_sample_mean(cgf, sample_size):
         d4K=lambda t, n=sample_size, cgf=cgf: cgf.d4K(t / n) / n**3,
         domain=cgf.domain.mul(sample_size / cgf.scale),
     )
+
+
+def mixture(cgfs, weights):
+    r"""
+    Cumulant generating function of a finite mixture.
+
+    With probability :math:`p_i` the variable :math:`X` is drawn from the distribution with
+    cgf :math:`K_i`, so its moment generating function is :math:`\sum_ip_ie^{K_i(t)}` and
+
+    .. math::
+        K(t) = \log\sum_{i=1}^k p_i e^{K_i(t)},
+
+    finite where all :math:`K_i` are. The derivatives up to the fourth are analytic, by the
+    law of total cumulance: with the tilted weights :math:`w_i(t)=p_ie^{K_i(t)-K(t)}`,
+    :math:`K'(t)=\sum_iw_i(t)K_i'(t)`, and so on. No ``dK_inv``: the saddle point equation is
+    solved numerically.
+
+    The cgf is exact, but with well separated components the density is multimodal, and the
+    saddle point approximation of :math:`K` misses the trough between the modes. For the
+    mixture itself, mix the approximations of the components instead. The mixture cgf is meant
+    for further algebra: the sum or mean of i.i.d. mixture variables, a regime model aggregated
+    over periods, a compound sum with mixture severities.
+
+    Parameters
+    ----------
+    cgfs : sequence of UnivariateCumulantGeneratingFunction
+        The cgfs :math:`K_i` of the components.
+    weights : array_like
+        The mixing probabilities :math:`p_i`, positive and summing to one.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the mixture.
+
+    Examples
+    --------
+    A scale mixture of normals, and the mean of 20 i.i.d. copies:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.mixture([spa.norm(scale=1), spa.norm(scale=3)], [0.8, 0.2])
+    >>> round(float(cgf.d2K0), 6)
+    2.6
+    >>> mean20 = spa.univariate_sample_mean(cgf, 20)
+
+    References
+    ----------
+    [1] Butler (2007) - Saddlepoint Approximations with Applications
+    [2] Kuonen (2000) - Saddlepoint approximations in resampling methods, Section 5.2
+    """
+    return _mixture(cgfs, weights)
 
 
 def univariate_empirical(x):
