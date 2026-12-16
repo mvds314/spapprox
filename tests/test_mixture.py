@@ -1,9 +1,12 @@
 """
-Tests for the finite mixture cgf, ``spa.mixture``.
+Tests for the finite mixture cgf, ``spa.mixture``, and for mixing approximations,
+``spa.MixtureSaddlePointApprox``.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
+import scipy.optimize as spo
 import scipy.stats as sps
 
 import spapprox as spa
@@ -107,3 +110,133 @@ def test_mean_of_normal_mixtures():
     pdf = (pk * sps.norm.pdf(x, mu, sd)).sum(0)
     np.testing.assert_allclose(approx.cdf(x=x), cdf, rtol=1e-2)
     np.testing.assert_allclose(approx.pdf(x=x), pdf, rtol=5e-2)
+
+
+# MixtureSaddlePointApprox: mixing the approximations of the components
+
+
+def _exact_normal_mixture(x, locs, scales, weights):
+    cdf = sum(w * sps.norm.cdf(x, m, s) for m, s, w in zip(locs, scales, weights))
+    pdf = sum(w * sps.norm.pdf(x, m, s) for m, s, w in zip(locs, scales, weights))
+    return cdf, pdf
+
+
+def test_separated_normals():
+    """
+    Normal components are approximated exactly, so mixing them is exact, also in the trough
+    where the approximation of the mixture cgf is off by a factor 20.
+    """
+    locs, scales, weights = [-3, 3], [1, 1], [0.5, 0.5]
+    cgfs = [spa.norm(loc=m, scale=s) for m, s in zip(locs, scales)]
+    approx = spa.MixtureSaddlePointApprox(cgfs, weights)
+    x = np.array([-5, -3, -1.5, 0, 1.5, 3, 5])
+    cdf, pdf = _exact_normal_mixture(x, locs, scales, weights)
+    np.testing.assert_allclose(approx.cdf(x), cdf, rtol=1e-8)
+    np.testing.assert_allclose(approx.pdf(x), pdf, rtol=1e-8)
+    q = np.array([0.01, 0.3, 0.5, 0.7, 0.99])
+    np.testing.assert_allclose(approx.cdf(approx.ppf(q)), q, rtol=1e-8)
+    direct = spa.UnivariateSaddlePointApprox(spa.mixture(cgfs, weights))
+    assert direct.pdf(x=0.0, normalize_pdf=False) > 10 * pdf[3]
+
+
+def test_gamma_mixture():
+    approx = spa.MixtureSaddlePointApprox(
+        [spa.gamma(a=2), spa.gamma(a=20)], [0.3, 0.7]
+    )
+    x = np.array([-1.0, 0.0, 0.5, 2, 6, 12, 20, 30])
+    cdf = 0.3 * sps.gamma.cdf(x, 2) + 0.7 * sps.gamma.cdf(x, 20)
+    pdf = 0.3 * sps.gamma.pdf(x, 2) + 0.7 * sps.gamma.pdf(x, 20)
+    np.testing.assert_allclose(approx.cdf(x), cdf, rtol=1e-2, atol=1e-12)
+    np.testing.assert_allclose(approx.pdf(x), pdf, rtol=1e-2, atol=1e-12)
+    assert np.isclose(approx.mean, 0.3 * 2 + 0.7 * 20)
+    assert np.isclose(approx.variance, 0.3 * 6 + 0.7 * 420 - (0.3 * 2 + 0.7 * 20) ** 2)
+
+
+class _Tweedie:
+    """Exact compound Poisson-gamma: cdf, quantile and upper tail expectation."""
+
+    def __init__(self, mu, a, scale):
+        self.mu, self.a, self.scale = mu, a, scale
+        self.n = np.arange(1, 400)
+        self.pn = sps.poisson.pmf(self.n, mu)
+
+    def cdf(self, x):
+        g = sps.gamma.cdf(np.asarray(x)[..., None], self.n * self.a, scale=self.scale)
+        return np.exp(-self.mu) + np.sum(self.pn * g, axis=-1)
+
+    def ppf(self, q):
+        return spo.brentq(lambda x: self.cdf(x) - q, 1e-12, 1e4)
+
+    def upper_pe(self, v):
+        m = self.n * self.a * self.scale
+        return np.sum(self.pn * m * sps.gamma.sf(v, self.n * self.a + 1, scale=self.scale))
+
+
+def test_compound_atom():
+    mu, a, scale = 1.0, 2.0, 3.0
+    exact = _Tweedie(mu, a, scale)
+    approx = spa.MixtureSaddlePointApprox.from_compound(spa.poisson(mu), spa.gamma(a=a, scale=scale))
+    assert approx.atoms == {0.0: pytest.approx(np.exp(-mu))}
+    x = np.array([-1.0, 0.0, 0.5, 6, 17, 28, 39])
+    np.testing.assert_allclose(approx.cdf(x[:2]), [0, np.exp(-mu)], rtol=1e-12)
+    np.testing.assert_allclose(approx.cdf(x[2:]), exact.cdf(x[2:]), rtol=1e-2)
+    np.testing.assert_allclose(1 - approx.cdf(x[2:]), 1 - exact.cdf(x[2:]), rtol=3e-2)
+    assert np.isclose(approx.mean, mu * a * scale)
+    assert np.isclose(approx.variance, mu * a * (a + 1) * scale**2)
+    # inside the jump of the atom the quantile is the atom
+    assert abs(approx.ppf(0.2)) < 1e-8
+
+
+@pytest.mark.parametrize("order, rtol_var, rtol_es", [(1, 1e-2, 3e-2), (2, 1e-2, 3e-3)])
+def test_compound_var_es(order, rtol_var, rtol_es):
+    mu, a, scale = 1.0, 2.0, 3.0
+    exact = _Tweedie(mu, a, scale)
+    approx = spa.MixtureSaddlePointApprox.from_compound(spa.poisson(mu), spa.gamma(a=a, scale=scale))
+    q = np.array([0.5, 0.9, 0.99, 0.999])
+    var = np.array([exact.ppf(qq) for qq in q])
+    es = np.array([exact.upper_pe(v) for v in var]) / (1 - q)
+    np.testing.assert_allclose(approx.ppf(q, order=order), var, rtol=rtol_var)
+    np.testing.assert_allclose(approx.expected_shortfall(q, order=order), es, rtol=rtol_es)
+
+
+def test_compound_without_atom():
+    approx = spa.MixtureSaddlePointApprox.from_compound(spa.poisson(3) + 1, spa.exponential())
+    assert approx.atoms == {}
+    assert len(approx.components) == 1
+
+
+def test_atoms_and_partial_expectation():
+    """An atom at 2 with mass 0.25 next to a standard normal component."""
+    approx = spa.MixtureSaddlePointApprox([spa.norm()], [0.75], atoms={2.0: 0.25})
+    x = np.array([1.0, 2.0, 3.0])
+    np.testing.assert_allclose(approx.cdf(x), 0.75 * sps.norm.cdf(x) + 0.25 * (x >= 2))
+    lower = 0.75 * -sps.norm.pdf(x) + 0.25 * 2 * (x >= 2)
+    np.testing.assert_allclose(approx.partial_expectation(x), lower, atol=1e-10)
+    upper = 0.75 * sps.norm.pdf(x) + 0.25 * 2 * (x < 2)
+    np.testing.assert_allclose(approx.partial_expectation(x, tail="upper"), upper, atol=1e-10)
+    # q = 0.8 falls in the jump at 2: ES_0.8 = (E[X 1{X>2}] + 2 (F(2) - 0.8)) / 0.2
+    f2 = 0.75 * sps.norm.cdf(2) + 0.25
+    es = (0.75 * sps.norm.pdf(2) + 2 * (f2 - 0.8)) / 0.2
+    assert np.isclose(approx.ppf(0.8), 2.0)
+    assert np.isclose(approx.expected_shortfall(0.8), es, rtol=1e-8)
+
+
+def test_pandas_round_trip():
+    approx = spa.MixtureSaddlePointApprox([spa.norm(), spa.norm(loc=2)], [0.5, 0.5])
+    x = pd.Series([-1.0, 0.5, 2.0], index=list("abc"))
+    out = approx.cdf(x)
+    assert isinstance(out, pd.Series) and list(out.index) == list("abc")
+    assert isinstance(approx.cdf(0.5), float)
+
+
+def test_mixture_approx_invalid():
+    with pytest.raises(ValueError):
+        spa.MixtureSaddlePointApprox([spa.norm()], [0.5])  # does not sum to one
+    with pytest.raises(ValueError):
+        spa.MixtureSaddlePointApprox([spa.norm()], [0.5, 0.5])
+    with pytest.raises(ValueError):
+        spa.MixtureSaddlePointApprox([spa.norm()], [1.2], atoms={0.0: -0.2})
+    with pytest.raises(TypeError):
+        spa.MixtureSaddlePointApprox([lambda t: t], [1.0])
+    with pytest.raises(ValueError):
+        spa.MixtureSaddlePointApprox([spa.norm()], [1.0]).ppf(1.0)
