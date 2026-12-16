@@ -1,6 +1,7 @@
 # Plan: mixtures and compound (random) sums
 
-Status: steps 1 and 2 done (`spa.mixture`, `spa.compound`, `spa.compound_poisson`;
+Status: steps 1 to 3 done (`spa.mixture`, `spa.compound`, `spa.compound_poisson`,
+`MixtureSaddlePointApprox`;
 `tests/test_mixture.py`, `tests/test_compound.py`). Branch `feature/mixture-compound`.
 
 Goal: two new cgf combinators next to `+` and `ldot` in `cgf_base.py`,

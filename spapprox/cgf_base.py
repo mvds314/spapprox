@@ -1443,12 +1443,15 @@ def _zero_truncated(count, p0):
     def terms(u, order):
         u = np.asarray(u, dtype=float)
         KN = np.asarray(count.K(u), dtype=float)
-        with np.errstate(divide="ignore"):
-            log_m0 = logp0 + np.log(np.expm1(KN - logp0))  # log(M_N - p0)
-        K = log_m0 - np.log1p(-p0)
-        if order == 0:
-            return [K]
-        r = np.exp(KN - log_m0)  # M_N / (M_N - p0)
+        # log(M_N - p0) = K_N + log(1 - e^{-d}), d = K_N - log p0 >= 0: log(-expm1(-d)) is
+        # accurate for small and large d alike, where expm1(d) would overflow
+        d = KN - logp0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log1m = np.log(-np.expm1(-d))
+            K = KN + log1m - np.log1p(-p0)
+            if order == 0:
+                return [K]
+            r = -1 / np.expm1(-d)  # M_N / (M_N - p0)
         k1 = np.asarray(count.dK(u), dtype=float)
         k2 = np.asarray(count.d2K(u), dtype=float) if order >= 2 else 0.0
         k3 = np.asarray(count.d3K(u), dtype=float) if order >= 3 else 0.0

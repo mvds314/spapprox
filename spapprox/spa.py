@@ -32,6 +32,9 @@ Classes
 :class:`RatioSaddlePointApprox`
     distribution of a ratio :math:`X/Y` whose denominator may take both signs (Broda and
     Kan, 2016).
+:class:`MixtureSaddlePointApprox`
+    a finite mixture of approximations and atoms, e.g., a multimodal mixture or a compound
+    sum with an atom at zero.
 
 Every ``pdf`` and ``cdf`` accepts either ``x`` or the saddle point ``t``. Given ``t``,
 ``x=K'(t)`` is computed directly; given ``x``, the saddle point equation must be solved
@@ -79,6 +82,7 @@ from .cgfs import (
     multivariate_sample_mean,
     univariate_sample_mean,
 )
+from .cgf_base import _compound, _count_p0
 from .domain import Domain
 from .kl import _kl_cdf as _kl_cdf_general
 from .mvn import _kolassa_orthant, _mvn_logtail
@@ -5873,3 +5877,350 @@ class RatioSaddlePointApprox:
         """
         for attr in [k for k in vars(self) if k.endswith("_cache")]:
             delattr(self, attr)
+
+
+class MixtureSaddlePointApprox:
+    r"""
+    Saddle point approximation of a finite mixture, by mixing the approximations of the
+    components:
+
+    .. math::
+        F(x) = \sum_i p_i \hat F_i(x) + \sum_j q_j 1_{a_j\le x},
+        \qquad f(x) = \sum_i p_i \hat f_i(x),
+
+    with :math:`\hat F_i`, :math:`\hat f_i` the saddle point approximations of the
+    components and :math:`q_j` point masses (atoms) at :math:`a_j`. Each component has its own
+    saddle point, so unlike the approximation of the mixture cgf (:func:`~spapprox.mixture`)
+    this keeps all modes of a multimodal density.
+
+    The second use is a compound sum :math:`S=Y_1+\cdots+Y_N` whose count can be zero:
+    :meth:`from_compound` gives
+    :math:`P(S\le x)=p_0 1_{0\le x}+(1-p_0)\hat F_{S|N>0}(x)` with :math:`p_0=P(N=0)`, so the
+    atom at zero is not smeared out.
+
+    Outside the support of a component, estimated as the range of :math:`K'` over the domain,
+    the component is not evaluated: its cdf is 0 below and 1 above, its density 0.
+
+    Only ``x`` is accepted, not the saddle point ``t``: every component has its own.
+
+    Parameters
+    ----------
+    components : sequence
+        Components, each a :class:`UnivariateSaddlePointApprox` or a
+        :class:`~spapprox.UnivariateCumulantGeneratingFunction`, which is wrapped in one.
+    weights : array_like
+        Their probabilities :math:`p_i`, positive.
+    atoms : dict, optional
+        Point masses ``{a_j: q_j}``, positive. Weights and atom masses sum to one.
+
+    Examples
+    --------
+    Two well separated normals, where the approximation of the mixture cgf fails:
+
+    >>> import spapprox as spa
+    >>> approx = spa.MixtureSaddlePointApprox([spa.norm(loc=-3), spa.norm(loc=3)], [0.5, 0.5])
+    >>> round(float(approx.pdf(0.0)), 6)  # exact 0.004432
+    0.004432
+
+    Compound Poisson-gamma aggregate losses, with the atom :math:`P(S=0)=e^{-1}`:
+
+    >>> approx = spa.MixtureSaddlePointApprox.from_compound(
+    ...     spa.poisson(1), spa.gamma(a=2, scale=3)
+    ... )
+    >>> round(float(approx.cdf(0.0)), 4)
+    0.3679
+
+    See ``examples/example_compound_poisson.py`` and ``examples/example_mixture.py``.
+
+    References
+    ----------
+    [1] Kuonen (2000) - Saddlepoint approximations in resampling methods, Section 5.2
+    [2] Gatto (2020) - The stability of the probability of ruin, eq. (7)
+    """
+
+    def __init__(self, components, weights, atoms=None):
+        comps = []
+        for c in components:
+            if isinstance(c, UnivariateCumulantGeneratingFunction):
+                c = UnivariateSaddlePointApprox(c)
+            elif not isinstance(c, UnivariateSaddlePointApprox):
+                raise TypeError(
+                    "Components should be UnivariateSaddlePointApprox or "
+                    "UnivariateCumulantGeneratingFunction"
+                )
+            comps.append(c)
+        weights = np.asarray(weights, dtype=float).reshape(-1)
+        if weights.shape != (len(comps),):
+            raise ValueError("There should be one weight per component")
+        atoms = {} if atoms is None else {float(a): float(q) for a, q in dict(atoms).items()}
+        masses = np.r_[weights, list(atoms.values())]
+        if masses.size == 0:
+            raise ValueError("A mixture needs at least one component or atom")
+        if not np.all(np.isfinite(masses)) or np.any(masses <= 0):
+            raise ValueError("Weights and atom masses should be positive")
+        if not np.isclose(masses.sum(), 1, rtol=0, atol=1e-8):
+            raise ValueError("Weights and atom masses should sum to one")
+        self.components = comps
+        self.weights = weights
+        self.atoms = atoms
+
+    @classmethod
+    def from_compound(cls, count, severity, p0=None):
+        r"""
+        The compound sum :math:`S=Y_1+\cdots+Y_N`, split at :math:`N=0`:
+        an atom :math:`p_0=P(N=0)` at 0 and the component :math:`S\mid N>0`, see
+        :func:`~spapprox.compound` with ``given_positive=True``. If :math:`p_0=0`, the single
+        component :math:`S`.
+
+        Parameters
+        ----------
+        count, severity : UnivariateCumulantGeneratingFunction
+            The cgfs of :math:`N` and of a single term :math:`Y`.
+        p0 : float, optional
+            :math:`P(N=0)`. By default :math:`\lim_{u\to-\infty}e^{K_N(u)}`.
+
+        Returns
+        -------
+        MixtureSaddlePointApprox
+        """
+        p0 = _count_p0(count) if p0 is None else float(p0)
+        if not 0 <= p0 < 1:
+            raise ValueError(f"P(N = 0) should be in [0, 1), got {p0}")
+        if p0 == 0:
+            return cls([_compound(count, severity)], [1.0])
+        positive = _compound(count, severity, given_positive=True, p0=p0)
+        return cls([positive], [1 - p0], atoms={0.0: p0})
+
+    def _support(self, c):
+        r"""
+        Estimated support ``(lo, hi)`` of a component: :math:`K'(t)` at the ends of the domain,
+        or at :math:`t=\pm10^6/\sigma` where the domain is unbounded. Cached on the component.
+        """
+        if hasattr(c, "_mixture_support_cache"):
+            return c._mixture_support_cache
+        cgf = c.cgf
+        dom = cgf.domain.mul(1 / cgf.scale)
+        sd = float(np.sqrt(cgf.d2K0))
+        ends = []
+        for side, bounds in ((-1, (dom.g, dom.ge)), (1, (dom.l, dom.le))):
+            b = [float(v) for v in bounds if v is not None and np.isfinite(v)]
+            if b:
+                t = max(b) if side < 0 else min(b)
+                t = t - side * 1e-9 * max(1.0, abs(t))
+            else:
+                t = side * 1e6 / sd
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                v = float(cgf.dK(t))
+            ends.append(v if np.isfinite(v) else side * np.inf)
+        if not ends[0] <= float(cgf.dK0) <= ends[1]:
+            ends = [-np.inf, np.inf]  # implausible estimate: evaluate everywhere
+        c._mixture_support_cache = tuple(ends)
+        return c._mixture_support_cache
+
+    def _mix(self, x, method, below, above, **kwargs):
+        """
+        ``sum_i p_i component_i.method(x)``, with ``below``/``above`` (scalars, or callables of
+        the component) outside the support of a component.
+        """
+        flat = x.reshape(-1)
+        total = np.zeros(flat.shape)
+        for p, c in zip(self.weights, self.components):
+            lo, hi = self._support(c)
+            b = below(c) if callable(below) else below
+            a = above(c) if callable(above) else above
+            val = np.where(flat < lo, b, a).astype(float)
+            inside = (flat >= lo) & (flat <= hi)
+            if np.any(inside):
+                v = getattr(c, method)(x=flat[inside], **kwargs)
+                val[inside] = np.asarray(v, dtype=float).reshape(-1)
+            total += p * val
+        return total.reshape(x.shape)
+
+    @staticmethod
+    def _out(y, wrapper, fillna):
+        y = np.where(np.isnan(y), fillna, y)
+        return float(y) if y.ndim == 0 else wrapper.wrap(y)
+
+    def pdf(self, x, normalize_pdf=True, fillna=np.nan, **solver_kwargs):
+        r"""
+        Density of the continuous part, :math:`\sum_ip_i\hat f_i(x)`; atoms are left out.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate.
+        normalize_pdf : bool, optional
+            Normalize each component's density, see :meth:`UnivariateSaddlePointApprox.pdf`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' ``pdf``.
+        """
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+        y = self._mix(x, "pdf", 0.0, 0.0, normalize_pdf=normalize_pdf, **solver_kwargs)
+        return self._out(y, wrapper, fillna)
+
+    def cdf(self, x, fillna=np.nan, **kwargs):
+        r"""
+        :math:`\sum_ip_i\hat F_i(x)+\sum_jq_j1_{a_j\le x}`.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **kwargs
+            Passed on to the components' ``cdf``, e.g., ``backend`` or ``delta``.
+        """
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+        y = self._mix(x, "cdf", 0.0, 1.0, **kwargs)
+        for a, q in self.atoms.items():
+            y = y + q * (x >= a)
+        return self._out(y, wrapper, fillna)
+
+    @property
+    def mean(self):
+        """The mean, from the components' cumulants and the atoms."""
+        return float(
+            sum(p * c.cgf.dK0 for p, c in zip(self.weights, self.components))
+            + sum(a * q for a, q in self.atoms.items())
+        )
+
+    @property
+    def variance(self):
+        """The variance, by the law of total variance."""
+        second = sum(
+            p * (c.cgf.d2K0 + c.cgf.dK0**2) for p, c in zip(self.weights, self.components)
+        ) + sum(a**2 * q for a, q in self.atoms.items())
+        return float(second - self.mean**2)
+
+    def ppf(self, q, fillna=np.nan, xtol=1e-10, **kwargs):
+        r"""
+        Inverse of :meth:`cdf`, by Brent's method on a bracket that is widened from the mean
+        in steps of the standard deviation. Inside the jump of an atom the quantile is the
+        atom.
+
+        Parameters
+        ----------
+        q : array_like
+            Probabilities, in :math:`(0, 1)`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        xtol : float, optional
+            Absolute tolerance on the quantile.
+        **kwargs
+            Passed on to :meth:`cdf`.
+        """
+        wrapper = PandasWrapper(q)
+        q = np.asarray(q, dtype=float)
+        if np.any((q <= 0) | (q >= 1)):
+            raise ValueError("q must lie in (0, 1)")
+
+        def F(x):
+            return float(self.cdf(x, **kwargs))
+
+        c, width = self.mean, np.sqrt(max(self.variance, 0.0)) or 1.0
+        y = np.full(q.size, np.nan)
+        for k, qq in enumerate(q.reshape(-1)):
+            a, b, fa, fb = c, c, F(c), F(c)
+            for i in range(64):
+                if fa < qq <= fb:
+                    break
+                if fa >= qq:
+                    a = c - width * 2**i
+                    fa = F(a)
+                if fb < qq:
+                    b = c + width * 2**i
+                    fb = F(b)
+            if not (np.isfinite(fa) and np.isfinite(fb) and fa < qq <= fb):
+                continue
+            if fb == qq:
+                y[k] = b
+            else:
+                y[k] = spo.brentq(lambda x: F(x) - qq, a, b, xtol=xtol)
+        return self._out(y.reshape(q.shape), wrapper, fillna)
+
+    def partial_expectation(self, x, tail="lower", fillna=np.nan, **kwargs):
+        r"""
+        :math:`\mathbb{E}[X1_{X\le x}]` (``tail="lower"``) or :math:`\mathbb{E}[X1_{X>x}]`
+        (``tail="upper"``), the components' partial expectations, see
+        :meth:`UnivariateSaddlePointApprox.partial_expectation`, mixed, plus the atoms.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate.
+        tail : str, optional
+            ``"lower"`` (default) or ``"upper"``.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **kwargs
+            Passed on to the components' ``partial_expectation``, e.g., ``backend``.
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+
+        def mean(c):
+            return float(c.cgf.dK0)
+
+        below, above = (0.0, mean) if tail == "lower" else (mean, 0.0)
+        y = self._mix(x, "partial_expectation", below, above, tail=tail, **kwargs)
+        for a, q in self.atoms.items():
+            y = y + a * q * ((x >= a) if tail == "lower" else (x < a))
+        return self._out(y, wrapper, fillna)
+
+    def expected_shortfall(
+        self, q, tail="upper", backend="Martin", order=1, fillna=np.nan, **kwargs
+    ):
+        r"""
+        Expected shortfall at level ``q``, with :math:`v=F^{-1}(q)` from :meth:`ppf`. To allow
+        for atoms (Acerbi and Tasche, 2002),
+
+        .. math::
+            \text{ES}_q = \frac{\mathbb{E}[X1_{X>v}] + v(F(v)-q)}{1-q}
+
+        for ``tail="upper"``, and
+        :math:`\text{ES}_q=(\mathbb{E}[X1_{X\le v}]-v(F(v)-q))/q` for ``tail="lower"``. Without
+        an atom at :math:`v`, :math:`F(v)=q` and these are the usual tail means.
+
+        Parameters
+        ----------
+        q : array_like
+            The levels, in :math:`(0, 1)`.
+        tail : str, optional
+            ``"upper"`` (default, :math:`X` a loss) or ``"lower"``.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"BW"``, for the partial expectation, see
+            :meth:`UnivariateSaddlePointApprox.partial_expectation`.
+        order : int, optional
+            1 (default) or 2, for the quantile and the partial expectation. The second order
+            is often much more accurate in the tail: for compound Poisson-gamma losses with
+            mean count 1, about 0.5% against 3% for the first.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **kwargs
+            Passed on to :meth:`ppf` and :meth:`cdf`.
+
+        References
+        ----------
+        [1] Acerbi, Tasche (2002) - On the coherence of expected shortfall
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        wrapper = PandasWrapper(q)
+        qa = np.asarray(q, dtype=float)
+        v = np.asarray(self.ppf(qa, order=order, **kwargs), dtype=float)
+        F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
+        pe = self.partial_expectation(v, tail=tail, backend=backend, order=order)
+        pe = np.asarray(pe, dtype=float)
+        if tail == "upper":
+            y = (pe + v * (F - qa)) / (1 - qa)
+        else:
+            y = (pe - v * (F - qa)) / qa
+        return self._out(np.asarray(y), wrapper, fillna)

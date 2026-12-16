@@ -42,6 +42,7 @@ from .domain import Domain
 from .spa import (
     BivariateSaddlePointApprox,
     EstimatingEquationSaddlePointApprox,
+    MixtureSaddlePointApprox,
     MultivariateEstimatingEquationSaddlePointApprox,
     MultivariateSaddlePointApprox,
     RatioSaddlePointApprox,
@@ -71,6 +72,7 @@ __all__ = [
     "ConditionalBootstrap",
     "Domain",
     "EstimatingEquationSaddlePointApprox",
+    "MixtureSaddlePointApprox",
     "exponential",
     "gamma",
     "generalized_normal",
