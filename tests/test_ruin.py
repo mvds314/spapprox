@@ -180,3 +180,112 @@ def test_ruin_edge_cases():
         spa.RuinProbability(spa.exponential(scale=2), intensity=1.0, premium=2)
     with pytest.raises(ValueError, match="positive"):
         spa.RuinProbability(spa.exponential(scale=2), intensity=-1.0, premium=2)
+
+
+# ---------------------------------------------------------------------------------------------
+# RuinProbability.sensitivity
+# ---------------------------------------------------------------------------------------------
+
+
+def _point_mass(x):
+    zero = lambda t: np.zeros(np.shape(t))  # noqa: E731
+    return spa.UnivariateCumulantGeneratingFunction(
+        K=lambda t: x * np.asarray(t, dtype=float),
+        dK=lambda t: x + zero(t),
+        d2K=zero,
+        d3K=zero,
+        d4K=zero,
+    )
+
+
+def _psi_fd(claims, direction, lam, c, u, eps=1e-4):
+    """Second-order forward difference in eps of the saddle point psi under (1 - eps) H + eps G."""
+
+    def f(e):
+        mixed = claims if e == 0 else spa.mixture([claims, direction], [1 - e, e])
+        return spa.RuinProbability(mixed, intensity=lam, premium=c).psi(u)
+
+    return (-3 * f(0) + 4 * f(eps) - f(2 * eps)) / (2 * eps)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param(spa.exponential(scale=2.0), id="exponential"),
+        pytest.param(spa.gamma(a=2, scale=1.0), id="gamma"),
+    ],
+)
+def test_sensitivity_against_finite_differences(claims):
+    lam, c = 1.0, 1.25 * float(claims.dK0)
+    ruin = spa.RuinProbability(claims, intensity=lam, premium=c)
+    u = np.array([1.0, 5.0, 20.0])
+    for x in (0.5, 3.0, 8.0):
+        fd = _psi_fd(claims, _point_mass(x), lam, c, u)
+        np.testing.assert_allclose(ruin.sensitivity(u, x=x), fd, rtol=1e-5)
+    G = spa.exponential(scale=4.0)
+    fd = _psi_fd(claims, G, lam, c, u)
+    np.testing.assert_allclose(ruin.sensitivity(u, cgf=G), fd, rtol=1e-5)
+
+
+def test_sensitivity_exact_hyperexponential():
+    # H_eps = (1 - eps) Exp(2) + eps Exp(5) is hyperexponential: exact psi_eps, analytic in eps
+    lam, c = 1.0, 2.5
+    ruin = spa.RuinProbability(spa.exponential(scale=2.0), intensity=lam, premium=c)
+    T = [[-0.5, 0.0], [0.0, -0.2]]
+    u = np.array([1.0, 5.0, 20.0])
+    e = 1e-5
+    exact = (
+        _phase_type_psi([1 - e, e], T, lam, c, u) - _phase_type_psi([1 + e, -e], T, lam, c, u)
+    ) / (2 * e)
+    approx = ruin.sensitivity(u, cgf=spa.exponential(scale=5.0))
+    np.testing.assert_allclose(approx, exact, rtol=3e-2)
+
+
+def test_sensitivity_point_mass_closed_form():
+    # the closed form for a point mass equals the general route through equilibrium
+    ruin = spa.RuinProbability(spa.gamma(a=2, scale=1.0), intensity=1.0, premium=2.5)
+    u = np.array([0.5, 3.0, 15.0])
+    for x in (0.2, 2.0, 12.0):
+        np.testing.assert_allclose(
+            ruin.sensitivity(u, x=x), ruin.sensitivity(u, cgf=_point_mass(x)), rtol=1e-8
+        )
+
+
+def test_sensitivity_near_mean():
+    # u = E[Z | N > 0] = 10 has saddle point t = 0, where the formula is interpolated
+    ruin = spa.RuinProbability(spa.exponential(scale=2.0), intensity=1.0, premium=2.5)
+    G = spa.exponential(scale=5.0)
+    u = 10.0 + np.array([-0.5, -0.1, -1e-3, 0.0, 1e-3, 0.1, 0.5])
+    out = ruin.sensitivity(u, cgf=G)
+    assert np.all(np.isfinite(out))
+    np.testing.assert_allclose(out, out[3], rtol=2e-3)
+
+
+def test_sensitivity_edge_cases():
+    lam, c = 1.0, 2.5
+    ruin = spa.RuinProbability(spa.exponential(scale=2.0), intensity=lam, premium=c)
+    # u = 0: psi(0) = rho, so the derivative is rho_dot = lam (x - mu) / c
+    assert ruin.sensitivity(0.0, x=3.0) == pytest.approx(lam * (3.0 - 2.0) / c)
+    assert ruin.sensitivity(-1.0, x=3.0) == 0.0
+    out = ruin.sensitivity(np.array([[1.0], [5.0]]), x=np.array([1.0, 3.0, 30.0]))
+    assert out.shape == (2, 3)
+    assert out[1, 2] == pytest.approx(ruin.sensitivity(5.0, x=30.0))
+    assert isinstance(ruin.sensitivity(pd.Series([1.0, 2.0]), x=3.0), pd.Series)
+    # a direction with a heavier tail than the adjustment coefficient allows
+    assert ruin.sensitivity(20.0, cgf=spa.exponential(scale=50.0)) == np.inf
+    with pytest.raises(ValueError, match="either x or cgf"):
+        ruin.sensitivity(1.0)
+    with pytest.raises(ValueError, match="positive"):
+        ruin.sensitivity(1.0, x=-1.0)
+
+
+def test_equilibrium_point_mass_is_uniform():
+    # Gatto (2020), Lemma 3.2: the equilibrium distribution of a point mass at x is U(0, x)
+    x = 3.0
+    q = spa.equilibrium(_point_mass(x))
+    t = np.array([-2.0, -0.1, 0.0, 0.05, 1.0])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        exact = np.where(t == 0, 0.0, np.log(np.expm1(x * t) / (x * t)))
+    np.testing.assert_allclose(q.K(t), exact, atol=1e-12)
+    assert q.dK0 == pytest.approx(x / 2)
+    assert q.d2K0 == pytest.approx(x**2 / 12)

@@ -6405,7 +6405,8 @@ class RuinProbability:
         self.mu = mu
         self.rho = rho
         count = negative_binomial(r=1, p=1 - rho)
-        cgf = _compound(count, equilibrium(claims), given_positive=True, p0=1 - rho)
+        self._equilibrium = equilibrium(claims)
+        cgf = _compound(count, self._equilibrium, given_positive=True, p0=1 - rho)
         self.approx = UnivariateSaddlePointApprox(cgf)
 
     @property
@@ -6484,3 +6485,188 @@ class RuinProbability:
         dM = np.exp(float(self.claims.K(R))) * float(self.claims.dK(R))
         lam, c = self.intensity, self.premium
         return (c - lam * self.mu) / (lam * dM - c)
+
+    _sensitivity_singular_width = 0.02
+
+    def sensitivity(self, u, x=None, cgf=None):
+        r"""
+        Sensitivity of the ruin probability to the claim distribution: the Gâteaux derivative
+
+        .. math::
+            \dot\psi(u) = \frac{\partial}{\partial\varepsilon}\psi_\varepsilon(u)
+            \Big|_{\varepsilon=0}, \qquad H_\varepsilon=(1-\varepsilon)H+\varepsilon G,
+
+        of the saddle point approximation :meth:`psi`, where :math:`G` is the point mass at the
+        claim size :math:`x` (Gatto's probability of ruin stability) or any other claim
+        distribution. A large value flags claim sizes the ruin probability is fragile to.
+
+        With :math:`A(t)=\lambda(M_Y(t)-1)/(ct)=\rho M_e(t)`, the cgf of :math:`Z\mid N>0` is
+        :math:`K(t)=\log\frac{1-\rho}{\rho}+\log A-\log(1-A)`, and :math:`A` and :math:`\rho`
+        are linear in :math:`\varepsilon`. So, with :math:`D=A_G-A_H` and
+        :math:`\dot\rho=\lambda(\mu_G-\mu_H)/c`,
+
+        .. math::
+            \dot K(t) = -\frac{\dot\rho}{\rho(1-\rho)} + D\Big(\frac{1}{A}+\frac{1}{1-A}\Big).
+
+        Then :math:`\psi=\rho Q`, with :math:`Q` the Lugannani-Rice tail at the saddle point
+        :math:`t`, :math:`K'(t)=u`, and :math:`\dot\psi=\dot\rho Q+\rho\dot Q`, with
+
+        .. math::
+            \dot Q = \phi(w)\Big(\dot w\Big(\frac{1}{w^2}-\frac{w}{s}\Big)
+            - \frac{\dot s}{s^2}\Big),\quad \dot w=-\frac{\dot K(t)}{w},\quad
+            \dot t=-\frac{\dot K'(t)}{K''(t)},\quad
+            \dot s=\dot t\sqrt{K''}+\frac{t(K'''\dot t+\dot K'')}{2\sqrt{K''}},
+
+        :math:`w=\mathrm{sign}(t)\sqrt{2(tu-K(t))}` and :math:`s=t\sqrt{K''(t)}`. This is the
+        exact derivative of the approximation. Close to :math:`t=0`, where :math:`u` is near
+        the mean of :math:`Z\mid N>0`, it cancels and is interpolated by a cubic in :math:`t`.
+
+        For :math:`u=0`, :math:`\dot\psi=\dot\rho`; for :math:`u<0`, 0. If the saddle point
+        lies beyond the domain of :math:`G`'s cgf, :math:`G` moves the adjustment coefficient
+        itself, and the result is ``inf``.
+
+        Parameters
+        ----------
+        u : array_like
+            Initial capital.
+        x : array_like, optional
+            Claim size(s) at which the point mass is added, positive; broadcast against
+            ``u``. Give either ``x`` or ``cgf``.
+        cgf : UnivariateCumulantGeneratingFunction, optional
+            The cgf of the direction :math:`G`, a nonnegative claim distribution with positive
+            mean.
+
+        Returns
+        -------
+        array_like
+            :math:`\dot\psi(u)`.
+
+        Examples
+        --------
+        Exponential claims with mean 2. Extra mass at the mean claim size makes claims less
+        spread out and lowers the ruin probability at capital 5; extra mass at size 10 raises
+        it:
+
+        >>> import spapprox as spa
+        >>> ruin = spa.RuinProbability(spa.exponential(scale=2), intensity=1, premium=2.5)
+        >>> [round(float(ruin.sensitivity(5.0, x=x)), 3) for x in (2.0, 10.0)]
+        [-0.134, 7.582]
+
+        See ``examples/example_ruin_probability.py``.
+
+        References
+        ----------
+        [1] Gatto (2020) - The stability of the probability of ruin, Stochastic Models 36(1),
+            Theorem 3.6
+        """
+        if (x is None) == (cgf is None):
+            raise ValueError("Give either x or cgf")
+        wrapper = PandasWrapper(u)
+        u = np.asarray(u, dtype=float)
+        if x is not None:
+            x = np.asarray(x, dtype=float)
+            if not np.all(x > 0):
+                raise ValueError("Claim sizes x should be positive")
+            u, x = np.broadcast_arrays(u, x)
+            mu_g = x
+        else:
+            if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+                raise TypeError("cgf should be a UnivariateCumulantGeneratingFunction")
+            mu_g = np.full(u.shape, float(cgf.dK0))
+            direction = equilibrium(cgf)
+        rho_dot = self.intensity * (mu_g - self.mu) / self.premium
+        out = np.where(u < 0, 0.0, rho_dot).astype(float)
+        pos = u > 0
+        if np.any(pos):
+            if x is not None:
+                xp = x[pos]
+
+                def a_g(t):
+                    return self._A_terms_point_mass(xp, t)
+
+            else:
+
+                def a_g(t):
+                    return self._A_terms(direction, mu_g[pos], t)
+
+            out[pos] = self._sensitivity_pos(u[pos], rho_dot[pos], a_g)
+        return out.tolist() if out.ndim == 0 else wrapper.wrap(out)
+
+    def _sensitivity_pos(self, u, rho_dot, a_g):
+        """:meth:`sensitivity` for a flat array of positive ``u``."""
+        uniq, inv = np.unique(u, return_inverse=True)
+        t = np.asarray(self.approx.cgf.dK_inv(uniq), dtype=float).reshape(-1)[inv.reshape(-1)]
+        res = self._psi_dot(t, rho_dot, a_g)
+        h = self._sensitivity_singular_width / np.sqrt(float(self.approx.cgf.d2K0))
+        near = np.abs(t) < 2 * h
+        if np.any(near):
+            # cubic in t through the saddle points -2h, -h, h, 2h
+            nodes = np.array([-2.0, -1.0, 1.0, 2.0]) * h
+            vals = [self._psi_dot(np.full(t.shape, nd), rho_dot, a_g)[near] for nd in nodes]
+            tn = t[near]
+            interp = 0.0
+            for j, nj in enumerate(nodes):
+                lj = np.prod([(tn - nk) / (nj - nk) for k, nk in enumerate(nodes) if k != j], 0)
+                interp = interp + lj * vals[j]
+            res[near] = interp
+        return res
+
+    def _A_terms(self, eq, mu, t):
+        r"""
+        :math:`A=\lambda(M(t)-1)/(ct)=\rho e^{K_e(t)}` and its first two derivatives, for a
+        claim distribution with mean ``mu`` and equilibrium cgf ``eq``.
+        """
+        k1, k2 = np.asarray(eq.dK(t), dtype=float), np.asarray(eq.d2K(t), dtype=float)
+        A = self.intensity * mu / self.premium * np.exp(np.asarray(eq.K(t), dtype=float))
+        return A, A * k1, A * (k2 + k1**2)
+
+    def _A_terms_point_mass(self, x, t):
+        r"""
+        :math:`A=\lambda(e^{xt}-1)/(ct)=\lambda xg(xt)/c`, :math:`g(z)=(e^z-1)/z`, and its first
+        two derivatives, for the point mass at ``x``. Series for :math:`|z|<0.5`.
+        """
+        z = x * t
+        small = np.abs(z) < 0.5
+        zs = np.where(small, z, 0.0)
+        n = np.arange(25)
+        fact = np.cumprod(np.r_[1.0, n[1:]])
+        powers = zs[..., None] ** n / fact
+        g = [np.sum(powers / (n + k + 1), axis=-1) for k in range(3)]
+        zl = np.where(small, 1.0, z)
+        with np.errstate(over="ignore", invalid="ignore"):
+            e, em1 = np.exp(zl), np.expm1(zl)
+            gl = [
+                em1 / zl,
+                (zl * e - em1) / zl**2,
+                (zl**2 * e - 2 * zl * e + 2 * em1) / zl**3,
+            ]
+        g = [np.where(small, gs, glk) for gs, glk in zip(g, gl)]
+        c = self.intensity / self.premium
+        return c * x * g[0], c * x**2 * g[1], c * x**3 * g[2]
+
+    def _psi_dot(self, t, rho_dot, a_g):
+        r""":math:`\dot\psi` at the saddle points ``t``, see :meth:`sensitivity`."""
+        cgf, rho = self.approx.cgf, self.rho
+        u = np.asarray(cgf.dK(t), dtype=float)
+        K = np.asarray(cgf.K(t), dtype=float)
+        K2 = np.asarray(cgf.d2K(t), dtype=float)
+        K3 = np.asarray(cgf.d3K(t), dtype=float)
+        A, A1, A2 = self._A_terms(self._equilibrium, self.mu, t)
+        B, B1, B2 = a_g(t)
+        D, D1, D2 = B - A, B1 - A1, B2 - A2
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            L = 1 / A + 1 / (1 - A)
+            LA = -1 / A**2 + 1 / (1 - A) ** 2
+            LAA = 2 / A**3 + 2 / (1 - A) ** 3
+            Kd = -rho_dot / (rho * (1 - rho)) + D * L
+            Kd1 = D1 * L + D * LA * A1
+            Kd2 = D2 * L + 2 * D1 * LA * A1 + D * (LAA * A1**2 + LA * A2)
+            w = np.sign(t) * np.sqrt(2 * np.maximum(t * u - K, 0))
+            s = t * np.sqrt(K2)
+            w_dot = -Kd / w
+            t_dot = -Kd1 / K2
+            s_dot = t_dot * np.sqrt(K2) + t * (K3 * t_dot + Kd2) / (2 * np.sqrt(K2))
+            Q = sps.norm.sf(w) + sps.norm.pdf(w) * (1 / s - 1 / w)
+            Q_dot = sps.norm.pdf(w) * (w_dot * (1 / w**2 - w / s) - s_dot / s**2)
+            out = rho_dot * Q + rho * Q_dot
+        return np.where(np.isnan(B) & (t > 0), np.inf, out)
