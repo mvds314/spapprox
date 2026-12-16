@@ -139,7 +139,8 @@ first. The lattice origin is the lower support bound, else the upper, else 0.
 
 ```python
 approx.partial_expectation(x=None, t=None, tail="lower", backend="Martin", fillna=np.nan)
-approx.expected_shortfall(q, tail="upper", backend="Martin", fillna=np.nan, t0=None, ttol=1e-4)
+approx.expected_shortfall(q, tail="upper", backend="Martin", fillna=np.nan, t0=None, ttol=1e-4,
+                          order=1, delta=None, correction=None)
 ```
 
 $G(x)=E[X1_{X\leq x}]$ (`tail="lower"`) or $H(x)=E[X1_{X>x}]$ (`"upper"`, computed directly
@@ -156,7 +157,14 @@ max error ~0.4% vs ~2% (upper tail); B-P's $Q=S+S^2$ ES within 1% vs ~10%.
 
 `expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the
 saddle point $t$, so no second root solve), then $H(\text{VaR})/(1-q)$ (upper, losses) or
-$G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`.
+$G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`, except with `backend="Gordy"`
+(upper tail only, `order` 1 or 2): $\mu P(\tilde X>\text{VaR})/(1-q)$ with the LR cdf of the
+size-biased $\tilde X$ (`spa.size_biased`, cgf $K+\log K'-\log\mu$, approximation cached as
+`_size_biased_approx_cache`; Gordy 2004, Kwok (5.33)). With `delta` it is the coherent lattice
+ES (Acerbi-Tasche, Kwok (5.23) with the sign fixed): $v$ the lattice `ppf`,
+$(\mu P(\tilde X\geq v)-v(q-P(X<v)))/(1-q)$, both tails from the lattice cdf at $v-\delta$
+(skipped below the support). Poisson error 5e-4 (order 2: 5e-5). See
+`docs/creditrisk_plus_plan.md` and `tests/test_creditrisk_plus.py`.
 
 `order=2` (needs `cgf.d4K`; `_second_order_terms(t)` gives $\rho_3$ and
 $\kappa=\rho_4/8-5\rho_3^2/24$ at the saddle point): `pdf` multiplies by $1+\kappa$ (own
@@ -175,7 +183,9 @@ formula as stated by Kim and Kim (2015), arXiv:1510.01858, (6) (tested). See
 Examples: `example_expected_shortfall.py` (B-P Figs. 32.3-32.4), `example_delta_gamma_var.py`
 (ES column), `example_credit_portfolio_es.py` (Kwok Table 5.1, Vasicek model, conditional on the
 factor: per Gauss-Hermite node a sum of scaled `binomial`s, swept in `t` and interpolated on a
-common loss grid; the unconditional cgf fails because of the atom at zero).
+common loss grid; the unconditional cgf fails because of the atom at zero; Table 5.2 with
+Gordy's ES conditional on the factor, within 0.01% of exact, Kwok's table 0.2% low),
+`example_creditrisk_plus.py` (CreditRisk+ against an FFT of the pgf).
 
 ## Normalization
 

@@ -1630,6 +1630,53 @@ def _equilibrium(cgf):
     )
 
 
+def _size_biased_terms(cgf, logmu, t, order):
+    r"""
+    The size-biased cgf :math:`K(t)+\log K'(t)-\log\mu` and its derivatives up to ``order``
+    (at most 3), with :math:`r=K''/K'`: :math:`\tilde K'=K'+r`,
+    :math:`\tilde K''=K''+K'''/K'-r^2` and
+    :math:`\tilde K'''=K'''+K''''/K'-3rK'''/K'+2r^3`.
+    """
+    t = np.asarray(t, dtype=float)
+    k1 = np.asarray(cgf.dK(t), dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = [np.asarray(cgf.K(t), dtype=float) + np.log(k1) - logmu]
+        if order == 0:
+            return out
+        k2 = np.asarray(cgf.d2K(t), dtype=float)
+        r = k2 / k1
+        out.append(k1 + r)
+        if order == 1:
+            return out
+        k3 = np.asarray(cgf.d3K(t), dtype=float)
+        out.append(k2 + k3 / k1 - r**2)
+        if order == 2:
+            return out
+        k4 = np.asarray(cgf.d4K(t), dtype=float)
+        out.append(k3 + k4 / k1 - 3 * r * k3 / k1 + 2 * r**3)
+    return out
+
+
+def _size_biased(cgf):
+    r"""
+    Cumulant generating function of the size-biased distribution, see
+    :func:`spapprox.size_biased`.
+    """
+    if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+        raise TypeError("The cgf should be a UnivariateCumulantGeneratingFunction")
+    mu = float(cgf.dK0)
+    if not mu > 0:
+        raise ValueError(f"The size-biased distribution needs a positive mean, got {mu}")
+    logmu = np.log(mu)
+    return UnivariateCumulantGeneratingFunction(
+        lambda t, c=cgf: _size_biased_terms(c, logmu, t, 0)[0],
+        dK=lambda t, c=cgf: _size_biased_terms(c, logmu, t, 1)[1],
+        d2K=lambda t, c=cgf: _size_biased_terms(c, logmu, t, 2)[2],
+        d3K=lambda t, c=cgf: _size_biased_terms(c, logmu, t, 3)[3],
+        domain=_domain_in_t_units(cgf),
+    )
+
+
 def _ruin_kappa(claims, lam, c, sigma, v, order):
     r"""
     :math:`\kappa(v)=\lambda(M_Y(v)-1)-cv+\sigma^2v^2/2`, the exponent of the claim surplus
