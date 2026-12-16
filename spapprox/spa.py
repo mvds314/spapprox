@@ -985,59 +985,65 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                         "ridder",
                         "toms748",
                     ]
-                for method in methods:
-                    kwargs["method"] = method
-                    if method in bracket_methods and "bracket" not in kwargs:
-                        # find valid lb and ub
-                        lb = next(
-                            -1 * 0.9**i
-                            for i in range(10000)
-                            if ~np.isnan(self.cgf.dK(-1 * 0.9**i))
-                        )
-                        ub = next(
-                            1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i))
-                        )
-                        cdf_lb = cdf(t=lb, fillna=np.nan)
-                        cdf_ub = cdf(t=ub, fillna=np.nan)
-                        assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
-                        lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
-                        ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
-                        lb_scaling = next(lb_scalings)
-                        ub_scaling = next(ub_scalings)
-                        # find lb through iterative scaling
-                        while q < cdf_lb:
-                            lb_new = lb / lb_scaling
-                            x_new = self.cgf.dK(lb_new)
-                            if not np.isnan(x_new):
-                                lb = lb_new
-                                cdf_lb = cdf(t=lb, fillna=np.nan)
-                                continue
-                            try:
-                                lb_scaling = next(lb_scalings)
-                            except StopIteration:
-                                raise Exception("Could not find valid lb")
-                        # find ub through iterative scaling
-                        while q > cdf_ub:
-                            ub_new = ub / ub_scaling
-                            x_new = self.cgf.dK(ub_new)
-                            if not np.isnan(x_new):
-                                ub = ub_new
-                                cdf_ub = cdf(t=ub, fillna=np.nan)
-                                continue
-                            try:
-                                ub_scaling = next(ub_scalings)
-                            except StopIteration:
-                                raise Exception("Could not find valid ub")
-                        assert cdf_lb <= q <= cdf_ub
-                        kwargs["bracket"] = [lb, ub]
-                    try:
-                        res = spo.root_scalar(lambda t: cdf(t=t) - q, **kwargs)
-                    except Exception:
-                        continue
-                    if res.converged and np.isclose(cdf(t=res.root), q, atol=ttol):
-                        break
-                else:
-                    raise Exception("Failed to solve the saddle point equation.")
+                # Failing methods and the bracket search hit overflow, division by zero and
+                # "Derivative was zero"; the caller learns of a failure from the exception
+                with np.errstate(all="ignore"), warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    for method in methods:
+                        kwargs["method"] = method
+                        if method in bracket_methods and "bracket" not in kwargs:
+                            # find valid lb and ub
+                            lb = next(
+                                -1 * 0.9**i
+                                for i in range(10000)
+                                if ~np.isnan(self.cgf.dK(-1 * 0.9**i))
+                            )
+                            ub = next(
+                                1 * 0.9**i
+                                for i in range(10000)
+                                if ~np.isnan(self.cgf.dK(1 * 0.9**i))
+                            )
+                            cdf_lb = cdf(t=lb, fillna=np.nan)
+                            cdf_ub = cdf(t=ub, fillna=np.nan)
+                            assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
+                            lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
+                            ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
+                            lb_scaling = next(lb_scalings)
+                            ub_scaling = next(ub_scalings)
+                            # find lb through iterative scaling
+                            while q < cdf_lb:
+                                lb_new = lb / lb_scaling
+                                x_new = self.cgf.dK(lb_new)
+                                if not np.isnan(x_new):
+                                    lb = lb_new
+                                    cdf_lb = cdf(t=lb, fillna=np.nan)
+                                    continue
+                                try:
+                                    lb_scaling = next(lb_scalings)
+                                except StopIteration:
+                                    raise Exception("Could not find valid lb")
+                            # find ub through iterative scaling
+                            while q > cdf_ub:
+                                ub_new = ub / ub_scaling
+                                x_new = self.cgf.dK(ub_new)
+                                if not np.isnan(x_new):
+                                    ub = ub_new
+                                    cdf_ub = cdf(t=ub, fillna=np.nan)
+                                    continue
+                                try:
+                                    ub_scaling = next(ub_scalings)
+                                except StopIteration:
+                                    raise Exception("Could not find valid ub")
+                            assert cdf_lb <= q <= cdf_ub
+                            kwargs["bracket"] = [lb, ub]
+                        try:
+                            res = spo.root_scalar(lambda t: cdf(t=t) - q, **kwargs)
+                        except Exception:
+                            continue
+                        if res.converged and np.isclose(cdf(t=res.root), q, atol=ttol):
+                            break
+                    else:
+                        raise Exception("Failed to solve the saddle point equation.")
                 t = np.asanyarray(res.root)
             else:
                 x0 = np.zeros(q.shape) if t0 is None else np.asanyarray(t0)
