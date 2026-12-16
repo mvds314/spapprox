@@ -1,6 +1,7 @@
 # Plan: mixtures and compound (random) sums
 
-Status: step 1 done (`spa.mixture`, `tests/test_mixture.py`). Branch `feature/mixture-compound`.
+Status: steps 1 and 2 done (`spa.mixture`, `spa.compound`, `spa.compound_poisson`;
+`tests/test_mixture.py`, `tests/test_compound.py`). Branch `feature/mixture-compound`.
 
 Goal: two new cgf combinators next to `+` and `ldot` in `cgf_base.py`,
 
@@ -29,7 +30,7 @@ severities), regime and scale-mixture models, and later the outlier bootstrap of
 2. **A compound sum with `P(N = 0) = p0 > 0` has an atom at 0.** With continuous `Y`, the
    distribution of `S` is `p0` at zero plus a continuous part. The saddle point approximation of
    `K_N(K_Y(t))` smears the atom out, which matters for the left tail and for small `mu`.
-   The standard fix (Gatto, stability of ruin probabilities, eq. 7, the compound geometric
+   The standard fix (Gatto 2020, The stability of the probability of ruin, eq. 7, the compound geometric
    `Z0 = Z | N > 0`) is to approximate `S | N > 0`, whose cgf is the compound sum with the
    zero-truncated count,
    `K_{N|N>0}(u) = log((exp(K_N(u)) - p0) / (1 - p0))`, and then

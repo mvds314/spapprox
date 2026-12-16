@@ -1321,6 +1321,215 @@ def _mixture(cgfs, weights):
     )
 
 
+def _cumulants_from_moments(m1, m2, m3, m4):
+    """The first four cumulants from the first four raw moments."""
+    return (
+        m1,
+        m2 - m1**2,
+        m3 - 3 * m2 * m1 + 2 * m1**3,
+        m4 - 4 * m3 * m1 - 3 * m2**2 + 12 * m2 * m1**2 - 6 * m1**4,
+    )
+
+
+def _count_p0(count):
+    r"""
+    :math:`P(N=0)=\lim_{u\to-\infty}e^{K_N(u)}` for a count :math:`N` with values in
+    :math:`\{0,1,2,\ldots\}`, evaluated at :math:`u=-700`, where :math:`e^u` is still a
+    normal float. If :math:`P(N=0)=0`, :math:`K_N(u)\approx k_0u+\log P(N=k_0)` keeps falling
+    with :math:`u`, so a change between :math:`u=-350` and :math:`u=-700` means zero.
+    """
+    k700, k350 = float(count.K(-700.0)), float(count.K(-350.0))
+    if not abs(k700 - k350) < 1:
+        return 0.0
+    with np.errstate(under="ignore"):
+        return float(np.exp(k700))
+
+
+def _count_domain_upper(count):
+    r"""
+    Upper bound ``(c, strict)`` on :math:`u` for which :math:`K_N(u)` is finite, or
+    ``(np.inf, True)``. A count has no lower bound on its domain: :math:`K_N(u)` decreases
+    to :math:`\log P(N=0)` as :math:`u\to-\infty`.
+    """
+    dom = _domain_in_t_units(count)
+    if dom.has_ineq_constraints:
+        raise NotImplementedError("Counts with linear domain constraints are not supported")
+    if any(b is not None and np.isfinite(b) for b in (dom.g, dom.ge)):
+        raise NotImplementedError(
+            "The count's domain has a lower bound; is it a count with values in {0, 1, ...}?"
+        )
+    bounds = [(b, s) for b, s in ((dom.l, True), (dom.le, False)) if b is not None]
+    bounds = [(float(b), s) for b, s in bounds if np.isfinite(b)]
+    if not bounds:
+        return np.inf, True
+    return min(bounds, key=lambda bs: (bs[0], not bs[1]))
+
+
+def _sublevel_bound(K, c, side, end):
+    r"""
+    End point on one side of 0 of the interval :math:`\{t: K(t)<c\}`, for a convex :math:`K`
+    with :math:`K(0)=0<c`, as a pair ``(inside, outside)`` that brackets it to machine
+    precision, or ``None`` if :math:`K` stays below :math:`c` up to ``end``, the bound of the
+    domain of :math:`K` on that side (``np.inf`` if none).
+    """
+
+    def ok(t):
+        with np.errstate(all="ignore"):
+            v = K(t)
+        return np.isfinite(v) and v < c
+
+    if np.isfinite(end):
+        hi = end
+        if ok(hi - side * 1e-12 * max(1.0, abs(hi))):
+            return None
+    else:
+        s = 1e-2
+        while ok(side * s):
+            s *= 2
+            if s > 1e12:
+                return None
+        hi = side * s
+    lo = 0.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if mid in (lo, hi):
+            break
+        if ok(mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo, hi
+
+
+def _compound_domain(count, severity):
+    r"""
+    Domain of :math:`t` for the compound cgf :math:`K_N(K_Y(t))`: :math:`t` in the domain of
+    :math:`Y` and :math:`K_Y(t)` in the domain of :math:`N`. The domain of a count is an
+    interval :math:`u<c` (or :math:`u\le c`), and as :math:`K_Y` is convex with
+    :math:`K_Y(0)=0`, :math:`\{t: K_Y(t)<c\}` is an interval around 0, whose end points are
+    found by bisection.
+    """
+    dom_y = _domain_in_t_units(severity)
+    c, strict = _count_domain_upper(count)
+    if not np.isfinite(c):
+        return dom_y
+    if c <= 0:
+        raise ValueError("The count's cgf should be finite at 0")
+    upper = [b for b in (dom_y.l, dom_y.le) if b is not None and np.isfinite(b)]
+    lower = [b for b in (dom_y.g, dom_y.ge) if b is not None and np.isfinite(b)]
+    hi_end = min(upper) if upper else np.inf
+    lo_end = max(lower) if lower else -np.inf
+    K = lambda t: severity.K(t)  # noqa: E731
+    bounds = {}
+    br = _sublevel_bound(K, c, 1, hi_end)
+    if br is not None:
+        bounds["l" if strict else "le"] = br[1] if strict else br[0]
+    br = _sublevel_bound(K, c, -1, lo_end)
+    if br is not None:
+        bounds["g" if strict else "ge"] = br[1] if strict else br[0]
+    return dom_y.intersect(Domain(**bounds))
+
+
+def _zero_truncated(count, p0):
+    r"""
+    Cumulant generating function of :math:`N\mid N>0`,
+    :math:`K_{N|N>0}(u)=\log\big((e^{K_N(u)}-p_0)/(1-p_0)\big)`. Its derivatives follow from the
+    tilted raw moments of :math:`N`, :math:`m_k(u)=M_N^{(k)}(u)/M_N(u)`, scaled by
+    :math:`M_N(u)/(M_N(u)-p_0)`. The difference is evaluated as
+    :math:`p_0\,\mathrm{expm1}(K_N(u)-\log p_0)`.
+    """
+    logp0 = np.log(p0)
+
+    def terms(u, order):
+        u = np.asarray(u, dtype=float)
+        KN = np.asarray(count.K(u), dtype=float)
+        with np.errstate(divide="ignore"):
+            log_m0 = logp0 + np.log(np.expm1(KN - logp0))  # log(M_N - p0)
+        K = log_m0 - np.log1p(-p0)
+        if order == 0:
+            return [K]
+        r = np.exp(KN - log_m0)  # M_N / (M_N - p0)
+        k1 = np.asarray(count.dK(u), dtype=float)
+        k2 = np.asarray(count.d2K(u), dtype=float) if order >= 2 else 0.0
+        k3 = np.asarray(count.d3K(u), dtype=float) if order >= 3 else 0.0
+        k4 = np.asarray(count.d4K(u), dtype=float) if order >= 4 else 0.0
+        m1 = k1
+        m2 = k2 + k1**2
+        m3 = k3 + 3 * k2 * k1 + k1**3
+        m4 = k4 + 4 * k3 * k1 + 3 * k2**2 + 6 * k2 * k1**2 + k1**4
+        return [K, *_cumulants_from_moments(r * m1, r * m2, r * m3, r * m4)[:order]]
+
+    return UnivariateCumulantGeneratingFunction(
+        lambda u: terms(u, 0)[0],
+        dK=lambda u: terms(u, 1)[1],
+        d2K=lambda u: terms(u, 2)[2],
+        d3K=lambda u: terms(u, 3)[3],
+        d4K=lambda u: terms(u, 4)[4],
+        domain=_domain_in_t_units(count),
+    )
+
+
+def _compound_terms(count, severity, t, order):
+    r"""
+    The compound cgf :math:`K_N(K_Y(t))` and its derivatives up to ``order`` (at most 4), by
+    the chain rule (Faa di Bruno), with :math:`u=K_Y(t)`:
+    :math:`K'=K_N'Y_1`, :math:`K''=K_N''Y_1^2+K_N'Y_2`,
+    :math:`K'''=K_N'''Y_1^3+3K_N''Y_1Y_2+K_N'Y_3` and
+    :math:`K''''=K_N''''Y_1^4+6K_N'''Y_1^2Y_2+K_N''(3Y_2^2+4Y_1Y_3)+K_N'Y_4`, where
+    :math:`Y_k=K_Y^{(k)}(t)`.
+    """
+    t = np.asarray(t, dtype=float)
+    u = np.asarray(severity.K(t), dtype=float)
+    out = [np.asarray(count.K(u), dtype=float)]
+    if order == 0:
+        return out
+    y1 = np.asarray(severity.dK(t), dtype=float)
+    n1 = np.asarray(count.dK(u), dtype=float)
+    out.append(n1 * y1)
+    if order == 1:
+        return out
+    y2 = np.asarray(severity.d2K(t), dtype=float)
+    n2 = np.asarray(count.d2K(u), dtype=float)
+    out.append(n2 * y1**2 + n1 * y2)
+    if order == 2:
+        return out
+    y3 = np.asarray(severity.d3K(t), dtype=float)
+    n3 = np.asarray(count.d3K(u), dtype=float)
+    out.append(n3 * y1**3 + 3 * n2 * y1 * y2 + n1 * y3)
+    if order == 3:
+        return out
+    y4 = np.asarray(severity.d4K(t), dtype=float)
+    n4 = np.asarray(count.d4K(u), dtype=float)
+    out.append(n4 * y1**4 + 6 * n3 * y1**2 * y2 + n2 * (3 * y2**2 + 4 * y1 * y3) + n1 * y4)
+    return out
+
+
+def _compound(count, severity, given_positive=False, p0=None):
+    r"""
+    Cumulant generating function of the random sum :math:`S=Y_1+\cdots+Y_N`, see
+    :func:`spapprox.compound`.
+    """
+    for name, c in (("count", count), ("severity", severity)):
+        if not isinstance(c, UnivariateCumulantGeneratingFunction):
+            raise TypeError(f"The {name} should be a UnivariateCumulantGeneratingFunction")
+    if given_positive:
+        p0 = _count_p0(count) if p0 is None else float(p0)
+        if not 0 < p0 < 1:
+            raise ValueError(f"given_positive needs 0 < P(N = 0) < 1, got {p0}")
+        count = _zero_truncated(count, p0)
+    elif p0 is not None:
+        raise ValueError("p0 is only used with given_positive=True")
+    domain = _compound_domain(count, severity)
+    return UnivariateCumulantGeneratingFunction(
+        lambda t, n=count, y=severity: _compound_terms(n, y, t, 0)[0],
+        dK=lambda t, n=count, y=severity: _compound_terms(n, y, t, 1)[1],
+        d2K=lambda t, n=count, y=severity: _compound_terms(n, y, t, 2)[2],
+        d3K=lambda t, n=count, y=severity: _compound_terms(n, y, t, 3)[3],
+        d4K=lambda t, n=count, y=severity: _compound_terms(n, y, t, 4)[4],
+        domain=domain,
+    )
+
+
 class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
     r"""
     Class for cumulant generating function of a multivariate distribution
