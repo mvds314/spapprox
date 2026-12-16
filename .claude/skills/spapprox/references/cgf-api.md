@@ -214,6 +214,25 @@ The lambdas built by `add` capture `self.scale`/`other.scale`/`self.loc`/
 deliberate late-binding protection: the parents' `loc`/`scale` may later be
 mutated in place, and the derived CGF must keep the values it was built with.
 
+## Mixtures and compound sums
+
+Module-level combinators in `cgf_base.py` (`_mixture`, `_compound`), public as the factories
+`spa.mixture`, `spa.compound`, `spa.compound_poisson` in `cgfs.py`. Plan:
+`docs/mixture_compound_plan.md`. Both evaluate the inputs through their *public* `K`/`dK`/...,
+so the inputs' `loc`/`scale` are applied there; the result has `loc=0, scale=1`. All four
+derivatives are analytic, so nothing is differentiated numerically.
+
+- `mixture`: `_mixture_terms` with the tilted weights `w_i = p_i exp(K_i - K)` (logsumexp, no
+  overflow) and the centred law of total cumulance. Domain: intersection of
+  `_domain_in_t_units` of the components.
+- `compound`: chain rule (Faa di Bruno) in `_compound_terms`. Domain: `_compound_domain`, the
+  severity's domain intersected with `{t : K_Y(t) < c}` for a count domain `u < c`, found by
+  bisection (`_sublevel_bound`). A count with a lower domain bound or linear constraints raises
+  `NotImplementedError`. `given_positive=True` swaps in the zero-truncated count
+  (`_zero_truncated`, `log M_N(u) + log(-expm1(-d))`, `d = K_N - log p0`, so neither end
+  overflows); `_count_p0` evaluates `exp(K_N(-700))`, and returns 0 when `K_N` still falls
+  between `-350` and `-700` (a shifted count).
+
 ## Multivariate-only API
 
 - `__getitem__(item)` -- marginals. An `int` returns a

@@ -501,3 +501,27 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
   to `EstimatingEquationSaddlePointApprox` with `S(r) = X - rY` for a positive denominator;
   Broda and Kan's Table 2 (sleep data, a definite pair) between the exact `P(R<r)` and
   `P(R<=r)`; Bebu et al.'s generalized confidence intervals against Monte Carlo.
+
+## Mixtures of approximations
+
+`MixtureSaddlePointApprox(components, weights, atoms=None)`: `F(x) = sum p_i F_i(x) +
+sum q_j 1{a_j <= x}`, each `F_i` the component's own saddle point approximation. Use it for a
+mixture itself; the approximation of the mixture cgf (`spa.mixture`) is poor for a single draw
+(20% low at the peak of a scale mixture of normals, misses the trough of separated modes) and
+is meant for further algebra (sums, means, compound sums).
+
+- Components are `UnivariateSaddlePointApprox` or univariate cgfs (wrapped). Weights and atom
+  masses must sum to one.
+- `_support(c)` estimates each component's support as `K'` at the domain ends (or at
+  `t = +-1e6 / sd`), cached as `_mixture_support_cache` on the component; outside it the
+  component is not evaluated (cdf 0 or 1, pdf 0). This matters: a numerical `dK_inv` takes
+  ~0.4 s per point at the edge of the support. An estimate that does not contain the mean is
+  discarded.
+- `ppf` widens a bracket from the mean in steps of the standard deviation, then `brentq`;
+  inside an atom's jump it returns the atom.
+- `expected_shortfall(q, tail, backend, order)` uses Acerbi-Tasche, `(E[X 1{X>v}] +
+  v (F(v) - q)) / (1 - q)`, correct with atoms. `order=2` is far better in the tail: for
+  compound Poisson-gamma with mean count 1 the ES error drops from ~2% to ~0.2%.
+- `from_compound(count, severity, p0=None)`: atom `p0 = P(N = 0)` at 0 plus
+  `compound(..., given_positive=True)`. Near zero this fixes a ~20% cdf error of the plain
+  approximation at mean count 1.
