@@ -26,6 +26,14 @@ out by ``u = 50``: from there on the Cramér-Lundberg approximation is exact, bu
 at first order and about 1% at second order. Its cgf ends at the adjustment coefficient
 ``R``, so it decays at the right rate. De Vylder's approximation decays at a different rate,
 so its relative error keeps growing with ``u``.
+
+The second figure shows how fragile ``psi`` is to the claim distribution:
+``ruin.sensitivity(u, x)`` is the derivative of ``psi(u)`` when a small probability ``eps`` of
+the claims is moved to a point mass at the claim size ``x`` (Gatto, 2020). Divided by
+``psi(u)`` it is the relative change per unit of ``eps``. Extra small claims (below about the
+mean, 1.9) lower the ruin probability; extra large ones raise it, the more so the larger the
+capital. At ``u = 100`` the derivative for ``x = 40`` is about 400 times ``psi``: moving just
+0.1% of the claims to size 40 raises ``psi`` by about 40%.
 """
 
 import matplotlib.pyplot as plt
@@ -90,5 +98,23 @@ axes[1].set_ylim(-0.3, 0.3)
 axes[1].axhline(0, color="k", lw=0.5)
 for ax in axes:
     ax.legend()
+fig.tight_layout()
+
+x = np.linspace(0.1, 60, 120)
+print(f"\n{'x':>6}" + "".join(f" {'u = ' + str(uu):>10}" for uu in (5, 20, 100)))
+rel = {uu: ruin.sensitivity(float(uu), x=x) / ruin.psi(float(uu)) for uu in (5, 20, 100)}
+for i in range(0, len(x), 20):
+    print(f"{x[i]:>6.1f}" + "".join(f" {rel[uu][i]:>10.2f}" for uu in rel))
+
+fig, ax = plt.subplots(figsize=(6, 4.5))
+for uu, v in rel.items():
+    ax.plot(x, v, label=f"u = {uu}")
+ax.axhline(0, color="k", lw=0.5)
+ax.set(
+    xlabel="claim size x of the extra point mass",
+    ylabel="sensitivity / psi(u)",
+    title="Relative sensitivity of the ruin probability",
+)
+ax.legend()
 fig.tight_layout()
 plt.show()
