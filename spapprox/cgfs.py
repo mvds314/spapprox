@@ -47,6 +47,7 @@ from scipy.special import expit, gammaln, log_expit, log_ndtr, logsumexp, softma
 from .cgf_base import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
+    _compound,
     _mixture,
 )
 from .domain import Domain
@@ -1695,6 +1696,106 @@ def mixture(cgfs, weights):
     [2] Kuonen (2000) - Saddlepoint approximations in resampling methods, Section 5.2
     """
     return _mixture(cgfs, weights)
+
+
+def compound(count, severity, given_positive=False, p0=None):
+    r"""
+    Cumulant generating function of a compound (random) sum
+    :math:`S=Y_1+\cdots+Y_N`, with :math:`Y_1,Y_2,\ldots` i.i.d. and independent of the count
+    :math:`N`.
+
+    Conditioning on :math:`N` gives :math:`E[e^{tS}]=E[e^{NK_Y(t)}]`, so
+
+    .. math::
+        K_S(t) = K_N(K_Y(t)),
+
+    finite where :math:`K_Y(t)` is finite and in the domain of :math:`K_N`. The derivatives
+    up to the fourth follow by the chain rule. When the count's domain is bounded,
+    :math:`u<c`, the domain of :math:`K_S` is the interval around 0 where :math:`K_Y(t)<c`,
+    found once by bisection. Example: aggregate losses, :math:`N` the number of claims and
+    :math:`Y` the claim size.
+
+    With :math:`p_0=P(N=0)>0` and a continuous :math:`Y`, :math:`S` has an atom at 0, which the
+    saddle point approximation of :math:`K_S` smears out. Then use ``given_positive=True``:
+    the result is the cgf of :math:`S\mid N>0`, the compound sum with the zero-truncated count
+    :math:`K_{N|N>0}(u)=\log\big((e^{K_N(u)}-p_0)/(1-p_0)\big)`, and
+    :math:`P(S\le x)=p_0+(1-p_0)P(S\le x\mid N>0)` for :math:`x\ge 0`.
+
+    Parameters
+    ----------
+    count : UnivariateCumulantGeneratingFunction
+        The cgf :math:`K_N` of the count, a variable with values in :math:`\{0,1,2,\ldots\}`,
+        e.g., :func:`poisson`, :func:`negative_binomial` or :func:`binomial`. A shifted or
+        scaled count, such as ``poisson(3) + 1``, is fine as long as its values stay whole
+        numbers; that is not checked.
+    severity : UnivariateCumulantGeneratingFunction
+        The cgf :math:`K_Y` of a single term.
+    given_positive : bool, optional
+        Return the cgf of :math:`S\mid N>0` instead of :math:`S`. Default is ``False``.
+    p0 : float, optional
+        :math:`P(N=0)`, only with ``given_positive``. By default
+        :math:`\lim_{u\to-\infty}e^{K_N(u)}`, evaluated at :math:`u=-700`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of :math:`S`, or of :math:`S\mid N>0`.
+
+    Examples
+    --------
+    Negative binomial claim counts with exponential claim sizes:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.compound(spa.negative_binomial(r=2, p=0.4), spa.exponential(scale=2))
+    >>> round(float(cgf.dK0), 6)  # E[N] E[Y] = 3 * 2
+    6.0
+    >>> round(float(cgf.domain.l), 6)  # K_Y(t) < -log(0.6), i.e., t < p / scale
+    0.2
+
+    References
+    ----------
+    [1] Butler (2007) - Saddlepoint Approximations with Applications
+    [2] Gatto (2020) - The stability of the probability of ruin, eq. (7): the compound sum
+        given :math:`N>0`
+    """
+    return _compound(count, severity, given_positive=given_positive, p0=p0)
+
+
+def compound_poisson(mu, severity, given_positive=False):
+    r"""
+    Cumulant generating function of a compound Poisson sum :math:`S=Y_1+\cdots+Y_N`, with
+    :math:`N` Poisson with mean ``mu``:
+
+    .. math::
+        K_S(t) = \mu\big(e^{K_Y(t)}-1\big).
+
+    Same as ``compound(poisson(mu), severity, given_positive)``; :math:`P(N=0)=e^{-\mu}`.
+
+    Parameters
+    ----------
+    mu : float
+        Mean number of terms, positive.
+    severity : UnivariateCumulantGeneratingFunction
+        The cgf :math:`K_Y` of a single term.
+    given_positive : bool, optional
+        Return the cgf of :math:`S\mid N>0` instead of :math:`S`, see :func:`compound`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of :math:`S`, or of :math:`S\mid N>0`.
+
+    Examples
+    --------
+    Poisson-gamma (Tweedie) aggregate losses:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.compound_poisson(5, spa.gamma(a=2, scale=3))
+    >>> float(cgf.dK0), float(cgf.d2K0)  # mu E[Y], mu E[Y^2]
+    (30.0, 270.0)
+    """
+    p0 = np.exp(-mu) if given_positive else None
+    return _compound(poisson(mu), severity, given_positive=given_positive, p0=p0)
 
 
 def univariate_empirical(x):
