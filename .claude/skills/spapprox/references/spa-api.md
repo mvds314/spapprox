@@ -555,3 +555,15 @@ in `eps`, which gives `K_dot` of `Z0` in closed form; then the exact derivative 
 `t` is beyond `G`'s domain. Matches finite differences of `psi` to 1e-7, the exact derivative
 (hyperexponential) to 2%. `order=2`: forward difference in `eps` of `psi(order=2)` via
 `mixture([H, G])` (`_point_mass(x)` in `spa.py`), within 1%. Plan: `docs/ruin_sensitivity_plan.md`.
+
+Diffusion and finite horizon (`docs/ruin_finite_horizon_plan.md`): `kappa(v) = lam (M(v) - 1)
+- c v + sigma^2 v^2 / 2`, `h = kappa / v` (`_ruin_kappa`, `_ruin_h` in `cgf_base.py`). With
+`sigma > 0`, `approx` is the maximum `M` of the claim surplus, `K_M = log(-h(0)) - log(-h(b))`
+(`_ruin_maximum_cgf`), no atom, `psi(0) = 1`. `psi(u, t)` = `psi(u)` times
+`BivariateSaddlePointApprox.conditional_cdf(t, given={1: u})` on the joint cgf of `(T, X)`
+under `nu(ds, dx) = P_x(T in ds) dx` (`_ruin_time_cgf`, class `_RuinTimeCGF`):
+`K(a, b) = log h[b, r(a)] - log(-kappa[b, r(a)]) - log int psi`, divided differences, analytic
+gradient and Hessian, `d3K`/`d4K` by differences of the Hessian (for `order=2`, Kolassa), and
+a damped Newton `dK_inv` (convex objective, stays in the curved domain `a < a_max`,
+`b < r_bar(a)`). Accuracy table in the `psi` docstring: fine at large `u`, poor at small `u` and
+with diffusion. Tests: Asmussen's exact formula, Dufresne-Gerber, stored Monte Carlo.

@@ -1295,12 +1295,14 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `spa.compound`, `spa.compound_poisson`, and `MixtureSaddlePointApprox.from_compound`
         for the atom at zero
   - [ ] follow-ups: multivariate mixtures and compound sums (vector severity, plan:
-        `docs/multivariate_mixture_compound_plan.md`); finite-horizon ruin ("Later" in `docs/ruin_probability_plan.md`).
+        `docs/multivariate_mixture_compound_plan.md`); a more accurate finite-horizon ruin
+        probability, especially with diffusion (see `docs/ruin_finite_horizon_plan.md`) ("Later" in `docs/ruin_probability_plan.md`).
         Done: the outlier bootstrap mixture (above),
         `MixtureSaddlePointApprox.from_bootstrap_outlier`; ruin probabilities,
         `RuinProbability` and `equilibrium`, see `docs/ruin_probability_plan.md`; their
         sensitivity to the claim distribution, `RuinProbability.sensitivity`, see
-        `docs/ruin_sensitivity_plan.md`
+        `docs/ruin_sensitivity_plan.md`; diffusion and the finite horizon,
+        `RuinProbability(..., diffusion)` and `psi(u, t)`, see `docs/ruin_finite_horizon_plan.md`
 - [ ] extended empirical saddlepoint (Feuerverger 1989; Fasiolo, Wood, Hartig and Bravington
       2018, Electron. J. Stat. 12(1), R package `esaddle`). The empirical cgf
       `K_m(l) = log (1/m) sum_i exp(l^T s_i)` (`univariate_empirical` is the 1-d version) only has a

@@ -322,3 +322,133 @@ def test_sensitivity_order2_point_mass():
     assert ruin.sensitivity(0.0, x=3.0, order=2) == pytest.approx(1.0 / 2.5)
     with pytest.raises(ValueError, match="order"):
         ruin.sensitivity(1.0, x=3.0, order=3)
+
+
+# ---------------------------------------------------------------------------------------------
+# Diffusion and the finite horizon
+# ---------------------------------------------------------------------------------------------
+
+
+def _asmussen_psi(u, t, lam):
+    r"""
+    Exact :math:`\psi(u,t)` for exponential claims with mean 1 and premium rate 1, Asmussen
+    and Albrecher (2010), chapter V (Asmussen, 1984).
+    """
+    from scipy.integrate import quad
+
+    sb = np.sqrt(lam)
+
+    def f(th):
+        f1 = lam * np.exp(2 * sb * t * np.cos(th) - (1 + lam) * t + u * (sb * np.cos(th) - 1))
+        f2 = np.cos(u * sb * np.sin(th)) - np.cos(u * sb * np.sin(th) + 2 * th)
+        return f1 * f2 / (1 + lam - 2 * sb * np.cos(th))
+
+    return lam * np.exp(-(1 - lam) * u) - quad(f, 0, np.pi, limit=200)[0] / np.pi
+
+
+def _diffusion_exponential_psi(u, lam, c, m, sigma):
+    r"""
+    Exact :math:`\psi(u)` with diffusion for exponential claims (Dufresne and Gerber, 1991):
+    :math:`E[e^{bM}]=h(0)/h(b)` is rational, so :math:`\psi(u)=\sum_iw_ie^{-R_iu}`.
+    """
+    p = np.array([-(sigma**2) * m / 2, sigma**2 / 2 + c * m, lam * m - c])
+    R = np.sort(np.roots(p).real)
+    w = [-(lam * m - c) * (1 - m * R[i]) / (p[0] * (R[i] - R[1 - i])) / R[i] for i in range(2)]
+    return sum(wi * np.exp(-Ri * np.asarray(u, dtype=float)) for wi, Ri in zip(w, R)), R, w
+
+
+def test_asmussen_reference():
+    # the reference itself: infinite horizon, zero horizon
+    assert _asmussen_psi(5.0, 1e4, 0.7) == pytest.approx(0.7 * np.exp(-0.3 * 5), rel=1e-10)
+    assert _asmussen_psi(5.0, 0.0, 0.7) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_ruin_diffusion_exponential():
+    lam, c, m, sigma = 1.0, 1.1, 1.0, 0.5
+    ruin = spa.RuinProbability(spa.exponential(scale=m), lam, c, diffusion=sigma)
+    u = np.array([0.0, 1.0, 5.0, 20.0, 50.0])
+    exact, R, w = _diffusion_exponential_psi(u, lam, c, m, sigma)
+    assert exact[0] == pytest.approx(1.0)
+    np.testing.assert_allclose(ruin.psi(u), exact, rtol=1.5e-2)
+    assert ruin.adjustment_coefficient == pytest.approx(R[0], rel=1e-10)
+    assert ruin.lundberg_constant == pytest.approx(w[0], rel=1e-8)
+    with pytest.raises(NotImplementedError):
+        ruin.sensitivity(1.0, x=2.0)
+    with pytest.raises(ValueError, match="diffusion"):
+        spa.RuinProbability(spa.exponential(), lam, c, diffusion=-1.0)
+
+
+@pytest.mark.parametrize("sigma", [0.0, 0.5])
+def test_ruin_time_cgf(sigma):
+    from spapprox.cgf_base import _ruin_time_cgf
+
+    lam, c = (0.7, 1.0) if sigma == 0 else (1.0, 1.1)
+    cgf, rt = _ruin_time_cgf(spa.exponential(), lam, c, sigma)
+    # the x-marginal is psi(x) / int psi: its transform is known exactly
+    if sigma == 0:
+        R, w = [1 - lam], [lam]
+    else:
+        _, R, w = _diffusion_exponential_psi(0.0, lam, c, 1.0, sigma)
+    C0 = sum(wi / Ri for wi, Ri in zip(w, R))
+    assert np.exp(rt.logC0) == pytest.approx(C0, rel=1e-10)
+    b = np.array([-2.0, -0.5, 0.0, 0.5 * R[0], 0.9 * R[0]])
+    exact = np.log(sum(wi / (Ri - b) for wi, Ri in zip(w, R)) / C0)
+    np.testing.assert_allclose(cgf.K(np.stack([0 * b, b], -1)), exact, atol=1e-10)
+    # gradient against differences of K, Hessian against differences of the gradient
+    for z in ([-0.1, -0.1], [-1.0, 0.5 * R[0]], [0.5 * rt.a_max, 0.0], [-0.05, 1e-3]):
+        z = np.array(z)
+        _, g, H = rt.terms(z, 2)
+        e, E = 1e-6, np.eye(2)
+        gn = [(rt.terms(z + e * E[i], 0)[0] - rt.terms(z - e * E[i], 0)[0]) / (2 * e) for i in range(2)]
+        Hn = [(rt.terms(z + e * E[i], 1)[1] - rt.terms(z - e * E[i], 1)[1]) / (2 * e) for i in range(2)]
+        np.testing.assert_allclose(g, gn, rtol=1e-6)
+        np.testing.assert_allclose(H, np.array(Hn), rtol=1e-6)
+    # the saddle point solves the gradient equation
+    y = np.array([20.0, 5.0])
+    np.testing.assert_allclose(cgf.dK(rt.dK_inv(y)), y, rtol=1e-7)
+
+
+def test_ruin_finite_horizon_exponential():
+    ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
+    exact = _asmussen_psi(10.0, 30.0, 0.7)
+    assert ruin.psi(10.0, t=30.0) == pytest.approx(exact, rel=4e-2)
+    assert ruin.psi(10.0, t=30.0, order=2) == pytest.approx(exact, rel=2e-2)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("u, rtol1, rtol2", [(3.0, 9e-2, 8e-2), (10.0, 4.5e-2, 2e-2)])
+def test_ruin_finite_horizon_exponential_grid(u, rtol1, rtol2):
+    # pins the accuracy table of the docstring of RuinProbability.psi
+    ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
+    t = np.array([1.0, 3.0, 10.0, 30.0, 100.0])
+    exact = np.array([_asmussen_psi(u, tt, 0.7) for tt in t])
+    np.testing.assert_allclose(ruin.psi(u, t=t), exact, rtol=rtol1)
+    np.testing.assert_allclose(ruin.psi(u, t=t, order=2), exact, rtol=rtol2)
+
+
+@pytest.mark.slow
+def test_ruin_finite_horizon_diffusion():
+    # Monte Carlo, 10^6 paths, exact in time (Brownian bridge crossing between claims), seed 0;
+    # standard errors 4e-4 and 5e-4. The approximation is poor here: these pin it.
+    ruin = spa.RuinProbability(spa.exponential(), intensity=1.0, premium=1.1, diffusion=0.5)
+    mc = {(3.0, 10.0): 0.384066, (10.0, 30.0): 0.143788, (10.0, 100.0): 0.290778}
+    for (u, t), v in mc.items():
+        assert ruin.psi(u, t=t) == pytest.approx(v, rel=0.3)
+    assert ruin.psi(10.0, t=30.0) == pytest.approx(0.143788, rel=0.12)
+
+
+def test_ruin_finite_horizon_edge_cases():
+    ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
+    assert ruin.psi(-1.0, t=5.0) == 1.0
+    assert ruin.psi(5.0, t=0.0) == 0.0
+    assert np.isnan(ruin.psi(0.0, t=5.0))
+    out = ruin.psi(np.array([[-1.0], [10.0]]), t=np.array([0.0, 30.0]))
+    assert out.shape == (2, 2)
+    np.testing.assert_allclose(out[0], [1.0, 1.0])
+    assert out[1, 0] == 0.0
+    # the horizon only adds ruin events
+    assert ruin.psi(10.0, t=30.0) < ruin.psi(10.0)
+    ruin = spa.RuinProbability(spa.exponential(), intensity=1.0, premium=1.1, diffusion=0.5)
+    assert ruin.psi(0.0, t=1.0) == 1.0
+    with pytest.raises(ValueError, match="order"):
+        ruin.psi(1.0, t=1.0, order=3)
