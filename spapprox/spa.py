@@ -77,9 +77,11 @@ from .cgfs import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
     _rotate_quadratic_forms,
+    equilibrium,
     multivariate_empirical,
     multivariate_quadratic_form,
     multivariate_sample_mean,
+    negative_binomial,
     univariate_empirical,
     univariate_sample_mean,
 )
@@ -6311,3 +6313,174 @@ class MixtureSaddlePointApprox:
         else:
             y = (pe - v * (F - qa)) / qa
         return self._out(np.asarray(y), wrapper, fillna)
+
+
+class RuinProbability:
+    r"""
+    Infinite-horizon ruin probability in the Cramér-Lundberg model, by the saddle point
+    approximation of its compound geometric representation.
+
+    An insurer starts with capital :math:`u`, receives premiums at rate :math:`c` and pays
+    claims :math:`Y_1,Y_2,\ldots` i.i.d. with distribution :math:`H` and mean :math:`\mu`,
+    arriving as a Poisson process with rate :math:`\lambda`. The insurer is ruined if its
+    capital ever falls below zero. With the safety loading :math:`\rho=\lambda\mu/c<1`, the
+    Pollaczek-Khinchine formula gives
+
+    .. math::
+        \psi(u) = P(Z>u), \qquad Z=X_1+\cdots+X_N,
+
+    with :math:`N` geometric, :math:`P(N=n)=(1-\rho)\rho^n`, and :math:`X_k` i.i.d. from the
+    equilibrium distribution of the claims, see :func:`~spapprox.equilibrium`. So
+    :math:`\psi(0)=\rho`, and for :math:`u>0`
+
+    .. math::
+        \psi(u) = \rho\,\big(1-\hat F_{Z|N>0}(u)\big),
+
+    with :math:`\hat F_{Z|N>0}` the saddle point approximation of the compound sum given
+    :math:`N>0`, see :func:`~spapprox.compound` with ``given_positive=True``.
+
+    The cgf of :math:`Z` is finite for :math:`t<R`, the adjustment coefficient, the positive
+    root of :math:`\lambda(M_Y(R)-1)=cR`. So the approximation decays as
+    :math:`e^{-Ru}`, like the exact :math:`\psi`, and unlike the Cramér-Lundberg
+    approximation :math:`\psi(u)\approx Ce^{-Ru}`, :meth:`lundberg`, it is also accurate for
+    small :math:`u`. Claims without a moment generating function (Pareto, lognormal) have no
+    adjustment coefficient and are out of reach.
+
+    Parameters
+    ----------
+    claims : UnivariateCumulantGeneratingFunction
+        The cgf :math:`K_Y` of a claim size, a nonnegative variable with positive mean.
+    intensity : float
+        The claim arrival rate :math:`\lambda`, positive.
+    premium : float
+        The premium rate :math:`c`, with :math:`c>\lambda\mu` (net profit condition).
+
+    Attributes
+    ----------
+    rho : float
+        :math:`\rho=\lambda\mu/c=\psi(0)`.
+    approx : UnivariateSaddlePointApprox
+        The approximation of :math:`Z\mid N>0`.
+
+    Examples
+    --------
+    Exponential claims, for which :math:`\psi(u)=\rho e^{-(1-\rho)u/\mu}`:
+
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> ruin = spa.RuinProbability(spa.exponential(scale=2), intensity=0.7, premium=2)
+    >>> float(ruin.rho)
+    0.7
+    >>> round(float(ruin.adjustment_coefficient), 6)  # (1 - rho) / mu
+    0.15
+    >>> round(float(ruin.psi(5.0)), 4), round(float(0.7 * np.exp(-0.15 * 5)), 4)
+    (0.3296, 0.3307)
+
+    See ``examples/example_ruin_probability.py``.
+
+    References
+    ----------
+    [1] Asmussen, Albrecher (2010) - Ruin Probabilities, chapters IV and IX
+    [2] Gatto (2020) - The stability of the probability of ruin, Stochastic Models 36(1)
+    [3] Butler (2007) - Saddlepoint Approximations with Applications
+    """
+
+    def __init__(self, claims, intensity, premium):
+        if not isinstance(claims, UnivariateCumulantGeneratingFunction):
+            raise TypeError("claims should be a UnivariateCumulantGeneratingFunction")
+        intensity, premium = float(intensity), float(premium)
+        if not intensity > 0 or not premium > 0:
+            raise ValueError("intensity and premium should be positive")
+        mu = float(claims.dK0)
+        if not mu > 0:
+            raise ValueError(f"The mean claim size should be positive, got {mu}")
+        rho = intensity * mu / premium
+        if not rho < 1:
+            raise ValueError(
+                f"Ruin is certain: the net profit condition fails, lambda mu / c = {rho} >= 1"
+            )
+        self.claims = claims
+        self.intensity = intensity
+        self.premium = premium
+        self.mu = mu
+        self.rho = rho
+        count = negative_binomial(r=1, p=1 - rho)
+        cgf = _compound(count, equilibrium(claims), given_positive=True, p0=1 - rho)
+        self.approx = UnivariateSaddlePointApprox(cgf)
+
+    @property
+    def adjustment_coefficient(self):
+        r"""
+        The adjustment coefficient :math:`R`, the positive root of
+        :math:`\lambda(M_Y(R)-1)=cR`, or ``nan`` if :math:`M_Y` stays too small for one to
+        exist. It is the upper bound of the domain of the cgf of :math:`Z`.
+        """
+        if not hasattr(self, "_adjustment_coefficient_cache"):
+            dom = self.approx.cgf.domain
+            R = min((float(b) for b in (dom.l, dom.le) if b is not None), default=np.inf)
+            with np.errstate(over="ignore"):
+                res = self.intensity * np.expm1(float(self.claims.K(R))) - self.premium * R
+            if not (np.isfinite(R) and abs(res) <= 1e-6 * self.premium * R):
+                R = np.nan
+            self._adjustment_coefficient_cache = R
+        return self._adjustment_coefficient_cache
+
+    @type_wrapper(xloc=1)
+    def psi(self, u, fillna=np.nan, **kwargs):
+        r"""
+        Saddle point approximation of the ruin probability :math:`\psi(u)`.
+
+        Parameters
+        ----------
+        u : array_like
+            Initial capital. :math:`\psi(u)=1` for :math:`u<0` and :math:`\rho` for
+            :math:`u=0`.
+        fillna : float, optional
+            Replaces NaNs, see :meth:`UnivariateSaddlePointApprox.cdf`.
+        **kwargs
+            Passed to :meth:`UnivariateSaddlePointApprox.cdf`, e.g., ``backend`` or ``order``.
+
+        Returns
+        -------
+        array_like
+            :math:`\psi(u)`.
+        """
+        u = np.asarray(u, dtype=float)
+        out = np.where(u < 0, 1.0, self.rho)
+        pos = u > 0
+        if np.any(pos):
+            F = np.asarray(self.approx.cdf(x=u[pos], fillna=fillna, **kwargs), dtype=float)
+            out[pos] = self.rho * (1 - F)
+        return out
+
+    @type_wrapper(xloc=1)
+    def lundberg(self, u):
+        r"""
+        The Cramér-Lundberg approximation :math:`\psi(u)\approx Ce^{-Ru}`, with
+        :math:`R` the :attr:`adjustment_coefficient` and
+
+        .. math::
+            C = \frac{c-\lambda\mu}{\lambda M_Y'(R)-c},
+
+        Asmussen and Albrecher (2010), chapter IV. Exact for exponential claims, where
+        :math:`C=\rho`; otherwise accurate only for large :math:`u`.
+
+        Parameters
+        ----------
+        u : array_like
+            Initial capital.
+
+        Returns
+        -------
+        array_like
+            :math:`Ce^{-Ru}`.
+        """
+        return self.lundberg_constant * np.exp(-self.adjustment_coefficient * np.asarray(u))
+
+    @property
+    def lundberg_constant(self):
+        r"""The constant :math:`C` of the Cramér-Lundberg approximation, see :meth:`lundberg`."""
+        R = self.adjustment_coefficient
+        dM = np.exp(float(self.claims.K(R))) * float(self.claims.dK(R))
+        lam, c = self.intensity, self.premium
+        return (c - lam * self.mu) / (lam * dM - c)

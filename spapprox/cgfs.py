@@ -48,6 +48,7 @@ from .cgf_base import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
     _compound,
+    _equilibrium,
     _mixture,
 )
 from .domain import Domain
@@ -1798,6 +1799,54 @@ def compound_poisson(mu, severity, given_positive=False):
     """
     p0 = np.exp(-mu) if given_positive else None
     return _compound(poisson(mu), severity, given_positive=given_positive, p0=p0)
+
+
+def equilibrium(cgf):
+    r"""
+    Cumulant generating function of the equilibrium (integrated tail) distribution of a
+    nonnegative variable :math:`Y` with mean :math:`\mu>0`: the density
+    :math:`(1-H(x))/\mu` on :math:`x>0`, with :math:`H` the distribution function of
+    :math:`Y`. Its moment generating function is :math:`(M_Y(t)-1)/(t\mu)`, so
+
+    .. math::
+        K_e(t) = \log\big(M_Y(t)-1\big) - \log(t\mu),
+
+    finite where :math:`K_Y` is. Its raw moments are
+    :math:`E[X_e^k]=E[Y^{k+1}]/((k+1)\mu)`. In ruin theory it is the distribution of a ladder
+    height of the claim surplus process, see :class:`~spapprox.RuinProbability`.
+
+    :math:`K_e` has a removable singularity at :math:`t=0`. Away from it the derivatives
+    follow from :math:`tg(t)=M_Y(t)-1`, :math:`g(t)=(M_Y(t)-1)/t`, by a recursion; close to
+    it, for :math:`|t|<0.05/\sqrt{K_Y''(0)}`, from
+    :math:`g^{(k)}(t)=\int_0^1s^kM_Y^{(k+1)}(st)\,ds` by Gauss-Legendre quadrature. The third
+    derivative uses :math:`K_Y''''`; the fourth is computed numerically from the third.
+
+    Parameters
+    ----------
+    cgf : UnivariateCumulantGeneratingFunction
+        The cgf :math:`K_Y` of a nonnegative variable with positive mean. Nonnegativity is not
+        checked.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the equilibrium distribution.
+
+    Examples
+    --------
+    The exponential distribution is its own equilibrium distribution:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.equilibrium(spa.exponential(scale=2))
+    >>> round(float(cgf.K(0.3)), 10), round(float(spa.exponential(scale=2).K(0.3)), 10)
+    (0.9162907319, 0.9162907319)
+
+    References
+    ----------
+    [1] Asmussen, Albrecher (2010) - Ruin Probabilities, chapter IV
+    [2] Gatto (2020) - The stability of the probability of ruin
+    """
+    return _equilibrium(cgf)
 
 
 def univariate_empirical(x):
