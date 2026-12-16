@@ -1279,7 +1279,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         draws needed, a sum of independent geometric variables. Small, possibly an example plus a
         `geometric` factory
 - mixture models, `K(t) = log sum_i p_i exp(K_i(t))`: not expressible with the current algebra,
-  needs a combinator in `cgf_base.py` next to `+` and `ldot`. Cases:
+  needs a combinator in `cgf_base.py` next to `+` and `ldot`.
+  Plan: `docs/mixture_compound_plan.md`. Cases:
   - [ ] finite mixtures (scale mixtures of normals, regime models)
   - [ ] compound / random sums, `K(t) = K_N(K_Y(t))`, e.g. compound Poisson
         `lambda (M_Y(t) - 1)`: aggregate losses in insurance and operational risk
