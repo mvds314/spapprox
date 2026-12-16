@@ -1281,9 +1281,14 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
 - mixture models, `K(t) = log sum_i p_i exp(K_i(t))`: not expressible with the current algebra,
   needs a combinator in `cgf_base.py` next to `+` and `ldot`.
   Plan: `docs/mixture_compound_plan.md`. Cases:
-  - [ ] finite mixtures (scale mixtures of normals, regime models)
-  - [ ] compound / random sums, `K(t) = K_N(K_Y(t))`, e.g. compound Poisson
-        `lambda (M_Y(t) - 1)`: aggregate losses in insurance and operational risk
+  - [x] finite mixtures (scale mixtures of normals, regime models): `spa.mixture`, and
+        `MixtureSaddlePointApprox` to mix component approximations
+  - [x] compound / random sums, `K(t) = K_N(K_Y(t))`, e.g. compound Poisson
+        `lambda (M_Y(t) - 1)`, for aggregate losses in insurance and operational risk:
+        `spa.compound`, `spa.compound_poisson`, and `MixtureSaddlePointApprox.from_compound`
+        for the atom at zero
+  - [ ] follow-ups: multivariate mixtures and compound sums (vector severity); the outlier
+        bootstrap mixture (above) on top of `MixtureSaddlePointApprox`
 - [ ] extended empirical saddlepoint (Feuerverger 1989; Fasiolo, Wood, Hartig and Bravington
       2018, Electron. J. Stat. 12(1), R package `esaddle`). The empirical cgf
       `K_m(l) = log (1/m) sum_i exp(l^T s_i)` (`univariate_empirical` is the 1-d version) only has a

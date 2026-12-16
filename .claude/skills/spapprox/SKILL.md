@@ -55,13 +55,13 @@ Dependencies run strictly one way:
 `util / diff / domain -> cgf_base -> cgfs -> spa` (and `mvn -> kl -> spa`). Nothing in `diff.py` or
 `domain.py` knows about CGFs; keep it that way when adding code.
 
-Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the seven
+Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the eight
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`,
-`multinomial`, `bivariate_poisson`, `univariate_empirical`,
+`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
@@ -163,6 +163,8 @@ domain through the matching `Domain` operation):
 | `mcgf.ldot(A)` | $AX$; matrix -> multivariate, **vector -> univariate** |
 | `mcgf.stack(other)` / `from_cgfs(...)` | join into a bigger random vector |
 | `MultivariateCumulantGeneratingFunction.from_univariate(*cgfs)` | stack *independent* univariates |
+| `spa.mixture(cgfs, weights)` | finite mixture, `log sum p_i exp(K_i)`; univariate only |
+| `spa.compound(count, severity)`, `spa.compound_poisson(mu, severity)` | random sum `K_N(K_Y(t))`; univariate only |
 
 The numerical differentiation backend is chosen per object via
 `numdiff_backend="numdifftools"` (default) or `"findiff"`, and the derivative
@@ -245,6 +247,12 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
 - `MultivariateEstimatingEquationSaddlePointApprox(psi, x, weights, given=None)` --
   vector `tau`, weighted structure only: joint pdf, `fit_pdf` grid, marginal
   pdf/cdf/ppf, `mean`, `cov`.
+- `MixtureSaddlePointApprox(components, weights, atoms=None)` -- mixes the approximations of
+  components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
+  `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche).
+  `from_compound(count, severity)` splits a compound sum into the atom `P(N = 0)` at 0 and
+  `S | N > 0`. Components are not evaluated outside their support, estimated as `K'` at the
+  ends of the domain. Only `x`, no `t`. Not a `SaddlePointApprox` subclass.
 - `RatioSaddlePointApprox(cgf, definite_pair=None)` -- ratio `X / Y` from the bivariate
   cgf of `(X, Y)`, denominator of either sign (Broda and Kan, 2016). The cdf is assembled
   from existing cdfs, `P(W<0) + P(Y<0) - 2 P(W<0, Y<0)` with `W = X - rY`; the density is

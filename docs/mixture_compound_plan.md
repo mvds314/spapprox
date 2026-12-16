@@ -1,8 +1,21 @@
 # Plan: mixtures and compound (random) sums
 
-Status: steps 1 to 3 done (`spa.mixture`, `spa.compound`, `spa.compound_poisson`,
-`MixtureSaddlePointApprox`;
-`tests/test_mixture.py`, `tests/test_compound.py`). Branch `feature/mixture-compound`.
+Status: done. `spa.mixture`, `spa.compound`, `spa.compound_poisson`,
+`MixtureSaddlePointApprox`; `tests/test_mixture.py`, `tests/test_compound.py`;
+`examples/example_compound_poisson.py`, `examples/example_mixture.py`.
+Branch `feature/mixture-compound`.
+
+Findings while implementing:
+
+- A single draw from a mixture is poorly approximated through its cgf even when the modes
+  overlap: about 20% low at the peak of `0.8 N(0.05, 1) + 0.2 N(-0.5, 9)`. The mean of 20
+  draws is within 1% (cdf). So the mixing class is the tool for a mixture itself.
+- Splitting off the atom of a compound Poisson-gamma sum (mean count 1) cuts the cdf error near
+  zero from about 20% to 0.02%. With mean count 50 the split makes no difference.
+- The zero-truncated count first used `expm1(K_N - log p0)`, which overflows near the edge of
+  the domain and made `K'` garbage there; now `log(-expm1(-d))`.
+- Expected shortfall from the first-order partial expectation is 1-2% high in the tail; with
+  `order=2` about 0.2%.
 
 Goal: two new cgf combinators next to `+` and `ldot` in `cgf_base.py`,
 

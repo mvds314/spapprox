@@ -1662,11 +1662,13 @@ def mixture(cgfs, weights):
     :math:`K'(t)=\sum_iw_i(t)K_i'(t)`, and so on. No ``dK_inv``: the saddle point equation is
     solved numerically.
 
-    The cgf is exact, but with well separated components the density is multimodal, and the
-    saddle point approximation of :math:`K` misses the trough between the modes. For the
-    mixture itself, mix the approximations of the components instead. The mixture cgf is meant
-    for further algebra: the sum or mean of i.i.d. mixture variables, a regime model aggregated
-    over periods, a compound sum with mixture severities.
+    The cgf is exact, but a single draw from a mixture is far from normal, and the saddle point
+    approximation of :math:`K` can be poor: for a scale mixture of normals it is about 20% low
+    at the peak, and with well separated components it misses the trough between the modes.
+    For the mixture itself, mix the approximations of the components instead, with
+    :class:`~spapprox.MixtureSaddlePointApprox`. The mixture cgf is meant for further algebra:
+    the sum or mean of i.i.d. mixture variables, a regime model aggregated over periods, a
+    compound sum with mixture severities.
 
     Parameters
     ----------
