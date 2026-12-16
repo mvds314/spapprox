@@ -53,8 +53,9 @@
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
     - [x] VaR and CVaR of a credit portfolio, Table 5.1: `examples/example_credit_portfolio_es.py`
           (Vasicek model, conditional on the factor)
-    - [ ] Table 5.2, CreditRisk+, Gordy's ES via the cgf `K + log K' - log K'(0)`, lattice ES
-          (5.23), copulas
+    - [ ] Table 5.2 (the Vasicek model again, not CreditRisk+), CreditRisk+, Gordy's ES via
+          the cgf `K + log K' - log K'(0)`, lattice ES (5.23), copulas. Plan:
+          `docs/creditrisk_plus_plan.md`
   - [x] Work on distributions of quotients: `RatioSaddlePointApprox` and ratios of quadratic
         forms (`multivariate_quadratic_form`), see `docs/ratio_plan.md` and
         `docs/ratio_quadratic_forms_plan.md`
@@ -1279,7 +1280,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         including Huber's proposal 2. Needs a joint saddle point for `(t*, v*)` and integration
         over the studentization (section 6.5.2), cf. the conditional / multivariate machinery
         already in `spa.py`. Gives bootstrap-t confidence intervals without resampling (chapter 7
-        has the simulation study). The main open item of the thesis; write a plan in `docs/` first
+        has the simulation study). The main open item of the thesis. Plan:
+        `docs/studentized_bootstrap_plan.md`
   - [ ] coupon collector's problem (chapter 4): saddle point approximation of the number of
         draws needed, a sum of independent geometric variables. Small, possibly an example plus a
         `geometric` factory
@@ -1292,8 +1294,10 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `lambda (M_Y(t) - 1)`, for aggregate losses in insurance and operational risk:
         `spa.compound`, `spa.compound_poisson`, and `MixtureSaddlePointApprox.from_compound`
         for the atom at zero
-  - [ ] follow-ups: multivariate mixtures and compound sums (vector severity). Done: the
-        outlier bootstrap mixture (above), `MixtureSaddlePointApprox.from_bootstrap_outlier`
+  - [ ] follow-ups: multivariate mixtures and compound sums (vector severity, plan:
+        `docs/multivariate_mixture_compound_plan.md`); ruin probabilities (plan:
+        `docs/ruin_probability_plan.md`). Done: the outlier bootstrap mixture (above),
+        `MixtureSaddlePointApprox.from_bootstrap_outlier`
 - [ ] extended empirical saddlepoint (Feuerverger 1989; Fasiolo, Wood, Hartig and Bravington
       2018, Electron. J. Stat. 12(1), R package `esaddle`). The empirical cgf
       `K_m(l) = log (1/m) sum_i exp(l^T s_i)` (`univariate_empirical` is the 1-d version) only has a
