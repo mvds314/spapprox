@@ -5492,7 +5492,54 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             self._tau_scale_cache = np.sqrt(np.diag(np.linalg.inv(H)))
         return self._tau_scale_cache
 
-    def _minimize_exponent(self, j, tau_j, start, max_iter=50):
+    def _minimize_exponent(self, j, tau_j, start):
+        r"""
+        Minimize the exponent over :math:`\tau_{-j}` with :math:`\tau_j` fixed, by
+        :meth:`_newton_exponent`. With one other component, falls back to Brent's method if
+        Newton fails, e.g. at a kink of a piecewise smooth :math:`\psi` such as Huber's.
+        Returns ``(tau, terms, H)``, or ``None`` if it fails.
+        """
+        res = self._newton_exponent(j, tau_j, start)
+        if res is None and len(start) == 2:
+            res = self._brent_exponent(j, tau_j, start)
+        return res
+
+    def _brent_exponent(self, j, tau_j, start, width=0.1, secant=0.02):
+        r"""
+        Minimize the exponent over the other component of a two-dimensional :math:`\tau` by
+        Brent's method, which needs no derivatives. The curvature ``H`` is a central
+        difference of the gradient over ``secant`` standard deviations: at a kink, the
+        gradient jumps, and a narrow difference would be meaningless.
+        """
+        k = 1 - j
+        tau = np.array(start, dtype=float)
+        tau[j] = tau_j
+
+        def at(b):
+            t = tau.copy()
+            t[k] = b
+            return t
+
+        def E(b):
+            terms = self._terms(at(b))
+            return 1e300 if terms is None else terms[0]
+
+        b0, w = tau[k], width * self._tau_scale[k]
+        try:
+            with np.errstate(all="ignore"):
+                bracket = spo.bracket(E, b0 - w, b0 + w)[:3]
+            b = spo.minimize_scalar(E, bracket=bracket, method="brent", tol=1e-10).x
+        except (RuntimeError, ValueError):
+            return None
+        terms = self._terms(at(b))
+        h = secant * self._tau_scale[k]
+        up, down = self._terms(at(b + h)), self._terms(at(b - h))
+        if terms is None or up is None or down is None:
+            return None
+        H = np.array([[(up[3][k] - down[3][k]) / (2 * h)]])
+        return (at(b), terms, H) if H[0, 0] > 0 else None
+
+    def _newton_exponent(self, j, tau_j, start, max_iter=50):
         r"""
         Minimize the exponent over :math:`\tau_{-j}` with :math:`\tau_j` fixed, by Newton
         iterations with backtracking and the Hessian from central differences of the analytic
@@ -5542,13 +5589,13 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             tau, terms = new_tau, new_terms
         return None
 
-    def _profile(self, j, tau_j, max_step=0.5):
+    def _profile(self, j, tau_j, max_step=0.5, warn=True):
         r"""
         The minimum of the exponent over :math:`\tau_{-j}` at ``tau_j``. Starts from the nearest
         minimum found before, the observed estimate at first, and moves to ``tau_j`` in steps of
         at most ``max_step`` standard deviations: a start far away may lie outside the support.
         Also starts from the observed estimate directly, if that is inside the support, and
-        warns if the two end in different minima.
+        warns if the two end in different minima, unless ``warn`` is false.
         """
         j = operator.index(j)
         known = self.__dict__.setdefault("_profile_cache", {}).setdefault(j, {})
@@ -5567,15 +5614,18 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             start = res[0]
         if res is not None and num > 1:
             direct = self._minimize_exponent(j, tau_j, tau_hat)
-            if direct is not None and np.max(np.abs(res[0] - direct[0]) / self._tau_scale) > 1e-3:
+            several = (
+                direct is not None and np.max(np.abs(res[0] - direct[0]) / self._tau_scale) > 1e-3
+            )
+            if several and warn:
                 warnings.warn(
                     f"The exponent has several minima at tau[{j}] = {tau_j}, so Laplace's method "
                     'is unreliable there; use backend="integrate" or "grid"',
                     RuntimeWarning,
                     stacklevel=4,
                 )
-                if direct[1][0] < res[1][0]:
-                    res = direct
+            if several and direct[1][0] < res[1][0]:
+                res = direct
         if res is not None and res[2].size and np.linalg.eigvalsh(res[2]).min() <= 0:
             res = None
         known[tau_j] = res
@@ -5630,7 +5680,8 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         steps of a quarter of the standard deviation that its curvature implies, integrated
         with a cubic spline. Only for :math:`p=2`.
         """
-        res = self._profile(j, tau_j)
+        # Only the starting point of the sweep, which crosses between connected minima
+        res = self._profile(j, tau_j, warn=False)
         if res is None:
             return np.nan
         tau0, _, H = res
@@ -5644,7 +5695,10 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             t[k] = b
             return self._pdf_at(t)
 
-        swept = self._sweep(joint, tau0[k], 0.25 / np.sqrt(H[0, 0]), lo, hi)
+        # The step follows the curvature, but not below 1% of a standard deviation, as the
+        # curvature is unbounded at a kink
+        h = max(0.25 / np.sqrt(H[0, 0]), 0.01 * self._tau_scale[k])
+        swept = self._sweep(joint, tau0[k], h, lo, hi)
         if swept is None or len(swept[0]) < 4:
             return np.nan
         b, f = swept
@@ -5938,7 +5992,76 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             del self._last_s
 
 
-class StudentizedMeanSaddlePointApprox:
+class _StudentizedSaddlePointApprox:
+    r"""
+    Shared interface of the studentized bootstrap approximations: the distribution of
+    :math:`Z^*` is the marginal of the first component of ``self.approx``, a
+    :class:`MultivariateEstimatingEquationSaddlePointApprox`, and the bootstrap-t interval is
+    :math:`[\hat\theta-\text{se}\,z^*_{1-\alpha/2},\hat\theta-\text{se}\,z^*_{\alpha/2}]`
+    with ``estimate`` :math:`\hat\theta` and ``se`` as set by the subclass.
+    """
+
+    _backends = ("temme", "laplace", "integrate")
+    _pdf_backend = "laplace"
+    _cdf_backend = "temme"
+
+    def pdf(self, z, backend=None):
+        r"""
+        Density of :math:`Z^*`.
+
+        Parameters
+        ----------
+        z : array_like
+        backend : {"laplace", "integrate"}, optional
+            See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_pdf`. The
+            default depends on the class.
+        """
+        backend = self._pdf_backend if backend is None else backend
+        self.approx._check_backend(backend, ("laplace", "integrate"))
+        return self.approx.marginal_pdf(0, z, backend=backend)
+
+    def cdf(self, z, backend=None):
+        r"""
+        Cumulative distribution function of :math:`Z^*`.
+
+        Parameters
+        ----------
+        z : array_like
+        backend : {"temme", "laplace", "integrate"}, optional
+            See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_cdf`. The
+            default depends on the class.
+        """
+        backend = self._cdf_backend if backend is None else backend
+        self.approx._check_backend(backend, self._backends)
+        return self.approx.marginal_cdf(0, z, backend=backend)
+
+    def ppf(self, q, backend=None):
+        r"""
+        Quantiles of :math:`Z^*`, the inverse of :meth:`cdf`, with the same ``backend``.
+        """
+        backend = self._cdf_backend if backend is None else backend
+        self.approx._check_backend(backend, self._backends)
+        return self.approx.marginal_ppf(0, q, backend=backend)
+
+    def interval(self, confidence=0.95, backend=None):
+        r"""
+        Equal-tailed bootstrap-t confidence interval
+        :math:`[\hat\theta-\text{se}\,z^*_{1-\alpha/2},\hat\theta-\text{se}\,z^*_{\alpha/2}]`
+        with :math:`\alpha=1-\text{confidence}`, the quantiles from :meth:`ppf`.
+
+        Returns
+        -------
+        tuple of float
+            The lower and the upper limit.
+        """
+        if not 0 < confidence < 1:
+            raise ValueError("confidence must lie in (0, 1)")
+        alpha = 1 - confidence
+        lo, hi = self.ppf([alpha / 2, 1 - alpha / 2], backend=backend)
+        return self.estimate - self.se * hi, self.estimate - self.se * lo
+
+
+class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
     r"""
     Saddle point approximation of the bootstrap distribution of the studentized mean, and the
     bootstrap-t confidence interval for the mean that follows from it, without resampling.
@@ -6006,6 +6129,7 @@ class StudentizedMeanSaddlePointApprox:
         self.s = float(x.std())
         if not self.s > 0:
             raise ValueError("x must contain at least two distinct values")
+        self.estimate, self.se = self.xbar, self.s
         r = np.sqrt(self.n - 1)
         self.approx = MultivariateEstimatingEquationSaddlePointApprox(
             self._psi,
@@ -6016,8 +6140,6 @@ class StudentizedMeanSaddlePointApprox:
             bracket=[(-r, r), (0.0, np.ptp(x) ** 2 / 4)],
             tau_hat=[0.0, self.s**2],
         )
-
-    _backends = ("temme", "laplace", "integrate")
 
     @staticmethod
     def _psi(x, tau):
@@ -6034,55 +6156,196 @@ class StudentizedMeanSaddlePointApprox:
         d[:, 1, 1] = -(1 + z**2)
         return d
 
-    def pdf(self, z, backend="laplace"):
-        r"""
-        Density of :math:`Z^*`.
 
-        Parameters
-        ----------
-        z : array_like
-        backend : {"laplace", "integrate"}, optional
-            See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_pdf`.
-        """
-        self.approx._check_backend(backend, ("laplace", "integrate"))
-        return self.approx.marginal_pdf(0, z, backend=backend)
+class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
+    r"""
+    Saddle point approximation of the bootstrap distribution of a studentized Huber
+    M-estimate of location, and the bootstrap-t confidence interval that follows from it,
+    without resampling.
 
-    def cdf(self, z, backend="temme"):
-        r"""
-        Cumulative distribution function of :math:`Z^*`.
+    With Huber's function :math:`\psi_k(e)=\max(-k,\min(k,e))`, the location estimate
+    :math:`\hat\theta` solves :math:`\sum_i\psi_k\{(x_i-\theta)/\sigma\}=0`, with a scale
+    :math:`\sigma` that is
 
-        Parameters
-        ----------
-        z : array_like
-        backend : {"temme", "laplace", "integrate"}, optional
-            See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_cdf`.
-        """
-        self.approx._check_backend(backend, self._backends)
-        return self.approx.marginal_cdf(0, z, backend=backend)
+    - ``scale="proposal2"`` (default): Huber's proposal 2, estimated jointly from
+      :math:`\sum_i\psi_k^2\{(x_i-\theta)/\sigma\}=n\gamma`, with
+      :math:`\gamma=2\Phi(k)-1-2k\phi(k)+2k^2\{1-\Phi(k)\}` for consistency at the
+      normal. Location and scale equivariant.
+    - ``scale="mad"``: the MAD of the sample, :math:`\text{med}_i|x_i-\text{med}(x)|/
+      \Phi^{-1}(3/4)`, fixed in the resamples ([1], 6.4.2).
+    - a positive number: that fixed scale; ``1`` is Huber's estimate of location ([1], 6.4.1),
+      which is not scale equivariant.
 
-    def ppf(self, q, backend="temme"):
-        r"""
-        Quantiles of :math:`Z^*`, the inverse of :meth:`cdf`.
-        """
-        self.approx._check_backend(backend, self._backends)
-        return self.approx.marginal_ppf(0, q, backend=backend)
+    The studentized statistic is :math:`Z=(\hat\theta-\theta)/\text{se}` with the delta method
+    standard error :math:`\text{se}=\sigma\{\sum_i\psi_k^2(e_i)\}^{1/2}/\sum_i\psi_k'(e_i)`,
+    :math:`e_i=(x_i-\hat\theta)/\sigma` ([1], (6.4.1)), and :math:`Z^*` its bootstrap
+    version.
 
-    def interval(self, confidence=0.95, backend="temme"):
-        r"""
-        Equal-tailed bootstrap-t confidence interval for the mean,
-        :math:`[\bar x-s z^*_{1-\alpha/2},\bar x-s z^*_{\alpha/2}]` with
-        :math:`\alpha=1-\text{confidence}`.
+    The sum :math:`\sum_i\psi_k'(e_i)` counts the observations within :math:`k\sigma` of
+    :math:`\hat\theta`; it is a lattice variable. As Davison and Hinkley [2] (Example 9.20) and
+    Kuonen [1] (6.4.3) do for proposal 2, it is fixed at its observed value :math:`nc` in the
+    resamples, here for all three scales. With :math:`A=n^{-1}\sum_i\psi_k^2(e_i)` (:math:`A=
+    \gamma` for proposal 2), :math:`Z^*=z` then means :math:`\hat\theta^*=\hat\theta+z\sigma^*
+    \sqrt{A^*}/(c\sqrt n)`, and :math:`z` and a nuisance statistic solve two estimating
+    equations in
 
-        Returns
-        -------
-        tuple of float
-            The lower and the upper limit.
-        """
-        if not 0 < confidence < 1:
-            raise ValueError("confidence must lie in (0, 1)")
-        alpha = 1 - confidence
-        lo, hi = self.ppf([alpha / 2, 1 - alpha / 2], backend=backend)
-        return self.xbar - self.s * hi, self.xbar - self.s * lo
+    .. math::
+        e_i=\frac{x_i-\hat\theta}{\sigma}-\frac{z\sqrt A}{c\sqrt n},\qquad
+        \psi(x_i;z,\cdot)=\begin{pmatrix}\psi_k(e_i)\\\psi_k^2(e_i)-A\end{pmatrix},
+
+    with nuisance :math:`\sigma` for proposal 2 (and :math:`A=\gamma`), and :math:`A` for a
+    fixed scale. Their joint density follows from
+    :class:`MultivariateEstimatingEquationSaddlePointApprox`.
+
+    Parameters
+    ----------
+    x : array_like
+        The sample, one-dimensional.
+    k : float, optional
+        Huber's tuning constant, default 1.345.
+    scale : {"proposal2", "mad"} or float, optional
+        The scale, see above. Default ``"proposal2"``.
+
+    Notes
+    -----
+    The approximation targets :math:`Z^*` with the count fixed, which differs from the full
+    bootstrap :math:`Z^*` by the variation of the count. In Kuonen's data sets (EMT6, copper,
+    Michelson) the saddle point cdf errs by at most 0.011 against Monte Carlo bootstraps of
+    the statistic with the count fixed, but the quantiles of the two statistics differ by up
+    to 20% in the tails.
+
+    Huber's :math:`\psi_k` has kinks, so the joint density jumps where an observation crosses
+    :math:`|e_i|=k`. Laplace's method and Temme's approximation use local derivatives, which
+    can fail there: for proposal 2 Temme's cdf was off by 0.28 at one point. Therefore the
+    default backend is ``"integrate"``, which integrates over the kinks. For the fixed scales
+    ``"temme"`` was as accurate in the tests (0.002) and much faster.
+
+    See ``examples/example_studentized_huber.py``.
+
+    References
+    ----------
+    [1] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+        with applications in bootstrap and robust inference, PhD thesis, Section 6.4
+    [2] Davison and Hinkley (1997) - Bootstrap methods and their application, Example 9.20
+    [3] Huber (1981) - Robust statistics
+    """
+
+    _pdf_backend = "integrate"
+    _cdf_backend = "integrate"
+
+    def __init__(self, x, k=1.345, scale="proposal2"):
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 1 or len(x) < 3:
+            raise ValueError("x must be a one-dimensional sample of at least three values")
+        if not k > 0:
+            raise ValueError("k must be positive")
+        self.x, self.n, self.k = x, len(x), float(k)
+        self.proposal2 = isinstance(scale, str) and scale == "proposal2"
+        self.gamma = float(
+            2 * sps.norm.cdf(k) - 1 - 2 * k * sps.norm.pdf(k) + 2 * k**2 * sps.norm.sf(k)
+        )
+        if self.proposal2:
+            self.theta, self.sigma = self._estimate_proposal2(x, self.k, self.gamma)
+        else:
+            if isinstance(scale, str):
+                if scale != "mad":
+                    raise ValueError('scale must be "proposal2", "mad" or a positive number')
+                sigma = float(np.median(np.abs(x - np.median(x))) / sps.norm.ppf(0.75))
+            else:
+                sigma = float(scale)
+            if not sigma > 0:
+                raise ValueError("The scale must be positive")
+            self.sigma = sigma
+            self.theta = self._estimate_location(x, self.k, sigma)
+        e = (x - self.theta) / self.sigma
+        inside = np.abs(e) < self.k
+        if inside.sum() < 2:
+            raise ValueError(
+                "Fewer than two observations lie within k scale units of the estimate"
+            )
+        self.c = float(inside.mean())
+        self.A = self.gamma if self.proposal2 else float(np.mean(np.clip(e, -k, k) ** 2))
+        self.estimate = self.theta
+        self.se = self.sigma * np.sqrt(self.A) / (self.c * np.sqrt(self.n))
+        self._shift = np.sqrt(self.A) / (self.c * np.sqrt(self.n))
+        nuisance = (0.0, np.inf) if self.proposal2 else (0.0, self.k**2)
+        self.approx = MultivariateEstimatingEquationSaddlePointApprox(
+            self._psi,
+            x,
+            poisson(1),
+            given=self.n,
+            dpsi=self._dpsi,
+            bracket=[(-np.inf, np.inf), nuisance],
+            tau_hat=[0.0, self.sigma if self.proposal2 else self.A],
+        )
+
+    @staticmethod
+    def _estimate_location(x, k, sigma, tol=1e-12, max_iter=1000):
+        """Huber's location with a fixed scale, by Newton's method from the median."""
+        theta = float(np.median(x))
+        for _ in range(max_iter):
+            e = (x - theta) / sigma
+            count = np.sum(np.abs(e) < k)
+            if count == 0:
+                raise ValueError("No observation lies within k scale units of the median")
+            step = sigma * np.sum(np.clip(e, -k, k)) / count
+            theta += step
+            if abs(step) < tol * sigma:
+                return theta
+        raise RuntimeError("Huber's location estimate did not converge")
+
+    @staticmethod
+    def _estimate_proposal2(x, k, gamma, tol=1e-12, max_iter=10000):
+        """Huber's proposal 2, by his iterations (Huber, 1981, Section 6.7), from the median
+        and the MAD."""
+        theta = float(np.median(x))
+        sigma = float(np.median(np.abs(x - theta)) / sps.norm.ppf(0.75))
+        if not sigma > 0:
+            sigma = float(x.std())
+        if not sigma > 0:
+            raise ValueError("x must contain at least two distinct values")
+        for _ in range(max_iter):
+            e = (x - theta) / sigma
+            new_sigma = sigma * np.sqrt(np.mean(np.clip(e, -k, k) ** 2) / gamma)
+            e = (x - theta) / new_sigma
+            count = np.sum(np.abs(e) < k)
+            if count == 0:
+                raise ValueError("No observation lies within k scale units of the estimate")
+            step = new_sigma * np.sum(np.clip(e, -k, k)) / count
+            theta += step
+            done = abs(step) < tol * new_sigma and abs(new_sigma - sigma) < tol * sigma
+            sigma = new_sigma
+            if done:
+                return theta, sigma
+        raise RuntimeError("Huber's proposal 2 did not converge")
+
+    def _residuals(self, x, tau):
+        z, nuisance = tau
+        if self.proposal2:
+            return (x - self.theta) / nuisance - z * self._shift
+        return (x - self.theta) / self.sigma - z * np.sqrt(nuisance) / (self.c * np.sqrt(self.n))
+
+    def _psi(self, x, tau):
+        p = np.clip(self._residuals(x, tau), -self.k, self.k)
+        A = self.gamma if self.proposal2 else tau[1]
+        return np.stack([p, p**2 - A], axis=1)
+
+    def _dpsi(self, x, tau):
+        z, nuisance = tau
+        e = self._residuals(x, tau)
+        p, dp = np.clip(e, -self.k, self.k), (np.abs(e) < self.k).astype(float)
+        if self.proposal2:
+            de_dz = np.full_like(e, -self._shift)
+            de_dn = -(x - self.theta) / nuisance**2
+        else:
+            de_dz = np.full_like(e, -np.sqrt(nuisance) / (self.c * np.sqrt(self.n)))
+            de_dn = -z / (2 * self.c * np.sqrt(self.n * nuisance))
+        d = np.empty((len(x), 2, 2))
+        d[:, 0, 0] = dp * de_dz
+        d[:, 0, 1] = dp * de_dn
+        d[:, 1, 0] = 2 * p * dp * de_dz
+        d[:, 1, 1] = 2 * p * dp * de_dn - (0.0 if self.proposal2 else 1.0)
+        return d
 
 
 def _increasing_root(f, x0=0.0, max_doublings=64):
