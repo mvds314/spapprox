@@ -31,6 +31,14 @@ second-order VaR is exact at both. Butler and Wood's ES and Martin's at second o
 first-order ES is 2.6-4% high. Gordy's form is the one that carries over to a lattice VaR, and
 to the conditional Vasicek model of ``example_credit_portfolio_es.py``.
 
+The last part allocates the risk to the obligors: the VaR contributions ``E[L_i | L = v]`` and
+the ES contributions ``E[L_i | L >= v]`` at the 99% VaR ``v``, from the tilted means of
+``spa.creditrisk_plus_tilted_mean`` (Gordy (2002), Kim and Kim (2015)). The exact ones come
+from the same FFT, with ``v_i p_i z^{v_i} (w_i0 + sum_m w_im c_m(z))`` times the pgf. The
+contributions add up to ``v`` and to ``E[L | L >= v]`` of the same approximation. Order 2 cuts
+the largest error over the obligors about tenfold, to 1.8% (VaR) and 1.2% (ES);
+``backend="Gordy"`` (not shown, about 0.2 s per obligor) beats order 1 but not order 2.
+
 References: Credit Suisse First Boston (1997), CreditRisk+; Gordy (2002), Saddlepoint
 approximation of CreditRisk+; Gordy (2004), Saddlepoint approximation, in CreditRisk+ in the
 Banking Industry; Kwok and Zheng (2018), Saddlepoint Approximation Methods in Financial
@@ -99,6 +107,49 @@ x = np.arange(0, 400, 4)
 with np.errstate(all="ignore"):
     sf = 1 - np.asarray(approx.cdf(x=x, delta=1))
     sf2 = 1 - np.asarray(approx.cdf(x=x, delta=1, order=2))
+
+
+
+def creditrisk_plus_contributions(size=2**14):
+    """Exact E[L_i 1{L = l}], shape (size, n), from the FFT of the tilted-mean numerator."""
+    z = np.exp(-2j * np.pi * np.arange(size) / size)
+    zv = z[:, None] ** exposures[None, :]
+    w0 = 1 - loadings.sum(1)
+    logF = zv @ (w0 * pd) - w0 @ pd
+    S = np.broadcast_to(w0, zv.shape).astype(complex)
+    for m, s2 in enumerate(sector_var):
+        mu = loadings[:, m] @ pd
+        Q = s2 * mu / (1 + s2 * mu)
+        Pm = zv @ (loadings[:, m] * pd) / mu
+        logF = logF + (np.log1p(-Q) - np.log(1 - Q * Pm)) / s2
+        S = S + (Q / (s2 * mu) / (1 - Q * Pm))[:, None] * loadings[:, m]
+    G = (exposures * pd) * zv * S * np.exp(logF)[:, None]
+    return np.fft.ifft(G, axis=0).real
+
+
+num = creditrisk_plus_contributions()
+v99 = int(np.searchsorted(cdf, 0.99))
+exact_var = num[v99] / pmf[v99]
+exact_es = num[v99:].sum(axis=0) / pmf[v99:].sum()
+tm = spa.creditrisk_plus_tilted_mean(exposures, pd, loadings, sector_var)
+var_c = {o: approx.var_contributions(x=v99, tilted_mean=tm, order=o) for o in (1, 2)}
+es_c = {o: approx.es_contributions(x=v99, tilted_mean=tm, order=o, delta=1) for o in (1, 2)}
+print(f"\nContributions at the 99% VaR {v99}: largest relative error over the obligors")
+print(f"{'':>6} {'VaR':>7} {'ES':>7}   sum of ES contributions (exact {exact_es.sum():.2f})")
+for o in (1, 2):
+    e1 = np.max(np.abs(var_c[o] / exact_var - 1))
+    e2 = np.max(np.abs(es_c[o] / exact_es - 1))
+    print(f"order {o} {e1:7.1%} {e2:7.1%}   {es_c[o].sum():.2f}")
+
+fig, ax = plt.subplots(facecolor="w")
+ax.plot(exact_es, es_c[1], "x", label="order 1")
+ax.plot(exact_es, es_c[2], "+", label="order 2")
+lim = [0, 1.05 * exact_es.max()]
+ax.plot(lim, lim, "k", lw=0.5)
+ax.set_xlabel(r"exact $E[L_i \mid L \geq \mathrm{VaR}_{0.99}]$")
+ax.set_ylabel("saddle point")
+ax.set_title("Expected shortfall contributions, 200 obligors")
+ax.legend()
 
 fig, ax = plt.subplots(facecolor="w")
 ax.semilogy(loss, 1 - cdf, label="Exact (FFT)")
