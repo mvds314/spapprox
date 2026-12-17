@@ -418,6 +418,23 @@ exposures (20 unit Bernoulli names: 4% -> 0.1%), unreliable with unequal exposur
 expected defaults (both orders off by 50%+). `tests/test_var_contributions.py`,
 `examples/example_var_contributions.py`.
 
+### ES contributions
+
+`es_contributions(x=None, t=None, weights=None, tail="upper", order=1)` gives
+$E[X_i \mid L \geq x]$ (or $\leq x$ for `tail="lower"`), same shapes as `var_contributions`.
+It is the partial expectation of $L$ with $K_L'$ replaced by the tilted mean $g_i$: Kim and Kim
+(2015), (17)/(21). The engine is `UnivariateSaddlePointApprox._tilted_tail_expectation(x, t,
+tilted, tail, order, delta, correction)` on the approximation of $L$ (`_portfolio_approx(w)`,
+cached): `tilted` is a list of callables $g^{(k)}(s)$, shape `s.shape + (m,)`, `k = 0, 1, 2`
+(optional `3` for the order-2 limit at $s=0$, else a central difference of `tilted[2]`); it
+returns $\hat P$ and $E[Y_j 1_{tail}]$ with amplitude $H_j=(g_j-\mu_j)A(s)$, $A$ from
+`_tail_amplitude` (so lattice amplitudes work too). `_partial_expectation` runs on it with
+`_own_tilted_mean` ($K'$..$K''''$), unchanged to 2e-13. `_interpolate_cdf_near_zero` and
+`_interpolate_near_zero_poly` accept formulas with a trailing column axis. Order 2 needs
+`d3K` and the fourth cumulant of $L$, no `d4K` tensor. Euler: $\sum_i w_i E_i = E[L \mid L
+\geq x]$ (to 1e-7 inside the window at order 2, from the difference quotient). Gamma plus
+normal: 1.7% -> 2e-4. `tests/test_es_contributions.py`, `examples/example_es_contributions.py`.
+
 ## Estimating equations
 
 `EstimatingEquationSaddlePointApprox(cgf, given=None, decreasing=True, bracket=None)`

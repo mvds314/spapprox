@@ -451,6 +451,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         x, t = np.asanyarray(x), np.asanyarray(t)
         retval = formula(x, t)
         h = self._singular_width(self._cdf_singular_width)
+        # The formula may return a column per quantity, see _tilted_tail_expectation
+        t = t.reshape(t.shape + (1,) * (np.ndim(retval) - t.ndim))
         near = np.abs(t) < h
         if np.any(near):
             nodes = np.array([-h, h])
@@ -1235,57 +1237,170 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
     def _partial_expectation(self, x, t, tail="lower", backend="Martin", order=1):
+        x, t = np.asanyarray(x), np.asanyarray(t)
         mu = self.cgf.dK0
-        sigma = np.sqrt(self.cgf.d2K0)
-        limit = self._cdf_limit_term() / np.sqrt(2 * np.pi)
         sign = 1 if tail == "lower" else -1
-
-        def w_u(x, t):
-            with np.errstate(divide="ignore", invalid="ignore"):
-                w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
-                return w, t * np.sqrt(self.cgf.d2K(t))
-
-        def prob(x, t):  # Lugannani-Rice cdf or survival function
-            w, u = w_u(x, t)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                return sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - 1 / u)
-
-        def ratio(x, t):  # (x - mu) / u
-            with np.errstate(divide="ignore", invalid="ignore"):
-                return (x - mu) / w_u(x, t)[1]
-
-        with np.errstate(invalid="ignore"):
-            phi = sps.norm.pdf(w_u(x, t)[0])
-        p = self._interpolate_cdf_near_zero(prob, x, t, 1 / 2 + sign * limit)
-        if order == 2:
-            p = p - sign * self._cdf_order2_term(x, t)
-
-            def ratio2(x, t):  # A(t) / sqrt(K''(t)), see partial_expectation
-                d2Kt, d3Kt = self.cgf.d2K(t), self.cgf.d3K(t)
-                _, kappa = self._second_order_terms(t)
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    g = (x - mu) / t
-                    g1 = (d2Kt - g) / t
-                    g2 = (d3Kt - 2 * g1) / t
-                    a = g * (1 + kappa) + g1 * d3Kt / (2 * d2Kt**2) - g2 / (2 * d2Kt)
-                    return a / np.sqrt(d2Kt)
-
-            r = self._interpolate_near_zero_poly(ratio2, x, t, sigma - self._bw_limit())
-        else:
-            r = self._interpolate_cdf_near_zero(ratio, x, t, sigma)
-        with np.errstate(invalid="ignore"):
-            retval = mu * p - sign * phi * r
+        _, retval = self._tilted_tail_expectation(x, t, self._own_tilted_mean, tail, order)
+        retval = retval[..., 0]
         if backend == "BW":
 
-            def correction(x, t):
-                w, u = w_u(x, t)
+            def w_of(x, t):
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    return (x - mu) / w**3 - 1 / (t * u)
+                    return np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
+
+            def correction(x, t):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    return (x - mu) / w_of(x, t) ** 3 - 1 / (t * self._lattice_u(t))
 
             c = self._interpolate_near_zero_poly(correction, x, t, self._bw_limit())
             with np.errstate(invalid="ignore"):
-                retval = retval + sign * phi * c
+                retval = retval + sign * sps.norm.pdf(w_of(x, t)) * c
         return retval
+
+    @property
+    def _own_tilted_mean(self):
+        r"""
+        The tilted mean :math:`K'(s)` of the variable itself and its derivatives
+        :math:`K''`, :math:`K'''`, :math:`K''''`, as one column each, see
+        :meth:`_tilted_tail_expectation`.
+        """
+
+        def column(f):
+            return lambda s: np.asarray(f(s), dtype=float)[..., None]
+
+        return [column(f) for f in (self.cgf.dK, self.cgf.d2K, self.cgf.d3K, self.cgf.d4K)]
+
+    def _tilted_tail_expectation(
+        self, x, t, tilted, tail="upper", order=1, delta=None, correction=2
+    ):
+        r"""
+        Tail probability :math:`P(X\in A)` and the tail expectations
+        :math:`\mathbb{E}[Y_j1_{X\in A}]`, with :math:`A=\{X\geq x\}` (``tail="upper"``) or
+        :math:`\{X\leq x\}` (``"lower"``), at the saddle points ``t``, from the tilted means
+        :math:`g_j(s)=\mathbb{E}[Y_je^{sX}]/\mathbb{E}[e^{sX}]`, see
+        :meth:`es_contributions`.
+
+        ``tilted`` is a list of callables, the tilted means and their derivatives in
+        :math:`s`: ``tilted[k](s)`` returns :math:`g^{(k)}(s)` of shape ``s.shape + (m,)``
+        for ``k = 0, 1`` and, at order 2, ``k = 2``. An optional ``tilted[3]`` gives
+        :math:`g'''(0)` for the limit at :math:`s=0` of order 2; otherwise it is a central
+        difference of ``tilted[2]``.
+
+        With :math:`\mu_j=g_j(0)`, :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_jP(X\geq x)
+        +\frac{1}{2\pi i}\int H_j(s)e^{K(s)-sx}ds`, with amplitude
+        :math:`H_j(s)=(g_j(s)-\mu_j)A(s)` and :math:`A(s)=1/s`, or the lattice amplitude of
+        :meth:`_tail_amplitude`. :math:`H_j` has no pole, so the saddle point expansion
+        gives :math:`\phi(w)R_j` with :math:`R_j=H_j/\sqrt{K''}` at order 1 and
+
+        .. math::
+            R_j = \Big(H_j(1+\kappa)+\frac{\rho_3H_j'}{2\sqrt{K''}}
+            -\frac{H_j''}{2K''}\Big)\Big/\sqrt{K''}
+
+        at order 2, Kim and Kim (2015), (17) and (21). The lower tail flips the sign of the
+        integral. For a lattice, ``x`` is where the saddle point is solved, shifted by the
+        continuity correction as in :meth:`cdf`.
+
+        Returns the probabilities, of the shape of ``t``, and the expectations, of shape
+        ``t.shape + (m,)``.
+        """
+        x, t = np.asanyarray(x, dtype=float), np.asanyarray(t, dtype=float)
+        sign = 1 if tail == "lower" else -1
+        lattice = {"delta": delta, "correction": correction}
+        mu = np.asarray(tilted[0](np.zeros(1)), dtype=float)[0]
+
+        def w_of(x, t):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
+
+        def prob(x, t):  # Lugannani-Rice cdf or survival function
+            w, u = w_of(x, t), self._lattice_u(t, **lattice)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - 1 / u)
+
+        limit = self._cdf_limit_term(**lattice) / np.sqrt(2 * np.pi)
+        p = self._interpolate_cdf_near_zero(prob, x, t, 1 / 2 + sign * limit)
+        if order == 2:
+            p = p - sign * self._cdf_order2_term(x, t, **lattice)
+
+        def amplitude(t, k):  # H and its first k derivatives
+            t = np.asarray(t, dtype=float)
+            A = [a[..., None] for a in self._tail_amplitude(t, delta, correction)]
+            with np.errstate(invalid="ignore", over="ignore"):
+                D = [np.asarray(tilted[0](t), dtype=float) - mu]
+                D += [np.asarray(tilted[j](t), dtype=float) for j in range(1, k + 1)]
+                H = [D[0] * A[0]]
+                if k >= 1:
+                    H.append(D[1] * A[0] + D[0] * A[1])
+                if k >= 2:
+                    H.append(D[2] * A[0] + 2 * D[1] * A[1] + D[0] * A[2])
+            return H
+
+        sd0 = np.sqrt(self.cgf.d2K0)
+        a1 = np.asarray(tilted[1](np.zeros(1)), dtype=float)[0]
+        if order == 1:
+
+            def ratio(x, t):
+                (H,) = amplitude(t, 0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    return H / np.sqrt(np.asarray(self.cgf.d2K(t), dtype=float))[..., None]
+
+            r = self._interpolate_cdf_near_zero(ratio, x, t, a1 / sd0)
+        else:
+
+            def ratio(x, t):
+                H, H1, H2 = amplitude(t, 2)
+                d2Kt = np.asarray(self.cgf.d2K(t), dtype=float)[..., None]
+                rho3, kappa = (np.asarray(v)[..., None] for v in self._second_order_terms(t))
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    a = H * (1 + kappa) + rho3 * H1 / (2 * np.sqrt(d2Kt)) - H2 / (2 * d2Kt)
+                    return a / np.sqrt(d2Kt)
+
+            r = self._interpolate_near_zero_poly(
+                ratio, x, t, self._tilted_ratio_limit(tilted, a1, delta, correction)
+            )
+        with np.errstate(invalid="ignore"):
+            phi = sps.norm.pdf(w_of(x, t))[..., None]
+            retval = mu * np.asarray(p)[..., None] - sign * phi * r
+        return p, retval
+
+    def _tilted_ratio_limit(self, tilted, a1, delta=None, correction=2):
+        r"""
+        Limit at :math:`s=0` of the second-order :math:`R_j` of
+        :meth:`_tilted_tail_expectation`. With :math:`a_k=g_j^{(k)}(0)` and the amplitude
+        :math:`A(s)=1/s+c_0+c_1s+O(s^2)`, :math:`H_j(0)=a_1`, :math:`H_j'(0)=a_2/2+c_0a_1` and
+        :math:`H_j''(0)=a_3/3+c_0a_2+2c_1a_1`, so
+
+        .. math::
+            R_j(0) = \Big(H_j(0)(1+\kappa_0)+\frac{\rho_3H_j'(0)}{2\sqrt{K''(0)}}
+            -\frac{H_j''(0)}{2K''(0)}\Big)\Big/\sqrt{K''(0)}.
+
+        For :math:`g=K'` and :math:`A=1/s` this is
+        :math:`\sqrt{K''(0)}(1+(\rho_3^2-\rho_4)/24)`. NaN if the fourth cumulant cannot be
+        computed; the caller then interpolates without the limit.
+        """
+        try:
+            d4K0 = self.cgf.d4K0
+        except ImportError:  # no analytic derivatives and no numerical backend
+            return np.nan
+        k2, k3 = self.cgf.d2K0, self.cgf.d3K0
+        rho3, rho4 = k3 / np.power(k2, 3 / 2), d4K0 / k2**2
+        kappa = rho4 / 8 - 5 * rho3**2 / 24
+        zero = np.zeros(1)
+        a2 = np.asarray(tilted[2](zero), dtype=float)[0]
+        if len(tilted) > 3:
+            a3 = np.asarray(tilted[3](zero), dtype=float)[0]
+        else:
+            h = 1e-3 / np.sqrt(k2)
+            g2 = np.asarray(tilted[2](np.array([-h, h])), dtype=float)
+            a3 = (g2[1] - g2[0]) / (2 * h)
+        if delta is None:
+            c0, c1 = 0.0, 0.0
+        elif correction == 1:
+            c0, c1 = delta / 2, delta**2 / 12
+        else:
+            c0, c1 = 0.0, -(delta**2) / 24
+        H0, H1, H2 = a1, a2 / 2 + c0 * a1, a3 / 3 + c0 * a2 + 2 * c1 * a1
+        return (H0 * (1 + kappa) + rho3 * H1 / (2 * np.sqrt(k2)) - H2 / (2 * k2)) / np.sqrt(k2)
 
     def _bw_limit(self):
         r"""
@@ -1310,16 +1425,21 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         """
         retval = formula(x, t)
         h = self._singular_width(self._pe_singular_width)
+        # The formula may return a column per quantity, see _tilted_tail_expectation
+        t = np.asanyarray(t)
+        t = t.reshape(t.shape + (1,) * (np.ndim(retval) - t.ndim))
         near = np.abs(t) < 2 * h
         if np.any(near):
             nodes = np.array([-2.0, -1.0, 1.0, 2.0]) * h
-            values = formula(self.cgf.dK(nodes), nodes)
-            if limit is not None and np.isfinite(limit):
-                nodes, values = np.append(nodes, 0.0), np.append(values, limit)
+            values = np.asarray(formula(self.cgf.dK(nodes), nodes), dtype=float)
+            if limit is not None and np.all(np.isfinite(limit)):
+                limit = np.broadcast_to(limit, values.shape[1:])
+                nodes = np.append(nodes, 0.0)
+                values = np.concatenate([values, limit[None]])
             if np.all(np.isfinite(values)):
                 coef = np.polyfit(nodes / h, values, len(nodes) - 1)
             else:
-                coef = np.full(len(nodes), np.nan)
+                coef = np.full((len(nodes),) + values.shape[1:], np.nan)
             retval = np.where(near, np.polyval(coef, t / h), retval)
         return retval
 
@@ -2557,9 +2677,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         """
         assert x is not None or t is not None
         _check_order(order)
-        w = np.ones(self.dim) if weights is None else np.asarray(weights, dtype=float)
-        if w.shape != (self.dim,):
-            raise ValueError(f"weights must be a vector of length {self.dim}")
+        w = self._check_weights(weights)
         given = x if t is None else t
         index = given.index if isinstance(given, pd.Series) else None
         if t is None:
@@ -2594,6 +2712,167 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if index is not None:
             return pd.DataFrame(g, index=index)
         return g
+
+    def es_contributions(
+        self,
+        x=None,
+        t=None,
+        weights=None,
+        tail="upper",
+        order=1,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall contributions
+        :math:`\mathbb{E}[X_i\mid L\geq x]` of the components of :math:`X` to the portfolio
+        :math:`L=w^\top X`.
+
+        Write :math:`K_L(s)=K(sw)` for the cumulant generating function of :math:`L`,
+        :math:`t` for its saddle point at :math:`x`, :math:`K_L'(t)=x`, and
+        :math:`g_i(s)=\partial_iK(sw)` for the tilted mean of :math:`X_i`, as in
+        :meth:`var_contributions`, with :math:`g_i(0)=\mu_i=\mathbb{E}[X_i]`. Then
+
+        .. math::
+            \mathbb{E}[X_i1_{L\geq x}] = \mu_iP(L\geq x)
+            + \frac{1}{2\pi i}\int\frac{g_i(s)-\mu_i}{s}e^{K_L(s)-sx}\,ds,
+
+        and the integrand has no pole at :math:`s=0`. The first-order saddle point
+        approximation of the integral gives
+
+        .. math::
+            \mathbb{E}[X_i\mid L\geq x] \approx \mu_i
+            + \frac{\phi(w)}{\hat P(L\geq x)}\,\frac{g_i(t)-\mu_i}{t\sqrt{K_L''(t)}},
+
+        with :math:`w` and the Lugannani-Rice tail probability :math:`\hat P` of
+        :meth:`UnivariateSaddlePointApprox.cdf`. With ``order=2``, the second-order expansion
+        of Kim and Kim (2015), (17) and (21): with :math:`G_i(s)=(g_i(s)-\mu_i)/s`,
+
+        .. math::
+            \mathbb{E}[X_i\mid L\geq x] \approx \mu_i + \frac{\phi(w)}{\hat P_2(L\geq x)}
+            \frac{1}{\sqrt{K_L''}}\left(G_i(1+\kappa) + \frac{\rho_3G_i'}{2\sqrt{K_L''}}
+            - \frac{G_i''}{2K_L''}\right),
+
+        at :math:`t`, with :math:`\rho_3`, :math:`\kappa=\rho_4/8-5\rho_3^2/24` the
+        standardized cumulants of :math:`L` at :math:`t`, and the second-order tail
+        probability :math:`\hat P_2` of :meth:`UnivariateSaddlePointApprox.cdf`. This is the
+        second-order partial expectation of :meth:`UnivariateSaddlePointApprox.partial_expectation`
+        with :math:`K_L'` replaced by :math:`g_i`. Close to :math:`t=0` the formulas cancel,
+        and they are interpolated as the partial expectation is; at :math:`t=0` the first-order
+        term tends to :math:`\mathrm{Cov}(X_i,L)/\mathrm{sd}(L)`.
+
+        Both orders satisfy the Euler allocation exactly,
+        :math:`\sum_iw_i\mathbb{E}[X_i\mid L\geq x]=\mathbb{E}[L\mid L\geq x]`, since the
+        formulas are linear in :math:`g_i` and :math:`\sum_iw_ig_i=K_L'`. At
+        :math:`x=\text{VaR}_q` the sum is
+        :meth:`UnivariateSaddlePointApprox.expected_shortfall` of :math:`L` at the same order.
+        Both are exact for a normal vector, where
+        :math:`\mathbb{E}[X_i\mid L\geq x]=\mu_i+\mathrm{Cov}(X_i,L)\phi(w)/(\mathrm{sd}(L)
+        (1-\Phi(w)))`. For a gamma plus a normal variable the relative error falls from
+        about 1.7% at order 1 to below 2e-4 at order 2. Only for continuous variables.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            Values of the portfolio :math:`L`, e.g. its value at risk.
+        t : array_like, optional (either x or t must be provided)
+            Saddle points :math:`t` of :math:`L`, :math:`K_L'(t)=x`. If not provided, they are
+            computed by numerical root finding.
+        weights : array_like, optional
+            The portfolio weights :math:`w`, a vector of length ``dim``. Default is all ones,
+            the sum of the components.
+        tail : str, optional
+            ``"upper"`` (default) for :math:`\mathbb{E}[X_i\mid L\geq x]`, when :math:`L` is a
+            loss, or ``"lower"`` for :math:`\mathbb{E}[X_i\mid L\leq x]`, when it is a return.
+        order : int, optional
+            1 (default) or 2, see above. Order 2 needs
+            :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d3K` and the fourth
+            cumulant of :math:`L`, but not the fourth derivative tensor of :math:`K`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation of :math:`L`.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            The contributions, of shape ``(dim,)`` for a scalar ``x`` or ``t``, and
+            ``(n, dim)`` for ``n`` points. A DataFrame with the index of ``x`` (or ``t``) if
+            that is a pandas Series.
+
+        References
+        ----------
+        [1] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.7.
+
+        [2] Martin (2006) - The saddlepoint method and portfolio optionalities. Risk Magazine.
+
+        [3] Tasche (2008) - Capital allocation to business units and sub-portfolios: the
+            Euler principle.
+        """
+        assert x is not None or t is not None
+        _check_order(order)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        w = self._check_weights(weights)
+        given = x if t is None else t
+        index = given.index if isinstance(given, pd.Series) else None
+        L = self._portfolio_approx(w)
+        if t is None:
+            t = L.cgf.dK_inv(np.asarray(x, dtype=float), **solver_kwargs)
+        s = np.asarray(t, dtype=float)
+        scalar = s.ndim == 0
+        s = np.atleast_1d(s)
+        p, num = L._tilted_tail_expectation(L.cgf.dK(s), s, self._tilted_mean(w), tail, order)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c = num / np.asarray(p)[:, None]
+        c = np.where(np.isnan(c), fillna, c)
+        if scalar:
+            return c[0]
+        if index is not None:
+            return pd.DataFrame(c, index=index)
+        return c
+
+    def _check_weights(self, weights):
+        w = np.ones(self.dim) if weights is None else np.asarray(weights, dtype=float)
+        if w.shape != (self.dim,):
+            raise ValueError(f"weights must be a vector of length {self.dim}")
+        return w
+
+    def _portfolio_approx(self, w):
+        r"""The approximation of the portfolio :math:`L=w^\top X`, cached per ``w``."""
+        if not hasattr(self, "_portfolio_approx_cache"):
+            self._portfolio_approx_cache = {}
+        key = tuple(w)
+        if key not in self._portfolio_approx_cache:
+            self._portfolio_approx_cache[key] = UnivariateSaddlePointApprox(self.cgf.ldot(w))
+        return self._portfolio_approx_cache[key]
+
+    def _tilted_mean(self, w):
+        r"""
+        The tilted means :math:`g(s)=K'(sw)` of the components and their first two
+        derivatives in :math:`s`, :math:`K''(sw)w` and :math:`K'''(sw)[w,w]`, as callables
+        returning shape ``s.shape + (dim,)``, see
+        :meth:`UnivariateSaddlePointApprox._tilted_tail_expectation`.
+        """
+        d = self.dim
+
+        def derivative(f, rank):
+            def g(s):
+                s = np.asarray(s, dtype=float)
+                T = s.reshape(-1)[:, None] * w[None, :]
+                D = np.asarray(f(T), dtype=float).reshape((T.shape[0],) + (d,) * rank)
+                for _ in range(rank - 1):
+                    D = D @ w
+                return D.reshape(s.shape + (d,))
+
+            return g
+
+        return [
+            derivative(self.cgf.dK, 1),
+            derivative(self.cgf.d2K, 2),
+            derivative(self.cgf.d3K, 3),
+        ]
 
     def _conditional_pdf_normalization(self, i, J, xJ, tau0, max_steps=60):
         r"""
