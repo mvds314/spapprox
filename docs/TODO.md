@@ -1414,7 +1414,8 @@ where the approximation is undefined, now give NaN instead of garbage.
 - [ ] follow-ups of `docs/d4K_plan.md`, planned in `docs/second_order_followups_plan.md`:
   - [x] VaR contributions `E[X_i | X = x]` (Martin, Thompson and Browne 2001; Huang et al.
         2007; Kim and Kim 2015), first and second order: `var_contributions`
-  - [ ] ES contributions `E[X_i | L >= x]`, Kim and Kim (2015), (17), first and second order
+  - [x] ES contributions `E[X_i | L >= x]`, Kim and Kim (2015), (17), first and second order:
+        `es_contributions`, see `docs/es_contributions_plan.md`
   - [ ] VaR contributions in a conditionally independent model (Vasicek, as in
         `examples/example_credit_portfolio_es.py`): average numerator and density over the
         factor, as the tail probabilities there
