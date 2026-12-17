@@ -9,7 +9,9 @@ SaddlePointApprox (ABC)
 
 EstimatingEquationSaddlePointApprox   (standalone, wraps the above per tau)
 MultivariateEstimatingEquationSaddlePointApprox   (standalone, vector tau)
-StudentizedMeanSaddlePointApprox   (standalone, wraps the above)
+_StudentizedSaddlePointApprox   (pdf/cdf/ppf/interval on .approx, estimate, se)
++-- StudentizedMeanSaddlePointApprox
+`-- StudentizedHuberSaddlePointApprox
 ```
 
 ## Contents
@@ -498,6 +500,17 @@ data, Poisson weights given `n`, analytic `dpsi`, bracket `|z| <= sqrt(n-1)`,
 `0 <= v <= ptp(x)^2/4`. `Z* = (mean* - mean) / sd*` with divisor `n` (Daniels and Young's
 lambda; Student's t is `sqrt(n-1) Z*`). `pdf` (laplace), `cdf`/`ppf` (temme), `interval(conf)`
 `= (xbar - s z_hi, xbar - s z_lo)`. Tests: `tests/test_studentized_bootstrap.py`.
+
+`StudentizedHuberSaddlePointApprox(x, k=1.345, scale="proposal2" | "mad" | float)`: Huber
+location `theta`, scale `sigma`, fraction `c` of observations with `|e| < k`, `A` (`gamma` for
+proposal 2), `se = sigma sqrt(A) / (c sqrt n)`. The count is fixed at `n c` (Davison and Hinkley
+Example 9.20), so `e = (x - theta)/sigma - z sqrt(A)/(c sqrt n)`, `psi = (psi_k(e), psi_k(e)^2 -
+A)`, nuisance `sigma` (proposal 2) or `A` (fixed scale); analytic `dpsi`. Kinks at `|e| = k`:
+`_minimize_exponent` falls back to Brent (`_brent_exponent`, secant curvature) when Newton
+fails, and the default backend is `"integrate"` (Temme was off by 0.28 at a kink). Cdf error
+<= 0.012 against Monte Carlo with the count fixed; the full statistic differs by up to 20% in
+the tail quantiles. Raises if fewer than two observations lie within `k sigma`. Tests:
+`tests/test_studentized_huber.py`; plan Outcome, step 5.
 
 ## Ratios
 
