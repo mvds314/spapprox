@@ -62,7 +62,7 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`,
-`discrete`, `creditrisk_plus`, `univariate_empirical`,
+`discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
@@ -231,7 +231,9 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
 - `UnivariateSaddlePointApprox(cgf)` -- `pdf`, `cdf`, `ppf`, and for risk measures
   `partial_expectation` (`E[X 1{X <= x}]` or the upper tail; Martin (2006) or Butler-Wood
   (2004), `backend="BW"`) and `expected_shortfall(q)` (also `backend="Gordy"`: `mu P(L~ > VaR)`
-  with `L~` from `size_biased`; with `delta`, the coherent ES of a lattice loss).
+  with `L~` from `size_biased`; with `delta`, the coherent ES of a lattice loss), and
+  `var_contributions` / `es_contributions` from a `tilted_mean` list `[g, g', g'', g''']` of
+  parts `Y_j` (e.g. `creditrisk_plus_tilted_mean`; lattice via `delta`, `backend="Gordy"`).
 - `UnivariateSaddlePointApproxMean(cgf, sample_size)` -- sample mean; thin
   subclass wiring in `univariate_sample_mean`.
 - `MultivariateSaddlePointApprox(cgf)` -- `pdf`, marginals (`spa[i]`,

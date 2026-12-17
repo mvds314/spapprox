@@ -94,6 +94,7 @@ from .cgf_base import (
     _ruin_maximum_cgf,
     _ruin_time_cgf,
     _size_biased,
+    _tilted_size_biased,
 )
 from .domain import Domain
 from .kl import _kl_cdf as _kl_cdf_general
@@ -1598,6 +1599,240 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         return np.where(np.isnan(y), fillna, y)
 
 
+    def var_contributions(
+        self, x=None, t=None, tilted_mean=None, order=1, fillna=np.nan, **solver_kwargs
+    ):
+        r"""
+        Saddle point approximation of the VaR contributions :math:`\mathbb{E}[Y_j\mid X=x]`,
+        from the tilted means :math:`g_j(s)=\mathbb{E}[Y_je^{sX}]/\mathbb{E}[e^{sX}]` of
+        variables :math:`Y_j`, usually the parts of :math:`X=\sum_jY_j`.
+
+        This is :meth:`MultivariateSaddlePointApprox.var_contributions` for models without a
+        joint cumulant generating function that we can afford, such as CreditRisk+, see
+        :func:`~spapprox.creditrisk_plus_tilted_mean`. At order 1 the contribution is
+        :math:`g_j(t)`, at order 2
+
+        .. math::
+            g_j + \frac{1}{1+\kappa}\left(\frac{\rho_3g_j'}{2\sqrt{K''}}
+            - \frac{g_j''}{2K''}\right),
+
+        at the saddle point :math:`t`, Kim and Kim (2015), (11). If :math:`\sum_jg_j=K'`, the
+        contributions add up to :math:`x`. For a lattice :math:`X` the same formulas give
+        :math:`\mathbb{E}[Y_j\mid X=x]` at a lattice point :math:`x`, see
+        :meth:`MultivariateSaddlePointApprox.var_contributions` for their accuracy.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            Values of :math:`X`, e.g. its value at risk.
+        t : array_like, optional (either x or t must be provided)
+            Saddle points, :math:`K'(t)=x`. If not provided, they are computed by root finding.
+        tilted_mean : sequence of callable
+            :math:`g`, :math:`g'` and, at order 2, :math:`g''`, each mapping an array ``s`` to
+            an array of shape ``s.shape + (m,)``, one column per :math:`Y_j`.
+        order : int, optional
+            1 (default) or 2, see above.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x`` or ``t``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``t``) if that is a pandas Series.
+
+        References
+        ----------
+        [1] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
+
+        [2] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.3.
+
+        [3] Gordy (2002) - Saddlepoint approximation of CreditRisk+. Journal of Banking &
+            Finance.
+        """
+        assert x is not None or t is not None
+        _check_order(order)
+        tilted = _check_tilted_mean(tilted_mean, order + 1)
+        given = x if t is None else t
+        if t is None:
+            t = self._dK_inv(np.asarray(x, dtype=float), **solver_kwargs)
+        s = np.atleast_1d(np.asarray(t, dtype=float))
+        g = np.asarray(tilted[0](s), dtype=float)
+        if order == 2:
+            g1, g2 = (np.asarray(tilted[k](s), dtype=float) for k in (1, 2))
+            k2 = np.asarray(self.cgf.d2K(s), dtype=float)[:, None]
+            rho3, kappa = (np.asarray(v)[:, None] for v in self._second_order_terms(s))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                g = g + (rho3 * g1 / (2 * np.sqrt(k2)) - g2 / (2 * k2)) / (1 + kappa)
+        return _contributions_output(g, given, fillna)
+
+    def es_contributions(
+        self,
+        x=None,
+        t=None,
+        tilted_mean=None,
+        tail="upper",
+        order=1,
+        backend="Martin",
+        delta=None,
+        correction=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall contributions
+        :math:`\mathbb{E}[Y_j\mid X\geq x]`, from the tilted means
+        :math:`g_j(s)=\mathbb{E}[Y_je^{sX}]/\mathbb{E}[e^{sX}]` of variables :math:`Y_j`,
+        usually the parts of :math:`X=\sum_jY_j`.
+
+        ``backend="Martin"`` (default) is
+        :meth:`MultivariateSaddlePointApprox.es_contributions`, with :math:`g_j` given instead
+        of derived from a joint cumulant generating function, see there for the formulas:
+        :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_jP(X\geq x)+\frac{1}{2\pi i}\int
+        H_j(s)e^{K(s)-sx}ds` with :math:`H_j(s)=(g_j(s)-\mu_j)/s`. If :math:`\sum_jg_j=K'`,
+        the contributions add up to :math:`\mathbb{E}[X\mid X\geq x]` exactly. Use it with
+        :func:`~spapprox.creditrisk_plus_tilted_mean` for CreditRisk+.
+
+        For a lattice :math:`X` with span ``delta``, :math:`1/s` becomes the lattice amplitude
+        :math:`\delta/(1-e^{-s\delta})` (first continuity correction) or
+        :math:`\delta/(2\sinh(s\delta/2))` (second), as in the lattice :meth:`cdf`, so that
+        :math:`H_j` still has no pole: :math:`P(X\geq x)` and the integral are approximated at
+        :math:`x` and :math:`x-\delta/2`. The second-order lattice form is derived here as the
+        lattice cdf of order 2 is, and checked against exact CreditRisk+ contributions.
+
+        ``backend="Gordy"`` writes :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_j\tilde P_j(X\geq x)`,
+        with :math:`\tilde P_j` the measure tilted by :math:`Y_j/\mu_j`, under which :math:`X`
+        has cumulant generating function :math:`K(s)+\log g_j(s)-\log\mu_j`. For
+        :math:`Y_j=X` this is :func:`~spapprox.size_biased`, and the approach is that of
+        ``expected_shortfall(backend="Gordy")``; Gordy (2004) applies it to CreditRisk+
+        contributions. Each tail probability is a (lattice) :meth:`cdf`, at the cost of one
+        saddle point per variable and point. It needs :math:`Y_j\geq 0` with
+        :math:`\mu_j>0`, only does the upper tail, and the contributions add up to
+        :math:`\mathbb{E}[X\mid X\geq x]` only approximately.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            Values of :math:`X`, e.g. its value at risk; lattice points for a lattice.
+        t : array_like, optional (either x or t must be provided)
+            Saddle points. For a lattice and ``backend="Martin"`` they must solve the saddle
+            point equation at the continuity corrected point: :math:`x` (first correction) or
+            :math:`x-\delta/2` (second) for the upper tail, :math:`x+\delta` or
+            :math:`x+\delta/2` for the lower tail. For ``"Gordy"``, :math:`K'(t)` is taken as
+            the lattice point.
+        tilted_mean : sequence of callable
+            :math:`g`, :math:`g'`, :math:`g''`, optionally :math:`g'''`, each mapping an array
+            ``s`` to an array of shape ``s.shape + (m,)``, one column per :math:`Y_j`.
+            :math:`g''` is needed at order 2 and for ``"Gordy"``; :math:`g'''` is used, if
+            given, for the limit at :math:`t=0` of order 2 and the third derivative of the
+            tilted cumulant generating function of ``"Gordy"``.
+        tail : str, optional
+            ``"upper"`` (default) for :math:`\mathbb{E}[Y_j\mid X\geq x]` or ``"lower"`` for
+            :math:`\mathbb{E}[Y_j\mid X\leq x]`.
+        order : int, optional
+            1 (default) or 2.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"Gordy"``, see above.
+        delta : float, optional
+            Span of a lattice :math:`X`. Default ``None``: continuous.
+        correction : int, optional
+            Continuity correction, 1 or 2 (default), only with ``delta``, see :meth:`cdf`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x`` or ``t``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``t``) if that is a pandas Series.
+
+        References
+        ----------
+        [1] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.7.
+
+        [2] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.),
+            CreditRisk+ in the Banking Industry.
+
+        [3] Daniels (1987) - Tail probability approximations.
+
+        [4] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.2.
+        """
+        assert x is not None or t is not None
+        _check_order(order)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend not in ("Martin", "Gordy"):
+            raise ValueError("backend must be either 'Martin' or 'Gordy'")
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        given = x if t is None else t
+        if backend == "Gordy":
+            if tail != "upper":
+                raise ValueError("backend='Gordy' requires tail='upper'")
+            tilted = _check_tilted_mean(tilted_mean, 3)
+            x = self.cgf.dK(np.asarray(t, dtype=float)) if x is None else x
+            c = self._es_contributions_gordy(
+                np.atleast_1d(np.asarray(x, dtype=float)), tilted, order, delta, correction
+            )
+            return _contributions_output(c, given, fillna)
+        tilted = _check_tilted_mean(tilted_mean, order + 1)
+        if t is None:
+            offset = 0.0
+            if delta is not None:
+                if tail == "upper":
+                    offset = 0.0 if correction == 1 else -delta / 2
+                else:
+                    offset = delta if correction == 1 else delta / 2
+            t = self._dK_inv(np.asarray(x, dtype=float) + offset, **solver_kwargs)
+        s = np.atleast_1d(np.asarray(t, dtype=float))
+        p, num = self._tilted_tail_expectation(
+            self.cgf.dK(s), s, tilted, tail, order, delta, correction
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c = num / np.asarray(p)[:, None]
+        return _contributions_output(c, given, fillna)
+
+    def _es_contributions_gordy(self, x, tilted, order, delta, correction):
+        r"""
+        :math:`\mathbb{E}[Y_j\mid X\geq x]=\mu_j\tilde P_j(X\geq x)/P(X\geq x)`, see
+        :meth:`es_contributions`, with ``x`` a 1-d array.
+        """
+        lattice = {"order": order}
+        shift = 0.0
+        if delta is not None:
+            lattice.update(delta=delta, correction=correction)
+            shift = delta if correction == 1 else delta / 2
+        below = x - delta if delta is not None else x
+        # Below the support all tail probabilities are 1; the cdfs may fail there
+        inside = below >= self.support()[0] if delta is not None else np.ones(x.shape, bool)
+        mu = np.asarray(tilted[0](np.zeros(1)), dtype=float)[0]
+        tails = np.ones((x.size, mu.size + 1))
+        if np.any(inside):
+            # The cdf of the lattice solves the saddle point equation at the shifted point;
+            # the saddle point of X there starts each root search
+            xs = below[inside] + shift
+            with np.errstate(all="ignore"):
+                t0 = np.asarray(self._dK_inv(xs), dtype=float)
+                tails[inside, -1] = 1 - np.asarray(self.cdf(t=t0, **lattice), dtype=float)
+                for j in range(mu.size):
+                    approx = UnivariateSaddlePointApprox(_tilted_size_biased(self.cgf, tilted, j))
+                    # The tilted support can start higher: at v_j for an obligor loss v_j D_j
+                    ok = below[inside] >= approx.support()[0]
+                    if np.any(ok):
+                        tj = np.asarray(approx.cgf.dK_inv(xs[ok], t0=t0[ok]), dtype=float)
+                        rows = np.flatnonzero(inside)[ok]
+                        tails[rows, j] = 1 - np.asarray(approx.cdf(t=tj, **lattice), dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return mu * tails[:, :-1] / tails[:, -1:]
+
     def support(self):
         r"""
         Lower and upper bound of the support of the random variable, possibly infinite.
@@ -2720,6 +2955,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         weights=None,
         tail="upper",
         order=1,
+        backend="Martin",
+        delta=None,
+        correction=None,
         fillna=np.nan,
         **solver_kwargs,
     ):
@@ -2769,7 +3007,11 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         Both are exact for a normal vector, where
         :math:`\mathbb{E}[X_i\mid L\geq x]=\mu_i+\mathrm{Cov}(X_i,L)\phi(w)/(\mathrm{sd}(L)
         (1-\Phi(w)))`. For a gamma plus a normal variable the relative error falls from
-        about 1.7% at order 1 to below 2e-4 at order 2. Only for continuous variables.
+        about 1.7% at order 1 to below 2e-4 at order 2.
+
+        For a lattice :math:`L` (``delta``) and for Gordy's form (``backend="Gordy"``), see
+        :meth:`UnivariateSaddlePointApprox.es_contributions`, which this method calls with
+        the tilted means :math:`g_i`.
 
         Parameters
         ----------
@@ -2788,6 +3030,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             1 (default) or 2, see above. Order 2 needs
             :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d3K` and the fourth
             cumulant of :math:`L`, but not the fourth derivative tensor of :math:`K`.
+        backend : str, optional
+            ``"Martin"`` (default) for the formulas above, or ``"Gordy"``, see
+            :meth:`UnivariateSaddlePointApprox.es_contributions`.
+        delta, correction : optional
+            Span and continuity correction of a lattice :math:`L`, see
+            :meth:`UnivariateSaddlePointApprox.es_contributions`.
         fillna : float, optional
             The value to replace NaNs with.
         **solver_kwargs
@@ -2810,28 +3058,19 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         [3] Tasche (2008) - Capital allocation to business units and sub-portfolios: the
             Euler principle.
         """
-        assert x is not None or t is not None
-        _check_order(order)
-        if tail not in ("lower", "upper"):
-            raise ValueError("tail must be either 'lower' or 'upper'")
         w = self._check_weights(weights)
-        given = x if t is None else t
-        index = given.index if isinstance(given, pd.Series) else None
-        L = self._portfolio_approx(w)
-        if t is None:
-            t = L.cgf.dK_inv(np.asarray(x, dtype=float), **solver_kwargs)
-        s = np.asarray(t, dtype=float)
-        scalar = s.ndim == 0
-        s = np.atleast_1d(s)
-        p, num = L._tilted_tail_expectation(L.cgf.dK(s), s, self._tilted_mean(w), tail, order)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            c = num / np.asarray(p)[:, None]
-        c = np.where(np.isnan(c), fillna, c)
-        if scalar:
-            return c[0]
-        if index is not None:
-            return pd.DataFrame(c, index=index)
-        return c
+        return self._portfolio_approx(w).es_contributions(
+            x=x,
+            t=t,
+            tilted_mean=self._tilted_mean(w),
+            tail=tail,
+            order=order,
+            backend=backend,
+            delta=delta,
+            correction=correction,
+            fillna=fillna,
+            **solver_kwargs,
+        )
 
     def _check_weights(self, weights):
         w = np.ones(self.dim) if weights is None else np.asarray(weights, dtype=float)
@@ -4651,6 +4890,28 @@ def _check_pe_options(backend, order):
     _check_order(order)
     if order == 2 and backend != "Martin":
         raise ValueError("order=2 requires backend='Martin'")
+
+
+def _check_tilted_mean(tilted_mean, needed):
+    """Validate a sequence of tilted-mean callables :math:`g, g', \\ldots`, of which at least
+    ``needed`` are required, and return it as a list."""
+    if tilted_mean is None:
+        raise ValueError("tilted_mean is required")
+    tilted = list(tilted_mean)
+    if len(tilted) < needed or not all(callable(f) for f in tilted):
+        raise ValueError(f"tilted_mean must be a sequence of at least {needed} callables")
+    return tilted
+
+
+def _contributions_output(c, given, fillna):
+    """Contributions of shape ``(n, m)`` in the container of ``given``: one row for a scalar,
+    a DataFrame for a Series."""
+    c = np.where(np.isnan(c), fillna, c)
+    if np.ndim(given) == 0:
+        return c[0]
+    if isinstance(given, pd.Series):
+        return pd.DataFrame(c, index=given.index)
+    return c
 
 
 def _check_order(order):
