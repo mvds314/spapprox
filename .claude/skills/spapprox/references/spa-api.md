@@ -510,7 +510,9 @@ A)`, nuisance `sigma` (proposal 2) or `A` (fixed scale); analytic `dpsi`. Kinks 
 fails, and the default backend is `"integrate"` (Temme was off by 0.28 at a kink). Cdf error
 <= 0.012 against Monte Carlo with the count fixed; the full statistic differs by up to 20% in
 the tail quantiles. Raises if fewer than two observations lie within `k sigma`. Tests:
-`tests/test_studentized_huber.py`; plan Outcome, step 5.
+`tests/test_studentized_huber.py`; plan Outcome, step 5. Coverage study (step 6,
+`examples/example_studentized_bootstrap_coverage.py`): Temme p-values for proposal 2 lower the
+coverage by 1-2 points (kinks), `"integrate"` does not; fixing the count costs 0.2-1.4 points.
 
 ## Ratios
 

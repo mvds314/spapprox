@@ -1,6 +1,6 @@
 # Plan: studentized bootstrap distributions and bootstrap-t intervals
 
-Status: steps 1-5 done (26.12.26 and 26.12.27, see Outcome); step 6 open. Builds on `MultivariateEstimatingEquationSaddlePointApprox`
+Status: done (26.12.26-26.12.28, see Outcome). Builds on `MultivariateEstimatingEquationSaddlePointApprox`
 (`docs/vector_estimating_equations_plan.md`), whose "Not done" list this plan picks up: tail
 probabilities for one component of `tau_hat` without integrating the density over a grid.
 
@@ -256,3 +256,43 @@ covers better is a question for step 6.
 `ppf` and `interval` with `StudentizedMeanSaddlePointApprox` through
 `_StudentizedSaddlePointApprox`; `tests/test_studentized_huber.py`,
 `examples/example_studentized_huber.py`.
+
+### Step 6 (26.12.28): coverage
+
+`examples/example_studentized_bootstrap_coverage.py`: n = 20, four distributions (normal,
+t3, 0.8 N(0, 1) + 0.2 N(10, 1), chi2_5), nominal 90% and 95%, coverage from p-values as in
+Kuonen (7.2.3)-(7.2.7), one Temme cdf value per sample. The true value for proposal 2 is its
+functional, by numerical integration (4.6617 for chi2_5; Kuonen's Table 7.3, from 10^6 draws:
+4.6651). The script takes the number of samples as an argument (default 200, 3.5 minutes).
+
+Results with 1000 samples per distribution (standard errors 0.9 / 0.7):
+
+| method | normal | t3 | mixture | chi2_5 |
+|---|---|---|---|---|
+| mean, saddle point | 89.4 / 95.2 | 87.1 / 92.5 | 95.2 / 97.8 | 90.5 / 94.9 |
+| mean, Monte Carlo | 89.7 / 95.2 | 87.3 / 92.5 | 94.8 / 97.6 | 90.3 / 95.1 |
+| mean, Student t | 89.8 / 95.2 | 90.3 / 95.7 | 87.6 / 92.2 | 89.9 / 93.6 |
+| mean, normal | 88.1 / 93.3 | 88.4 / 94.2 | 86.5 / 91.1 | 88.4 / 92.4 |
+| proposal 2, saddle point | 88.4 / 94.3 | 88.3 / 93.1 | 71.1 / 75.4 | 89.9 / 94.9 |
+| proposal 2, MC, count fixed | 90.3 / 95.4 | 90.3 / 94.2 | 71.5 / 75.3 | 90.1 / 95.4 |
+| proposal 2, MC, full | 90.5 / 95.8 | 91.7 / 95.1 | 73.1 / 79.8 | 91.0 / 95.5 |
+| proposal 2, normal | 85.7 / 91.0 | 88.1 / 93.3 | 66.2 / 74.5 | 83.8 / 89.6 |
+
+Findings:
+
+- The saddle point bootstrap-t of the mean reproduces the Monte Carlo bootstrap-t within 0.5.
+- For proposal 2, Temme undercovers its target by 1-2 points (normal, t3). This is the kink
+  error of step 5, and it does not cancel: recomputing the p-values near the 90% limits with
+  `"integrate"` gave 90.0 (normal) and 89.4 (t3) instead of 88.2 and 88.4, against 90.8 and
+  90.0 by Monte Carlo with the count fixed (500 samples each). Use `"integrate"`, the class
+  default, where accuracy matters.
+- **The fixed count, the open question of step 5:** it costs 0.2-1.4 points of coverage
+  against the full statistic, most for t3. Small, so the Davison-Hinkley simplification is
+  acceptable; a random-count version stays in `docs/TODO.md` as a refinement.
+- The mixture defeats proposal 2 at n = 20 (71-80%): its sampling distribution is far from the
+  limit 0.586 (mean 1.05, 95% quantile 3.6 in 20000 samples), as a few observations near 10
+  inflate the scale. Kuonen reports about 90%, but treats this mixture as symmetric, so his
+  `theta_0` likely differs; we could not reconstruct it.
+- Not done: Kuonen's Huber with fixed scale and MAD scale, the Cauchy, slash and folded
+  distributions, other `n`, and interval lengths (his 7.2.4).
+
