@@ -71,7 +71,7 @@ import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
 from scipy.integrate import nquad, quad, trapezoid
-from scipy.interpolate import RegularGridInterpolator
+from scipy.interpolate import CubicSpline, RegularGridInterpolator
 
 from .cgfs import (
     MultivariateCumulantGeneratingFunction,
@@ -83,6 +83,7 @@ from .cgfs import (
     multivariate_quadratic_form,
     multivariate_sample_mean,
     negative_binomial,
+    poisson,
     univariate_empirical,
     univariate_sample_mean,
 )
@@ -5146,10 +5147,57 @@ class MultivariateEstimatingEquationSaddlePointApprox:
     bracket : sequence of pairs, optional
         For each component of :math:`\tau`, an interval containing (almost all of) the
         distribution. Needed for the normalization and :meth:`fit_pdf`.
+    tau_hat : array_like, optional
+        The observed estimate, the root of :math:`\sum_i\psi(x_i;\tau)=0`, or a starting value
+        for it. By default, the search starts at the middle of ``bracket``, or at zero.
 
     Notes
     -----
-    See ``examples/example_bootstrap_regression.py``.
+    The marginal distributions come in four flavours, selected by ``backend``:
+
+    - ``"grid"`` (default): integrate the density tabulated by :meth:`fit_pdf` over the other
+      components. Reliable, but it takes ``num**p`` saddle points.
+    - ``"laplace"``: Laplace's method for the integral over the other components [4], [5],
+      about twenty saddle points per value of :math:`\tau_j`. Write the density as
+      :math:`|\det J|\exp(\log P-E)`, see :meth:`_terms`. For fixed :math:`\tau_j`, the other
+      components :math:`\tau_{-j}` minimize the exponent :math:`E`, and
+
+      .. math::
+          f_j(\tau_j)\approx|\det J|\exp(\log P-E)\,(2\pi)^{(p-1)/2}
+          \det\left(\frac{\partial^2E}{\partial\tau_{-j}\partial\tau_{-j}^T}\right)^{-1/2}
+
+      at the minimum. As the exponent and the minimum do not depend on the parametrization of
+      the other components, neither does this approximation. The density is normalized on
+      the grid of :meth:`_marginal_grid`.
+    - ``"integrate"``: integrates the density over the other component numerically, from the
+      same minimum outwards, see :meth:`_integrated_at`; only for :math:`p=2`. Slower than
+      ``"laplace"``, but it does not assume that the exponent is quadratic in the other
+      component. Daniels and Young [4] call it the safest method.
+    - ``"temme"`` (cdf and ppf only): Temme's approximation of the integral of the Laplace
+      density [4], [6], a Lugannani-Rice formula :math:`\Phi(w)+\phi(w)(1/w-1/u)` with
+      :math:`w=\operatorname{sgn}(\tau_j-\hat\tau_j)\sqrt{2E}` and
+
+      .. math::
+          u=\frac{\partial E/\partial\tau_j}{|\det J|\exp(\log P)\,(2\pi)^{p/2}
+          \det\left(\partial^2E/\partial\tau_{-j}\partial\tau_{-j}^T\right)^{-1/2}}.
+
+      It needs no grid. For :math:`p=1` it is the Lugannani-Rice formula of
+      :class:`EstimatingEquationSaddlePointApprox`.
+
+    Laplace's method assumes that the exponent has one minimum in :math:`\tau_{-j}`. Daniels
+    and Young [4] show this can fail, e.g. for the standard deviation of a mixture. The
+    minimization starts from the nearest point computed before and from the observed estimate,
+    and warns if the two disagree; use ``backend="integrate"`` or ``"grid"`` then. The check
+    is not exhaustive: the support of :math:`\tau_{-j}` may fall apart into pieces that no
+    start reaches, e.g. for the variance of a bootstrap resample from two clusters, where the
+    studentized mean is near :math:`\pm` a constant. Only ``"grid"`` sees all pieces. Even with
+    one minimum, the exponent may be far from quadratic in :math:`\tau_{-j}`, e.g. if the
+    data contain an outlier; then the Laplace density wobbles, and ``"integrate"`` is smoother.
+    Temme's approximation, which does not normalize, was the most accurate of the three in
+    the tails, compared with Monte Carlo bootstraps of the studentized mean.
+
+    See ``examples/example_bootstrap_regression.py`` and
+    :class:`StudentizedMeanSaddlePointApprox`.
 
     References
     ----------
@@ -5157,13 +5205,20 @@ class MultivariateEstimatingEquationSaddlePointApprox:
     [2] Strawderman, Casella and Wells (1996) - Practical small-sample asymptotics for
         regression problems
     [3] Davison and Hinkley (1997) - Bootstrap methods and their application
+    [4] Daniels and Young (1991) - Saddlepoint approximation for the studentized mean, with an
+        application to the bootstrap
+    [5] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+        with applications in bootstrap and robust inference, PhD thesis, Section 6.2
+    [6] DiCiccio, Field and Fraser (1990) - Approximations of marginal tail probabilities and
+        inference for scalar parameters
     """
 
-    def __init__(self, psi, x, weights, given=None, dpsi=None, bracket=None):
+    def __init__(self, psi, x, weights, given=None, dpsi=None, bracket=None, tau_hat=None):
         if not isinstance(weights, UnivariateCumulantGeneratingFunction):
             raise TypeError("weights must be a UnivariateCumulantGeneratingFunction")
         if not callable(psi):
             raise TypeError("psi must be callable")
+        self._tau_hat_start = None if tau_hat is None else np.asarray(tau_hat, dtype=float)
         self.psi = psi
         self.dpsi = dpsi
         self.x = np.asanyarray(x, dtype=float)
@@ -5225,6 +5280,69 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             self._marginal_saddle_cache = float(self.weights.dK_inv(self.given / self.n))
         return self._marginal_saddle_cache
 
+    @property
+    def _weight_fns(self):
+        r"""
+        :math:`K_W`, :math:`K_W'` and :math:`K_W''` as plain functions of arrays. They skip the
+        conversions of the cgf's public methods, which dominate the cost of the many small
+        evaluations here, but still mask arguments outside the domain.
+        """
+        if not hasattr(self, "_weight_fns_cache"):
+            Kw = self.weights
+            raw = (Kw._K, Kw._dK, Kw._d2K)
+            if any(f is None for f in raw):
+                self._weight_fns_cache = (Kw.K, Kw.dK, Kw.d2K)
+            else:
+                loc, scale, domain = Kw.loc, Kw.scale, Kw.domain
+                if domain.A is None and domain.B is None:
+                    # Scalar bounds only: check them directly, without the conversions
+                    bounds = [
+                        (op, float(np.ravel(b)[0]))
+                        for op, b in [
+                            (np.less, domain.l),
+                            (np.greater, domain.g),
+                            (np.less_equal, domain.le),
+                            (np.greater_equal, domain.ge),
+                        ]
+                        if b is not None and not np.isnan(np.ravel(b)[0])
+                    ]
+
+                    def in_domain(st):
+                        cond = ~np.isnan(st)
+                        for op, b in bounds:
+                            cond &= op(st, b)
+                        return cond
+
+                else:
+                    in_domain = domain.is_in_domain
+
+                def wrap(f, transform):
+                    def g(a):
+                        st = scale * a
+                        cond = in_domain(st)
+                        return np.where(cond, transform(f(np.where(cond, st, 0)), a), np.nan)
+
+                    return g
+
+                # K_W(a) = K_Z(scale a) + loc a, K_W' = scale K_Z' + loc, K_W'' = scale^2 K_Z''
+                self._weight_fns_cache = (
+                    wrap(raw[0], lambda v, a: v + loc * a),
+                    wrap(raw[1], lambda v, a: scale * v + loc),
+                    wrap(raw[2], lambda v, a: scale**2 * v),
+                )
+        return self._weight_fns_cache
+
+    @property
+    def _marginal_terms(self):
+        """The exponent and the log prefactor of the density of :math:`T` at ``given``."""
+        if not hasattr(self, "_marginal_terms_cache"):
+            Kw, u = self.weights, self._marginal_saddle
+            self._marginal_terms_cache = (
+                float(self.n * Kw.K(u) - u * self.given),
+                float(np.log(2 * np.pi * self.n * Kw.d2K(u)) / 2),
+            )
+        return self._marginal_terms_cache
+
     def _solve(self, A, target, s, max_iter=100):
         r"""
         Minimize :math:`\sum_i K_W(A_i s)-s\cdot\text{target}` by Newton iterations with
@@ -5232,10 +5350,10 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         target is not in the interior of the convex hull of the support, and also once the
         objective has decreased so much that the density underflows.
         """
-        Kw = self.weights
+        K, dK, d2K = self._weight_fns
 
         def objective(s):
-            return np.sum(Kw.K(A @ s)) - s @ target
+            return np.sum(K(A @ s)) - s @ target
 
         obj = objective(s)
         if not np.isfinite(obj):
@@ -5244,8 +5362,8 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         last_decrement = np.inf
         for _ in range(max_iter):
             a = A @ s
-            g = A.T @ Kw.dK(a) - target
-            H = (A * Kw.d2K(a)[:, None]).T @ A
+            g = A.T @ dK(a) - target
+            H = (A * d2K(a)[:, None]).T @ A
             try:
                 step = np.linalg.solve(H, g)
             except np.linalg.LinAlgError:
@@ -5281,34 +5399,300 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 break
         return np.full_like(s, np.nan)
 
-    def _pdf_at(self, tau):
+    def _terms(self, tau):
+        r"""
+        The pieces of the density at ``tau``: the exponent :math:`E(\tau)\geq 0`, the log of the
+        prefactor :math:`P(\tau)` without the Jacobian, the tilted Jacobian :math:`J(\tau)`, and
+        the gradient :math:`\nabla E(\tau)=-J(\tau)^T\hat s_S`, so that the density is
+        :math:`|\det J|\exp(\log P-E)`. Returns ``None`` where the saddle point does not exist.
+
+        The exponent is minus the log of the saddle point density of :math:`S(\tau)` at zero,
+        given :math:`T=t`, without its prefactor. It is zero at the observed estimate, where
+        :math:`\hat s_S=0`. By the envelope theorem, its derivative in :math:`\tau_k` is
+        :math:`-\sum_i K_W'(a_i)\hat s_S^T\partial\psi(x_i;\tau)/\partial\tau_k`.
+        """
         tau = np.asarray(tau, dtype=float)
         if not np.all(np.isfinite(tau)):
+            return None
+        # Off the support, the solver overflows on its way to giving up
+        with np.errstate(all="ignore"):
+            z = self._psi(tau)
+            A, target = self._design(z)
+            s = getattr(self, "_last_s", None)
+            if s is None or len(s) != A.shape[1]:
+                s = self._start(A.shape[1])
+            s = self._solve(A, target, s)
+            if np.isnan(s).any() and hasattr(self, "_last_s"):
+                s = self._solve(A, target, self._start(A.shape[1]))
+            if np.isnan(s).any():
+                return None
+            self._last_s = s
+            K, dK, d2K = self._weight_fns
+            a = A @ s
+            H = (A * d2K(a)[:, None]).T @ A
+            sign, logdet = np.linalg.slogdet(H)
+            if sign <= 0:
+                return None
+            exponent = -(np.sum(K(a)) - s @ target)
+            logP = -(len(s) * np.log(2 * np.pi) + logdet) / 2
+            if self.given is not None:
+                exponent_T, logP_T = self._marginal_terms
+                exponent += exponent_T
+                logP += logP_T
+            J = np.einsum("i,ijk->jk", dK(a), self._dpsi(tau))
+        s_S = s if self.given is None else s[1:]
+        # Roundoff can make the exponent slightly negative at the observed estimate
+        return max(float(exponent), 0.0), float(logP), J, -J.T @ s_S
+
+    def _pdf_at(self, tau):
+        terms = self._terms(tau)
+        if terms is None:
             return np.nan
-        z = self._psi(tau)
-        A, target = self._design(z)
-        s = getattr(self, "_last_s", None)
-        if s is None or len(s) != A.shape[1]:
-            s = self._start(A.shape[1])
-        s = self._solve(A, target, s)
-        if np.isnan(s).any() and hasattr(self, "_last_s"):
-            s = self._solve(A, target, self._start(A.shape[1]))
-        if np.isnan(s).any():
+        exponent, logP, J, _ = terms
+        return abs(np.linalg.det(J)) * np.exp(logP - exponent)
+
+    @property
+    def tau_hat(self):
+        r"""The observed estimate: the root of :math:`\sum_i\psi(x_i;\tau)=0`."""
+        if not hasattr(self, "_tau_hat_cache"):
+            if self._tau_hat_start is not None:
+                x0 = self._tau_hat_start
+            elif self.bracket is not None:
+                x0 = self.bracket.mean(axis=1)
+            else:
+                raise ValueError("Supply tau_hat or a bracket")
+            with np.errstate(all="ignore"):
+                res = spo.root(lambda t: self._psi(t).mean(axis=0), x0)
+            if not res.success:
+                raise ValueError(f"Could not find the observed estimate: {res.message}")
+            self._tau_hat_cache = res.x
+        return self._tau_hat_cache
+
+    def _gradient_jacobian(self, tau, idx, h):
+        """Central differences of the gradient of the exponent, rows and columns ``idx``."""
+        H = np.empty((len(idx), len(idx)))
+        for col, k in enumerate(idx):
+            e = np.zeros(len(tau))
+            e[k] = h[k]
+            up, down = self._terms(tau + e), self._terms(tau - e)
+            if up is None or down is None:
+                return None
+            H[:, col] = (up[3][idx] - down[3][idx]) / (2 * h[k])
+        return (H + H.T) / 2
+
+    @property
+    def _tau_scale(self):
+        """Standard deviations of the normal approximation at the observed estimate."""
+        if not hasattr(self, "_tau_scale_cache"):
+            tau = self.tau_hat
+            p = len(tau)
+            H = self._gradient_jacobian(tau, np.arange(p), 1e-5 * np.maximum(1.0, np.abs(tau)))
+            if H is None:
+                raise ValueError("The density is not defined around the observed estimate")
+            self._tau_scale_cache = np.sqrt(np.diag(np.linalg.inv(H)))
+        return self._tau_scale_cache
+
+    def _minimize_exponent(self, j, tau_j, start, max_iter=50):
+        r"""
+        Minimize the exponent over :math:`\tau_{-j}` with :math:`\tau_j` fixed, by Newton
+        iterations with backtracking and the Hessian from central differences of the analytic
+        gradient. Returns ``(tau, terms, H)``, or ``None`` if it fails.
+        """
+        tau = np.array(start, dtype=float)
+        tau[j] = tau_j
+        idx = np.array([k for k in range(len(tau)) if k != j], dtype=int)
+        h = 1e-4 * self._tau_scale
+        terms = self._terms(tau)
+        if terms is None:
+            return None
+        for _ in range(max_iter):
+            H = self._gradient_jacobian(tau, idx, h)
+            if H is None:
+                return None
+            g = terms[3][idx]
+            try:
+                step = np.linalg.solve(H, g)
+                decrement = g @ step
+            except np.linalg.LinAlgError:
+                decrement = -1.0
+            if not decrement > 0:
+                # Not convex here: a scaled gradient step
+                step = g * self._tau_scale[idx] ** 2
+                decrement = g @ step
+            if decrement < 1e-12:
+                # Converged: one more full Newton step makes the gradient, which Temme's
+                # approximation needs, accurate to roundoff
+                new_tau = tau.copy()
+                new_tau[idx] -= step
+                new_terms = self._terms(new_tau)
+                if new_terms is not None and new_terms[0] <= terms[0] + 1e-12:
+                    tau, terms = new_tau, new_terms
+                return tau, terms, H
+            lam = 1.0
+            for _ in range(40):
+                new_tau = tau.copy()
+                new_tau[idx] -= lam * step
+                new_terms = self._terms(new_tau)
+                if new_terms is not None and new_terms[0] <= terms[0] - 1e-4 * lam * decrement:
+                    break
+                lam /= 2
+            else:
+                # No more progress: converged up to roundoff, if the Hessian is positive
+                return (tau, terms, H) if decrement < 1e-8 else None
+            tau, terms = new_tau, new_terms
+        return None
+
+    def _profile(self, j, tau_j, max_step=0.5):
+        r"""
+        The minimum of the exponent over :math:`\tau_{-j}` at ``tau_j``. Starts from the nearest
+        minimum found before, the observed estimate at first, and moves to ``tau_j`` in steps of
+        at most ``max_step`` standard deviations: a start far away may lie outside the support.
+        Also starts from the observed estimate directly, if that is inside the support, and
+        warns if the two end in different minima.
+        """
+        j = operator.index(j)
+        known = self.__dict__.setdefault("_profile_cache", {}).setdefault(j, {})
+        if tau_j in known:
+            return known[tau_j]
+        tau_hat = self.tau_hat
+        keys = np.array([tau_hat[j]] + [k for k, v in known.items() if v is not None])
+        nearest = keys[np.argmin(np.abs(keys - tau_j))]
+        start = tau_hat if nearest == tau_hat[j] else known[nearest][0]
+        num = max(1, int(np.ceil(abs(tau_j - nearest) / (max_step * self._tau_scale[j]))))
+        res = None
+        for t in np.linspace(nearest, tau_j, num + 1)[1:]:
+            res = self._minimize_exponent(j, t, start)
+            if res is None:
+                break
+            start = res[0]
+        if res is not None and num > 1:
+            direct = self._minimize_exponent(j, tau_j, tau_hat)
+            if direct is not None and np.max(np.abs(res[0] - direct[0]) / self._tau_scale) > 1e-3:
+                warnings.warn(
+                    f"The exponent has several minima at tau[{j}] = {tau_j}, so Laplace's method "
+                    'is unreliable there; use backend="integrate" or "grid"',
+                    RuntimeWarning,
+                    stacklevel=4,
+                )
+                if direct[1][0] < res[1][0]:
+                    res = direct
+        if res is not None and res[2].size and np.linalg.eigvalsh(res[2]).min() <= 0:
+            res = None
+        known[tau_j] = res
+        return res
+
+    def _laplace_at(self, j, tau_j):
+        """Unnormalized Laplace marginal density, and Temme's ``(w, u)``."""
+        res = self._profile(j, tau_j)
+        if res is None:
+            return np.nan, np.nan, np.nan
+        _, (E, logP, J, g), H = res
+        p = J.shape[0]
+        detJ = abs(np.linalg.det(J))
+        logdetH = np.linalg.slogdet(H)[1] if H.size else 0.0
+        f = detJ * np.exp(logP - E + ((p - 1) * np.log(2 * np.pi) - logdetH) / 2)
+        w = np.sign(tau_j - self.tau_hat[j]) * np.sqrt(2 * E)
+        u = g[j] / (detJ * np.exp(logP + (p * np.log(2 * np.pi) - logdetH) / 2))
+        return f, w, u
+
+    @staticmethod
+    def _sweep(fun, center, h, lo=-np.inf, hi=np.inf, growth=0.05, rtol=1e-10, max_steps=400):
+        r"""
+        Evaluate the positive function ``fun`` from ``center`` outwards, in steps of ``h``, or
+        ``growth`` times the distance to ``center`` if that is larger: the steps grow in the
+        tails, where the function is smooth on a larger scale. Stops in each direction when the
+        value falls below ``rtol`` times the value at ``center``, is not positive, or leaves
+        ``[lo, hi]``. Returns the sorted points and values, or ``None``.
+        """
+        pts, vals = [center], [fun(center)]
+        if not (np.isfinite(vals[0]) and vals[0] > 0):
+            return None
+        for direction in (1, -1):
+            t = center
+            for _ in range(max_steps):
+                t += direction * max(h, growth * abs(t - center))
+                if not lo <= t <= hi:
+                    break
+                f = fun(t)
+                if not np.isfinite(f) or f <= 0:
+                    break
+                pts.append(t)
+                vals.append(f)
+                if f < rtol * vals[0]:
+                    break
+        order = np.argsort(pts)
+        return np.asarray(pts)[order], np.asarray(vals)[order]
+
+    def _integrated_at(self, j, tau_j):
+        r"""
+        Unnormalized marginal density of :math:`\tau_j`, by integrating the joint density over
+        the other component numerically: a :meth:`_sweep` from the minimum of the exponent, in
+        steps of a quarter of the standard deviation that its curvature implies, integrated
+        with a cubic spline. Only for :math:`p=2`.
+        """
+        res = self._profile(j, tau_j)
+        if res is None:
             return np.nan
-        self._last_s = s
-        Kw = self.weights
-        a = A @ s
-        H = (A * Kw.d2K(a)[:, None]).T @ A
-        sign, logdet = np.linalg.slogdet(H)
-        if sign <= 0:
+        tau0, _, H = res
+        if H.shape != (1, 1):
+            raise NotImplementedError('backend="integrate" needs p = 2; use "laplace" or "grid"')
+        k = 1 - j
+        lo, hi = (-np.inf, np.inf) if self.bracket is None else self.bracket[k]
+
+        def joint(b):
+            t = tau0.copy()
+            t[k] = b
+            return self._pdf_at(t)
+
+        swept = self._sweep(joint, tau0[k], 0.25 / np.sqrt(H[0, 0]), lo, hi)
+        if swept is None or len(swept[0]) < 4:
             return np.nan
-        logf = np.sum(Kw.K(a)) - s @ target - (len(s) * np.log(2 * np.pi) + logdet) / 2
-        if self.given is not None:
-            u = self._marginal_saddle
-            logf -= self.n * Kw.K(u) - u * self.given
-            logf += np.log(2 * np.pi * self.n * Kw.d2K(u)) / 2
-        J = np.einsum("i,ijk->jk", Kw.dK(a), self._dpsi(tau))
-        return abs(np.linalg.det(J)) * np.exp(logf)
+        b, f = swept
+        spline = CubicSpline(b, f).antiderivative()
+        return float(spline(b[-1]) - spline(b[0]))
+
+    def _marginal_grid(self, j, backend, step=0.25):
+        r"""
+        The unnormalized marginal density of :math:`\tau_j` by ``backend`` (``"laplace"`` or
+        ``"integrate"``) on a :meth:`_sweep` from the observed estimate, in steps of ``step``
+        standard deviations, within ``bracket`` if given. Returns the grid, the density, the
+        normalization constant and the normalized cdf as a function, the latter two from a
+        cubic spline.
+        """
+        j = operator.index(j)
+        cache = self.__dict__.setdefault("_marginal_grid_cache", {})
+        if (j, backend) not in cache:
+            if backend == "laplace":
+                fun = lambda t: self._laplace_at(j, t)[0]  # noqa: E731
+            else:
+                fun = lambda t: self._integrated_at(j, t)  # noqa: E731
+            lo, hi = (-np.inf, np.inf) if self.bracket is None else self.bracket[j]
+            swept = self._sweep(fun, self.tau_hat[j], step * self._tau_scale[j], lo, hi)
+            if swept is None or len(swept[0]) < 4:
+                raise ValueError(f"The marginal density of tau[{j}] could not be evaluated")
+            ax, f = swept
+            spline = CubicSpline(ax, f).antiderivative()
+            lower, total = spline(ax[0]), spline(ax[-1]) - spline(ax[0])
+            cache[j, backend] = (ax, f, float(total), lambda t: (spline(t) - lower) / total)
+        return cache[j, backend]
+
+    def _laplace_temme_cdf(self, j, tau_j):
+        """Temme's approximation of the cdf of :math:`\\tau_j` at a scalar."""
+        center, scale = self.tau_hat[j], self._tau_scale[j]
+        if abs(tau_j - center) < 1e-2 * scale:
+            # w and u vanish at the observed estimate: interpolate linearly across it
+            a, b = center - 1e-2 * scale, center + 1e-2 * scale
+            Fa, Fb = self._laplace_temme_cdf(j, a), self._laplace_temme_cdf(j, b)
+            return Fa + (Fb - Fa) * (tau_j - a) / (b - a)
+        _, w, u = self._laplace_at(j, tau_j)
+        if not np.isfinite(u) or u == 0:
+            return np.nan
+        return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
+
+    @staticmethod
+    def _check_backend(backend, allowed):
+        if backend not in allowed:
+            raise ValueError(f"backend must be one of {allowed}, got {backend!r}")
 
     def pdf(self, tau, normalize_pdf=True, fillna=np.nan):
         r"""
@@ -5384,35 +5768,137 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 f = trapezoid(f, axes[k], axis=k)
         return axes[j], f
 
-    def marginal_pdf(self, j, tau_j):
-        r"""
-        Density of the component :math:`\hat\tau_j`, by integrating the tabulated density over
-        the other components, see :meth:`fit_pdf`, and interpolating linearly.
-        """
-        ax, f = self._marginal(j)
-        return np.interp(tau_j, ax, f, left=0.0, right=0.0)
+    def _component(self, j):
+        p = len(self.tau_hat)
+        j = operator.index(j)
+        if not -p <= j < p:
+            raise IndexError(f"Component {j} out of range for dimension {p}")
+        return j % p
 
-    def marginal_cdf(self, j, tau_j):
+    def marginal_pdf(self, j, tau_j, backend="grid", normalize_pdf=True):
         r"""
-        Cumulative distribution function of the component :math:`\hat\tau_j`, from
-        :meth:`marginal_pdf` integrated with the trapezoidal rule.
-        """
-        ax, f = self._marginal(j)
-        F = np.concatenate([[0.0], np.cumsum((f[1:] + f[:-1]) / 2 * np.diff(ax))])
-        return np.interp(tau_j, ax, F / F[-1], left=0.0, right=1.0)
+        Density of the component :math:`\hat\tau_j`.
 
-    def marginal_ppf(self, j, q):
-        r"""
-        Inverse of :meth:`marginal_cdf`.
+        Parameters
+        ----------
+        j : int
+            The component.
+        tau_j : array_like
+            Values of the component.
+        backend : {"grid", "laplace", "integrate"}, optional
+            ``"grid"`` (default) integrates the density tabulated by :meth:`fit_pdf` over the
+            other components, and interpolates linearly. ``"laplace"`` uses Laplace's method,
+            and ``"integrate"`` integrates numerically around the same point; see the notes
+            of the class.
+        normalize_pdf : bool, optional
+            Whether to normalize the ``"laplace"`` or ``"integrate"`` density, on the grid of
+            :meth:`_marginal_grid`. Default is ``True``. The grid density is always normalized.
+
+        Returns
+        -------
+        float or array_like
+            The density, zero where the approximation is not defined.
         """
+        self._check_backend(backend, ("grid", "laplace", "integrate"))
+        if backend == "grid":
+            ax, f = self._marginal(j)
+            return np.interp(tau_j, ax, f, left=0.0, right=0.0)
+        j = self._component(j)
+        t = np.asarray(tau_j, dtype=float)
+        if backend == "laplace":
+            fun = lambda v: self._laplace_at(j, v)[0]  # noqa: E731
+        else:
+            fun = lambda v: self._integrated_at(j, v)  # noqa: E731
+        y = np.nan_to_num(np.array([fun(float(v)) for v in t.ravel()]).reshape(t.shape))
+        if normalize_pdf:
+            y = y / self._marginal_grid(j, backend)[2]
+        return float(y) if y.ndim == 0 else y
+
+    def marginal_cdf(self, j, tau_j, backend="grid"):
+        r"""
+        Cumulative distribution function of the component :math:`\hat\tau_j`.
+
+        Parameters
+        ----------
+        j : int
+            The component.
+        tau_j : array_like
+            Values of the component.
+        backend : {"grid", "laplace", "integrate", "temme"}, optional
+            ``"grid"`` (default) integrates the grid density of :meth:`marginal_pdf` with the
+            trapezoidal rule. ``"laplace"`` and ``"integrate"`` integrate the density of
+            :meth:`marginal_pdf` by the same backend, with a cubic spline on the grid of
+            :meth:`_marginal_grid`. ``"temme"`` is Temme's approximation, which needs no grid;
+            see the notes of the class.
+
+        Returns
+        -------
+        float or array_like
+        """
+        self._check_backend(backend, ("grid", "laplace", "integrate", "temme"))
+        if backend == "grid":
+            ax, f = self._marginal(j)
+            F = np.concatenate([[0.0], np.cumsum((f[1:] + f[:-1]) / 2 * np.diff(ax))])
+            return np.interp(tau_j, ax, F / F[-1], left=0.0, right=1.0)
+        j = self._component(j)
+        t = np.asarray(tau_j, dtype=float)
+        if backend != "temme":
+            ax, _, _, F = self._marginal_grid(j, backend)
+            y = np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
+        else:
+            y = np.array([self._laplace_temme_cdf(j, float(v)) for v in t.ravel()])
+            y = y.reshape(t.shape)
+            # Outside the support of the approximation
+            y = np.where(np.isnan(y), (t > self.tau_hat[j]).astype(float), y)
+        return float(y) if y.ndim == 0 else y
+
+    def marginal_ppf(self, j, q, backend="grid"):
+        r"""
+        Inverse of :meth:`marginal_cdf`, with the same ``backend``.
+        """
+        self._check_backend(backend, ("grid", "laplace", "integrate", "temme"))
         q = np.asarray(q, dtype=float)
         if np.any((q < 0) | (q > 1)):
             raise ValueError("q must lie in [0, 1]")
-        ax, _ = self._marginal(j)
-        F = self.marginal_cdf(j, ax)
-        # Restrict to the strictly increasing part, so that the inverse is well defined
-        keep = np.concatenate([[True], np.diff(F) > 0])
-        return np.interp(q, F[keep], ax[keep])
+        if backend == "grid":
+            ax, _ = self._marginal(j)
+            F = self.marginal_cdf(j, ax)
+            # Restrict to the strictly increasing part, so that the inverse is well defined
+            keep = np.concatenate([[True], np.diff(F) > 0])
+            return np.interp(q, F[keep], ax[keep])
+        j = self._component(j)
+        if backend != "temme":
+            ax, _, _, F = self._marginal_grid(j, backend)
+            lo, hi = ax[0], ax[-1]
+        else:
+            F = lambda t: self._laplace_temme_cdf(j, t)  # noqa: E731
+            lo = hi = None
+        y = np.array([self._invert(F, qq, j, lo, hi) for qq in q.ravel()]).reshape(q.shape)
+        return float(y) if y.ndim == 0 else y
+
+    def _invert(self, F, q, j, lo=None, hi=None):
+        """Solve ``F(t) = q`` for a cdf ``F`` of component ``j``, on ``[lo, hi]`` if given, else
+        on a bracket that grows from the observed estimate."""
+        if q in (0.0, 1.0):
+            return {0.0: -np.inf, 1.0: np.inf}[q] if lo is None else (lo if q == 0 else hi)
+        center, scale = self.tau_hat[j], self._tau_scale[j]
+        if lo is None:
+            width = scale
+            lo, hi = center - width, center + width
+            for _ in range(60):
+                Flo, Fhi = F(lo), F(hi)
+                if not (np.isfinite(Flo) and np.isfinite(Fhi)):
+                    return np.nan
+                if Flo <= q <= Fhi:
+                    break
+                width *= 2
+                if Flo > q:
+                    lo = center - width
+                if Fhi < q:
+                    hi = center + width
+            else:
+                return np.nan
+        return spo.brentq(lambda t: F(t) - q, lo, hi, xtol=1e-10 * scale)
 
     def mean(self):
         r"""
@@ -5450,6 +5936,153 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             delattr(self, attr)
         if hasattr(self, "_last_s"):
             del self._last_s
+
+
+class StudentizedMeanSaddlePointApprox:
+    r"""
+    Saddle point approximation of the bootstrap distribution of the studentized mean, and the
+    bootstrap-t confidence interval for the mean that follows from it, without resampling.
+
+    For a sample :math:`x_1,\ldots,x_n` with mean :math:`\bar x` and standard deviation
+    :math:`s` (divisor :math:`n`), and a bootstrap resample with mean :math:`\bar X^*` and
+    standard deviation :math:`S^*`, the studentized mean is
+
+    .. math::
+        Z^*=\frac{\bar X^*-\bar x}{S^*}.
+
+    Its bootstrap distribution approximates that of the pivot :math:`(\bar x-\mu)/s`, which
+    gives the bootstrap-t interval :math:`[\bar x-s z^*_{1-\alpha/2},\bar x-s z^*_{\alpha/2}]`
+    with :math:`z^*_q` the quantiles of :math:`Z^*`. With divisor :math:`n` and without a factor
+    :math:`\sqrt n`, :math:`Z^*` is Daniels and Young's :math:`\Lambda`; Student's statistic is
+    :math:`\sqrt{n-1}\,Z^*`.
+
+    With the centred data :math:`x_i-\bar x`, :math:`Z^*` and the bootstrap variance
+    :math:`V^*={S^*}^2` solve the estimating equations [2], (6.3),
+
+    .. math::
+        \sum_i f_i^*\begin{pmatrix}x_i-z\sqrt v\\x_i^2-v(1+z^2)\end{pmatrix}=0,
+
+    with multinomial frequencies :math:`f_i^*`, i.e., Poisson weights given that they add up to
+    :math:`n`. Their joint density follows from
+    :class:`MultivariateEstimatingEquationSaddlePointApprox`, and :math:`V^*` is integrated out
+    with Laplace's method. By default, the cdf and the quantiles use Temme's approximation of
+    the tail probability [1], [3], the density Laplace's method. Both need about twenty saddle
+    points per value. ``backend="laplace"`` integrates the Laplace density on a grid instead,
+    and ``backend="integrate"`` integrates out :math:`V^*` numerically, see
+    :class:`MultivariateEstimatingEquationSaddlePointApprox`. The grids lie within the bounds
+    :math:`|z|\leq\sqrt{n-1}` and :math:`0\leq v\leq(\max_i x_i-\min_i x_i)^2/4` of a
+    resample.
+
+    Parameters
+    ----------
+    x : array_like
+        The sample, one-dimensional, with at least two distinct values.
+
+    Notes
+    -----
+    The saddle point approximation smooths the discrete bootstrap distribution, and is less
+    accurate if the sample contains an outlier or ties, see [1], Section 6. Compared with
+    Monte Carlo bootstraps of Davison and Hinkley's data, the Temme cdf errs by at most 0.007,
+    and for the Cushny and Peebles data, whose bootstrap distribution is lumpy, by 0.03.
+
+    See ``examples/example_studentized_bootstrap.py``.
+
+    References
+    ----------
+    [1] Daniels and Young (1991) - Saddlepoint approximation for the studentized mean, with an
+        application to the bootstrap
+    [2] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+        with applications in bootstrap and robust inference, PhD thesis, Chapter 6
+    [3] Davison and Hinkley (1997) - Bootstrap methods and their application, Section 9.5.3
+    """
+
+    def __init__(self, x):
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 1 or len(x) < 2:
+            raise ValueError("x must be a one-dimensional sample of at least two values")
+        self.x = x
+        self.n = len(x)
+        self.xbar = float(x.mean())
+        self.s = float(x.std())
+        if not self.s > 0:
+            raise ValueError("x must contain at least two distinct values")
+        r = np.sqrt(self.n - 1)
+        self.approx = MultivariateEstimatingEquationSaddlePointApprox(
+            self._psi,
+            x - self.xbar,
+            poisson(1),
+            given=self.n,
+            dpsi=self._dpsi,
+            bracket=[(-r, r), (0.0, np.ptp(x) ** 2 / 4)],
+            tau_hat=[0.0, self.s**2],
+        )
+
+    _backends = ("temme", "laplace", "integrate")
+
+    @staticmethod
+    def _psi(x, tau):
+        z, v = tau
+        return np.stack([x - z * np.sqrt(v), x**2 - v * (1 + z**2)], axis=1)
+
+    @staticmethod
+    def _dpsi(x, tau):
+        z, v = tau
+        d = np.empty((len(x), 2, 2))
+        d[:, 0, 0] = -np.sqrt(v)
+        d[:, 0, 1] = -z / (2 * np.sqrt(v))
+        d[:, 1, 0] = -2 * v * z
+        d[:, 1, 1] = -(1 + z**2)
+        return d
+
+    def pdf(self, z, backend="laplace"):
+        r"""
+        Density of :math:`Z^*`.
+
+        Parameters
+        ----------
+        z : array_like
+        backend : {"laplace", "integrate"}, optional
+            See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_pdf`.
+        """
+        self.approx._check_backend(backend, ("laplace", "integrate"))
+        return self.approx.marginal_pdf(0, z, backend=backend)
+
+    def cdf(self, z, backend="temme"):
+        r"""
+        Cumulative distribution function of :math:`Z^*`.
+
+        Parameters
+        ----------
+        z : array_like
+        backend : {"temme", "laplace", "integrate"}, optional
+            See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_cdf`.
+        """
+        self.approx._check_backend(backend, self._backends)
+        return self.approx.marginal_cdf(0, z, backend=backend)
+
+    def ppf(self, q, backend="temme"):
+        r"""
+        Quantiles of :math:`Z^*`, the inverse of :meth:`cdf`.
+        """
+        self.approx._check_backend(backend, self._backends)
+        return self.approx.marginal_ppf(0, q, backend=backend)
+
+    def interval(self, confidence=0.95, backend="temme"):
+        r"""
+        Equal-tailed bootstrap-t confidence interval for the mean,
+        :math:`[\bar x-s z^*_{1-\alpha/2},\bar x-s z^*_{\alpha/2}]` with
+        :math:`\alpha=1-\text{confidence}`.
+
+        Returns
+        -------
+        tuple of float
+            The lower and the upper limit.
+        """
+        if not 0 < confidence < 1:
+            raise ValueError("confidence must lie in (0, 1)")
+        alpha = 1 - confidence
+        lo, hi = self.ppf([alpha / 2, 1 - alpha / 2], backend=backend)
+        return self.xbar - self.s * hi, self.xbar - self.s * lo
 
 
 def _increasing_root(f, x0=0.0, max_doublings=64):

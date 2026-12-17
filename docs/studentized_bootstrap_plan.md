@@ -1,6 +1,6 @@
 # Plan: studentized bootstrap distributions and bootstrap-t intervals
 
-Status: plan. Builds on `MultivariateEstimatingEquationSaddlePointApprox`
+Status: steps 1-4 done (26.12.26, see Outcome); step 5 (Huber) and step 6 open. Builds on `MultivariateEstimatingEquationSaddlePointApprox`
 (`docs/vector_estimating_equations_plan.md`), whose "Not done" list this plan picks up: tail
 probabilities for one component of `tau_hat` without integrating the density over a grid.
 
@@ -135,3 +135,61 @@ bootstrap-t, normal and Student t intervals for the mean of skewed samples. Slow
 
 Steps 1-4 are one PR (method, mean, intervals); step 5 the second; step 6 optional. Write the
 Huber derivatives into this plan before starting step 5.
+
+## Outcome
+
+### Steps 1-4 (26.12.26)
+
+Built as planned, with these changes:
+
+- **One exponent for Laplace and Temme.** `_terms(tau)` splits the density into
+  `|det J| exp(logP - E)`. The nuisance components minimize the exponent `E`, not `log f`, as in
+  Daniels and Young (4.4). Then the Laplace marginal does not depend on how the nuisance is
+  parametrized (tested: variance against standard deviation, rtol 1e-6), and Temme's `u`
+  follows from the same pieces: `u = dE/dtau_j / (|det J| exp(logP) (2 pi)^(p/2)
+  det(H)^(-1/2))`. The gradient of `E` is analytic, `-J^T s_S`, so only its Jacobian in the
+  nuisance is numerical. For `p = 1` both reduce to the scalar class exactly (tested, rtol
+  1e-8). This works for any weights, not only multinomial ones: no need for Kuonen's
+  (6.2.12)-(6.2.13) with the multinomial cgf.
+- **Continuation.** A start at `(tau_j, tau_hat_-j)` often lies outside the support (for
+  `z = -1.8` the mean `z sqrt(v)` falls below the smallest observation), so the minimization
+  continues from the nearest minimum found before, in steps of at most 0.5 sd. The two-start
+  check of the plan remains, but it cannot see minima in disconnected pieces of the support
+  (two clusters: `z` near `+-c` for small `v`); the docstring says so.
+- **A fourth backend, `"integrate"`** (`p = 2`): sweep the joint density along the nuisance
+  from the minimum and integrate a spline, the plan's 1-d fallback. For the Cushny and
+  Peebles data (an outlier, a tie) the exponent is far from quadratic in `v` (curvature from
+  546 down to 41 and back up within 0.3 in `z`), and the Laplace density wobbles. The
+  integrated density is smooth and reproduces Daniels and Young's "Integrated" column within
+  1e-3, better than the 81 x 81 grid.
+- **Marginal grid by sweeping.** `_marginal_grid` steps out from `tau_hat` until the density
+  drops below 1e-10 of its center value, with steps that grow in the tails, and integrates a
+  cubic spline. No bracket needed. The saddle point approximation puts mass beyond
+  `|z| = sqrt(n - 1)`, where no resample reaches: with continuous weights `z` is unbounded.
+  The mass is negligible (normalizing within the bound changed nothing at 1e-4), but the
+  studentized class sets that bound as the bracket, which saves three quarters of the time.
+- **Speed.** The cgf wrappers' conversions dominated (51,000 calls to `K`, `dK`, `d2K`);
+  `_weight_fns` evaluates the raw functions with a direct check of scalar domain bounds. The
+  81 x 81 grid went from 23 s to 10 s, a Laplace marginal grid takes about a second, a Temme
+  point 20-60 ms.
+- **Warnings.** `_terms` runs under `np.errstate(all="ignore")`: no warnings escape (tested).
+- **Class name.** `StudentizedMeanSaddlePointApprox(x)`, by composition (`.approx`), with
+  `pdf`, `cdf`, `ppf`, `interval`. Backends `"temme"` (default for cdf/ppf), `"laplace"`
+  (default for the pdf), `"integrate"`; not `"grid"`, which needs a fine grid to be accurate.
+
+Results on Davison and Hinkley's data (`tests/test_studentized_bootstrap.py`):
+
+- Temme tail probabilities equal Daniels and Young's Temme column to 4 decimals at all 14
+  points but `lambda = 0`, where theirs is 0.4715 and ours 0.4787. Ours is consistent with the
+  values at `+-0.01` (Temme is singular at the mode; we interpolate across it) and closer to
+  their simulated 0.4769.
+- Laplace densities equal their Laplace column within 0.0015.
+- Against a Monte Carlo bootstrap (10^6 resamples), the Temme cdf errs by at most 0.007 on
+  `[-1.6, 0.8]`, the Laplace one by 0.011, the integrated one by 0.015: normalizing hurts near
+  the centre, as in Daniels and Young's Table 3. For the Cushny and Peebles data all three err
+  by about 0.03; their bootstrap distribution is lumpy.
+- 95% bootstrap-t interval: (13.84, 25.37) by saddle point, (13.78, 25.45) by Monte Carlo;
+  Student t gives (12.73, 23.01). `examples/example_studentized_bootstrap.py`.
+
+Not done: step 5 (Huber), with `p = 3` for proposal 2, where only `"laplace"`, `"temme"` and
+`"grid"` apply; step 6.
