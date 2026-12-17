@@ -116,7 +116,9 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 - **Estimating equations and resampling** (`EstimatingEquationSaddlePointApprox`,
   `MultivariateEstimatingEquationSaddlePointApprox`): the distribution of the root of a
   randomly weighted estimating equation (Daniels, 1983; Booth and Butler, 1990). This covers
-  the multinomial and Dirichlet bootstrap, the delete-m jackknife and permutation tests.
+  the multinomial and Dirichlet bootstrap, the delete-m jackknife and permutation tests, and
+  the studentized bootstrap with bootstrap-t intervals for the mean
+  (`StudentizedMeanSaddlePointApprox`).
 - **Ratios** (`RatioSaddlePointApprox`): the density, cdf and quantiles of a ratio `X / Y`
   from the joint cgf of `(X, Y)`, also when the denominator takes both signs (Broda and Kan,
   2016), e.g., a bootstrapped ratio of means or a generalized confidence interval for a ratio
@@ -198,8 +200,20 @@ continuity-corrected cdf.
 
 For a vector `τ`, e.g. the coefficients of a regression,
 `MultivariateEstimatingEquationSaddlePointApprox(psi, x, weights, given)` approximates the
-joint density, and its marginals come from a tabulated grid (`fit_pdf`, `marginal_cdf`,
-`marginal_ppf`).
+joint density. Its marginals come from a tabulated grid (`fit_pdf`, `marginal_cdf`,
+`marginal_ppf`), or, much faster, by integrating out the other components with Laplace's
+method (`backend="laplace"`), Temme's tail approximation (`backend="temme"`) or adaptive
+numerical integration (`backend="integrate"`).
+
+`StudentizedMeanSaddlePointApprox(x)` builds on this for the bootstrap distribution of the
+studentized mean (Daniels and Young, 1991), and gives the bootstrap-t confidence interval for
+the mean without resampling:
+
+```python
+sb = spa.StudentizedMeanSaddlePointApprox(x)
+sb.cdf(z)              # P(Z* <= z), Z* = (mean* - mean) / sd*
+sb.interval(0.95)      # bootstrap-t interval for the mean
+```
 
 ### Example scripts
 
@@ -217,6 +231,7 @@ needs `statsmodels`.
 | [`example_bootstrap_lattice.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_lattice.py) | continuity-corrected resampling of integer data |
 | [`example_bootstrap_robust_estimator.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_robust_estimator.py) | bootstrap of Huber's M-estimator |
 | [`example_bootstrap_regression.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_regression.py) | bootstrap of regression coefficients (vector estimating equation) |
+| [`example_studentized_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_bootstrap.py) | bootstrap distribution of the studentized mean and the bootstrap-t interval (Daniels and Young, 1991) |
 | [`example_bootstrap_conditional.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional.py) | saddle point conditional bootstrap of a vector mean (Booth, Hall and Wood, 1992, Table 3) |
 | [`example_bootstrap_conditional_coverage.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional_coverage.py) | coverage of Monte Carlo (pivotal, nonpivotal), saddle point and normal conditional intervals (Booth, Hall and Wood, 1992, Table 2) |
 | [`example_jackknife_estimating_equation.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_jackknife_estimating_equation.py) | delete-m jackknife |

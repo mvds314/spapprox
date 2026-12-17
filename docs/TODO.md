@@ -1282,11 +1282,14 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
   - [ ] studentized bootstrap distributions (chapter 6; Daniels and Young 1991; Kuonen 2001,
         Statistics and Computing; Davison and Hinkley 1997, section 9.5): the bootstrap
         distribution of `(t* - t) / v*^(1/2)` for the mean and for (studentized) Huber M-estimates,
-        including Huber's proposal 2. Needs a joint saddle point for `(t*, v*)` and integration
-        over the studentization (section 6.5.2), cf. the conditional / multivariate machinery
-        already in `spa.py`. Gives bootstrap-t confidence intervals without resampling (chapter 7
-        has the simulation study). The main open item of the thesis. Plan:
-        `docs/studentized_bootstrap_plan.md`
+        including Huber's proposal 2. Plan: `docs/studentized_bootstrap_plan.md`
+    - [x] steps 1-4: the studentized mean and bootstrap-t intervals,
+          `StudentizedMeanSaddlePointApprox`, on Laplace, Temme and integrated marginals of
+          `MultivariateEstimatingEquationSaddlePointApprox` (`backend=`); reproduces Daniels
+          and Young's Table 3
+    - [ ] step 5: Huber M-estimates, fixed scale, MAD scale and proposal 2 (`p = 3`, so not
+          the `"integrate"` backend, which needs `p = 2`)
+    - [ ] step 6: coverage example after Kuonen's Table 7.4 (optional)
   - [ ] coupon collector's problem (chapter 4): saddle point approximation of the number of
         draws needed, a sum of independent geometric variables. Small, possibly an example plus a
         `geometric` factory
@@ -1468,7 +1471,8 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
 - [ ] compare speed and robustness, e.g. close to the domain boundary and for dependent
       components, where our numerical derivatives are weakest
 - [ ] features they have and we lack: higher-order expansions, ratios and Studentized means
-      (`ratio_density`, `studentized_tailprob`), Wishart cgfs (quadratic forms in normal
+      (`ratio_density`, `studentized_tailprob`; ratios done, the studentized bootstrap mean
+      done: `StudentizedMeanSaddlePointApprox`), Wishart cgfs (quadratic forms in normal
       variables and noncentral chi-squared: done), conditional distributions with more tail components
 - [ ] consider automatic differentiation instead of (or alongside) numdifftools/findiff for
       cgfs without analytic derivatives

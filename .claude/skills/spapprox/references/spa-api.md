@@ -9,6 +9,7 @@ SaddlePointApprox (ABC)
 
 EstimatingEquationSaddlePointApprox   (standalone, wraps the above per tau)
 MultivariateEstimatingEquationSaddlePointApprox   (standalone, vector tau)
+StudentizedMeanSaddlePointApprox   (standalone, wraps the above)
 ```
 
 ## Contents
@@ -450,7 +451,7 @@ univariate LR cdf, or `conditional_cdf(0, given, i=1)`, at each $\tau$.
 ### Vector-valued estimating equations
 
 `MultivariateEstimatingEquationSaddlePointApprox(psi, x, weights, given=None, dpsi=None,
-bracket=None)` approximates the density of the root $\hat\tau\in\mathbb{R}^p$ of
+bracket=None, tau_hat=None)` approximates the density of the root $\hat\tau\in\mathbb{R}^p$ of
 $\sum_i \psi(x_i;\tau) W_i = 0$, with `psi(x, tau)` returning shape `(n, p)` and `dpsi`
 shape `(n, p, p)` (central differences by default). Unlike the scalar class it needs the
 weighted structure, since the scalar Jacobian trick $\partial_\tau K/\hat s_S$ has no matrix
@@ -462,10 +463,41 @@ $$f(\tau) \approx \Big|\det \textstyle\sum_i K_W'(a_i)\,\partial\psi_i/\partial\
 - The joint saddlepoint is solved directly (damped Newton, vectorized weight cgf, warm
   start from the previous point); no cgf objects are built per point, about 3-7 ms per point.
   NaN where it fails, e.g. outside the convex hull.
-- `fit_pdf(bracket, num)` tabulates on a `num**p` tensor grid; normalization, `marginal_pdf`,
-  `marginal_cdf`, `marginal_ppf`, `mean` and `cov` use the table.
+- `fit_pdf(bracket, num)` tabulates on a `num**p` tensor grid; normalization, `mean`, `cov`
+  and the `"grid"` backend (default) of `marginal_pdf`, `marginal_cdf`, `marginal_ppf` use the
+  table.
 - Checks (tested): `p=1` equals the scalar class's unnormalized pdf; the vector mean under
   Poisson weights given $n$ equals the multivariate empirical-mean density (the cut).
+
+**Marginals without the grid** (`docs/studentized_bootstrap_plan.md`). `_terms(tau)` splits the
+density into `|det J| exp(logP - E)`: the exponent `E >= 0` (zero at `tau_hat`), the log
+prefactor, the tilted Jacobian, and the analytic gradient `grad E = -J^T s_S` (envelope
+theorem). `_profile(j, tau_j)` minimizes `E` over the other components by Newton with a
+finite-difference Hessian of that gradient, continuing from the nearest minimum found before
+(cached in `_profile_cache`) in steps of at most 0.5 sd: a direct start from `tau_hat` often
+lies outside the support. It warns if a direct start from `tau_hat` ends elsewhere, but that
+check misses minima in disconnected pieces of the support. Backends:
+
+- `"laplace"`: `|det J| exp(logP - E) (2 pi)^((p-1)/2) det(H)^(-1/2)` at the minimum;
+  invariant to reparametrizing the other components, since `E` and its minimum are.
+- `"temme"` (cdf/ppf): `Phi(w) + phi(w)(1/w - 1/u)`, `w = sgn sqrt(2E)`, `u = dE/dtau_j /
+  (|det J| exp(logP) (2 pi)^(p/2) det(H)^(-1/2))`; for `p = 1` exactly the scalar class's LR.
+  Interpolated linearly within 0.01 sd of `tau_hat`. No normalization; the most accurate
+  against Monte Carlo for the studentized mean.
+- `"integrate"` (`p = 2` only): `_integrated_at` sweeps the joint density along the other
+  component from the minimum (step from the curvature) and integrates a cubic spline. Use it
+  when `E` is far from quadratic (the Laplace density wobbles, e.g. data with an outlier).
+- The `"laplace"`/`"integrate"` normalization and cdf come from `_marginal_grid(j, backend)`:
+  a `_sweep` from `tau_hat` in 0.25 sd steps that grow 5% of the distance in the tails, until
+  the density drops below 1e-10 of its center value or `bracket` ends; cubic spline integral.
+- Speed: `_weight_fns` evaluates `K_W`, `K_W'`, `K_W''` without the cgf wrappers (5x faster);
+  about 20 ms per Temme point, a few seconds per marginal grid.
+
+`StudentizedMeanSaddlePointApprox(x)`: `psi = (x - z sqrt(v), x^2 - v(1 + z^2))` on centred
+data, Poisson weights given `n`, analytic `dpsi`, bracket `|z| <= sqrt(n-1)`,
+`0 <= v <= ptp(x)^2/4`. `Z* = (mean* - mean) / sd*` with divisor `n` (Daniels and Young's
+lambda; Student's t is `sqrt(n-1) Z*`). `pdf` (laplace), `cdf`/`ppf` (temme), `interval(conf)`
+`= (xbar - s z_hi, xbar - s z_lo)`. Tests: `tests/test_studentized_bootstrap.py`.
 
 ## Ratios
 
