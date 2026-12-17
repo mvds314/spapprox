@@ -253,6 +253,10 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   `"temme"` (cdf/ppf) or `"integrate"` (`p = 2`), the last three without a `p`-dimensional grid.
 - `StudentizedMeanSaddlePointApprox(x)` -- bootstrap distribution of the studentized mean
   (Daniels and Young, 1991) and the bootstrap-t `interval`, on the class above.
+  `StudentizedHuberSaddlePointApprox(x, k=1.345, scale="proposal2")` -- the same for Huber's
+  M-estimate (proposal 2, `"mad"` or a fixed scale); the count within `k` is fixed at its
+  observed value, and the default backend is `"integrate"`, as Huber's kinks break Laplace and
+  Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`.
 - `MixtureSaddlePointApprox(components, weights, atoms=None)` -- mixes the approximations of
   components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
   `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche).

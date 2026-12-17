@@ -1,6 +1,6 @@
 # Plan: studentized bootstrap distributions and bootstrap-t intervals
 
-Status: steps 1-4 done (26.12.26, see Outcome); step 5 (Huber) and step 6 open. Builds on `MultivariateEstimatingEquationSaddlePointApprox`
+Status: steps 1-5 done (26.12.26 and 26.12.27, see Outcome); step 6 open. Builds on `MultivariateEstimatingEquationSaddlePointApprox`
 (`docs/vector_estimating_equations_plan.md`), whose "Not done" list this plan picks up: tail
 probabilities for one component of `tau_hat` without integrating the density over a grid.
 
@@ -191,5 +191,68 @@ Results on Davison and Hinkley's data (`tests/test_studentized_bootstrap.py`):
 - 95% bootstrap-t interval: (13.84, 25.37) by saddle point, (13.78, 25.45) by Monte Carlo;
   Student t gives (12.73, 23.01). `examples/example_studentized_bootstrap.py`.
 
-Not done: step 5 (Huber), with `p = 3` for proposal 2, where only `"laplace"`, `"temme"` and
-`"grid"` apply; step 6.
+Not done then: step 5 (Huber) and step 6.
+
+### Step 5 (26.12.27): Huber M-estimates
+
+**Formulation.** `sum_i psi_k'(e_i)`, the number of observations within `k sigma` of the
+estimate, is a lattice variable. Davison and Hinkley (Example 9.20) and Kuonen (6.4.3) fix it
+at its observed value `n c` for proposal 2; we do so for all three scales, so each is a `p = 2`
+problem (not `p = 3`, as this plan assumed). With `A = n^-1 sum psi_k^2(e_i)` and `Z* = z`,
+`theta* = theta_hat + z sigma* sqrt(A*) / (c sqrt n)`, so
+
+    e_i = (x_i - theta_hat) / sigma - z sqrt(A) / (c sqrt n),
+    psi(x_i; z, .) = (psi_k(e_i), psi_k(e_i)^2 - A),
+
+with nuisance `sigma` and `A = gamma` for proposal 2, and nuisance `A` and `sigma` fixed (1 or
+the MAD) otherwise. Kuonen's (6.4.4) for the fixed scale differs: it sums `psi_k^2` over the
+original data at `s` and keeps the count random. Ours treats the three scales alike.
+
+**Derivatives** (`psi' = 1{|e| < k}`, `p = psi_k(e)`):
+
+- `de/dz = -sqrt(A) / (c sqrt n)`; `de/dsigma = -(x - theta_hat) / sigma^2` (proposal 2);
+  `de/dA = -z / (2 c sqrt(n A))` (fixed scale).
+- `d psi_1 = psi' de`, `d psi_2 = 2 p psi' de`, and `-1` added to `d psi_2 / dA`.
+
+Tested against central differences (1e-10).
+
+**Kinks.** `psi_k` is piecewise linear, so the tilted Jacobian, and with it `|det J|` and the
+gradient of the exponent, jump where an observation crosses `|e_i| = k`. For proposal 2 the
+minimum over `sigma` often sits on such a kink (the gradient jumps from -0.16 to +0.15 for
+the EMT6 data at `z = -0.5`, `|det J|` from 57 to 72), where Newton fails. `_minimize_exponent`
+now falls back to Brent's method for one nuisance component, with the curvature as a secant
+over 0.02 sd, and `_integrated_at` steps at least 0.01 sd. Laplace and Temme stay unreliable
+at kinks: for the Michelson data Temme's cdf was 0.014 where it should be 0.29. Hence the
+default backend of `StudentizedHuberSaddlePointApprox` is `"integrate"`. The several-minima
+warning is off inside `"integrate"`, which only uses the minimum as the start of its sweep.
+
+**Results.** Maximum cdf error over 15 quantiles against 200,000 Monte Carlo resamples of the
+statistic with the count fixed:
+
+| data | scale | temme | laplace | integrate |
+|---|---|---|---|---|
+| EMT6 | 1 | 0.0012 | 0.0033 | 0.0019 |
+| EMT6 | MAD | 0.0010 | 0.0014 | 0.0018 |
+| EMT6 | proposal 2 | 0.0136 | 0.0092 | 0.0035 |
+| Michelson | MAD | 0.0012 | 0.0030 | 0.0031 |
+| Michelson | proposal 2 | 0.2760 | 0.0272 | 0.0039 |
+| copper | 1 | 0.0017 | 0.0038 | 0.0033 |
+| copper | MAD | 0.0017 | 0.0046 | 0.0012 |
+| copper | proposal 2 | 0.0305 | 0.0318 | 0.0111 |
+
+Michelson with scale 1 has fewer than two observations within `k` of the estimate (the data
+spread over hundreds) and raises a `ValueError`.
+
+**The fixed count matters.** The full bootstrap statistic, with the count random, differs: its
+2.5% and 97.5% quantiles differ from those with the count fixed by up to 20% (Michelson, MAD:
+-1.69 against -2.07). The saddle point follows the fixed-count statistic, as its construction
+says. For the copper data the 95% intervals are (2.833, 3.456) by saddle point, (2.836, 3.456)
+by Monte Carlo with the count fixed, and (2.866, 3.490) with the count random. Which of the two
+covers better is a question for step 6.
+
+**Speed.** 6-15 s per approximation for the `"integrate"` grid, about 1 s with `"temme"`.
+
+`StudentizedHuberSaddlePointApprox(x, k=1.345, scale="proposal2")`, sharing `pdf`, `cdf`,
+`ppf` and `interval` with `StudentizedMeanSaddlePointApprox` through
+`_StudentizedSaddlePointApprox`; `tests/test_studentized_huber.py`,
+`examples/example_studentized_huber.py`.

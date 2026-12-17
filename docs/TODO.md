@@ -1287,8 +1287,10 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           `StudentizedMeanSaddlePointApprox`, on Laplace, Temme and integrated marginals of
           `MultivariateEstimatingEquationSaddlePointApprox` (`backend=`); reproduces Daniels
           and Young's Table 3
-    - [ ] step 5: Huber M-estimates, fixed scale, MAD scale and proposal 2 (`p = 3`, so not
-          the `"integrate"` backend, which needs `p = 2`)
+    - [x] step 5: Huber M-estimates, fixed scale, MAD scale and proposal 2:
+          `StudentizedHuberSaddlePointApprox`, with the count within `k` fixed as in Davison and
+          Hinkley's Example 9.20. Open: a version that keeps the count random (a lattice
+          component), which the fixed-count statistic misses by up to 20% in the quantiles
     - [ ] step 6: coverage example after Kuonen's Table 7.4 (optional)
   - [ ] coupon collector's problem (chapter 4): saddle point approximation of the number of
         draws needed, a sum of independent geometric variables. Small, possibly an example plus a

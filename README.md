@@ -117,8 +117,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   `MultivariateEstimatingEquationSaddlePointApprox`): the distribution of the root of a
   randomly weighted estimating equation (Daniels, 1983; Booth and Butler, 1990). This covers
   the multinomial and Dirichlet bootstrap, the delete-m jackknife and permutation tests, and
-  the studentized bootstrap with bootstrap-t intervals for the mean
-  (`StudentizedMeanSaddlePointApprox`).
+  the studentized bootstrap with bootstrap-t intervals for the mean and Huber's M-estimates
+  (`StudentizedMeanSaddlePointApprox`, `StudentizedHuberSaddlePointApprox`).
 - **Ratios** (`RatioSaddlePointApprox`): the density, cdf and quantiles of a ratio `X / Y`
   from the joint cgf of `(X, Y)`, also when the denominator takes both signs (Broda and Kan,
   2016), e.g., a bootstrapped ratio of means or a generalized confidence interval for a ratio
@@ -215,6 +215,9 @@ sb.cdf(z)              # P(Z* <= z), Z* = (mean* - mean) / sd*
 sb.interval(0.95)      # bootstrap-t interval for the mean
 ```
 
+`StudentizedHuberSaddlePointApprox(x, scale="proposal2")` does the same for Huber's M-estimate
+of location, with Huber's proposal 2, the MAD or a fixed scale (Kuonen, 2001, Section 6.4).
+
 ### Example scripts
 
 The [`examples`](https://github.com/mvds314/spapprox/tree/main/examples) folder contains
@@ -232,6 +235,7 @@ needs `statsmodels`.
 | [`example_bootstrap_robust_estimator.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_robust_estimator.py) | bootstrap of Huber's M-estimator |
 | [`example_bootstrap_regression.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_regression.py) | bootstrap of regression coefficients (vector estimating equation) |
 | [`example_studentized_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_bootstrap.py) | bootstrap distribution of the studentized mean and the bootstrap-t interval (Daniels and Young, 1991) |
+| [`example_studentized_huber.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_huber.py) | studentized Huber M-estimate (proposal 2) and its bootstrap-t interval, copper data |
 | [`example_bootstrap_conditional.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional.py) | saddle point conditional bootstrap of a vector mean (Booth, Hall and Wood, 1992, Table 3) |
 | [`example_bootstrap_conditional_coverage.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional_coverage.py) | coverage of Monte Carlo (pivotal, nonpivotal), saddle point and normal conditional intervals (Booth, Hall and Wood, 1992, Table 2) |
 | [`example_jackknife_estimating_equation.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_jackknife_estimating_equation.py) | delete-m jackknife |
