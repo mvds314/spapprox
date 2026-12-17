@@ -1677,6 +1677,57 @@ def _size_biased(cgf):
     )
 
 
+def _tilted_size_biased_terms(cgf, tilted, i, logmu, t, order):
+    r"""
+    The cgf :math:`K(t)+\log g_i(t)-\log g_i(0)` of :math:`X` under the measure tilted by
+    :math:`Y_i/\mathbb{E}[Y_i]`, with :math:`g_i` the tilted mean of :math:`Y_i`, column ``i``
+    of ``tilted``, and its derivatives up to ``order`` (at most 3), with :math:`r=g_i'/g_i`:
+    :math:`K'+r`, :math:`K''+g_i''/g_i-r^2` and
+    :math:`K'''+g_i'''/g_i-3rg_i''/g_i+2r^3`. For :math:`Y_i=X` this is
+    :func:`_size_biased_terms`.
+    """
+    t = np.asarray(t, dtype=float)
+    g = [np.asarray(tilted[k](t), dtype=float)[..., i] for k in range(order + 1)]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = [np.asarray(cgf.K(t), dtype=float) + np.log(g[0]) - logmu]
+        if order == 0:
+            return out
+        r = g[1] / g[0]
+        out.append(np.asarray(cgf.dK(t), dtype=float) + r)
+        if order == 1:
+            return out
+        out.append(np.asarray(cgf.d2K(t), dtype=float) + g[2] / g[0] - r**2)
+        if order == 2:
+            return out
+        out.append(
+            np.asarray(cgf.d3K(t), dtype=float) + g[3] / g[0] - 3 * r * g[2] / g[0] + 2 * r**3
+        )
+    return out
+
+
+def _tilted_size_biased(cgf, tilted, i):
+    r"""
+    Cumulant generating function of :math:`X` under the measure tilted by
+    :math:`Y_i/\mathbb{E}[Y_i]`, from the tilted means ``tilted`` of the
+    :math:`Y_j`, a list of callables :math:`g^{(k)}`, see
+    :meth:`spapprox.UnivariateSaddlePointApprox.es_contributions`. Then
+    :math:`\mathbb{E}[Y_i1_{X\geq x}]=\mathbb{E}[Y_i]\tilde P_i(X\geq x)`. The third derivative
+    is numerical unless ``tilted`` has :math:`g'''`.
+    """
+    mu = float(np.asarray(tilted[0](np.zeros(1)), dtype=float)[0, i])
+    if not mu > 0:
+        raise ValueError(f"The tilt needs a positive mean, got {mu} for column {i}")
+    logmu = np.log(mu)
+    terms = _tilted_size_biased_terms
+    return UnivariateCumulantGeneratingFunction(
+        lambda t: terms(cgf, tilted, i, logmu, t, 0)[0],
+        dK=lambda t: terms(cgf, tilted, i, logmu, t, 1)[1],
+        d2K=lambda t: terms(cgf, tilted, i, logmu, t, 2)[2],
+        d3K=(lambda t: terms(cgf, tilted, i, logmu, t, 3)[3]) if len(tilted) > 3 else None,
+        domain=_domain_in_t_units(cgf),
+    )
+
+
 def _ruin_kappa(claims, lam, c, sigma, v, order):
     r"""
     :math:`\kappa(v)=\lambda(M_Y(v)-1)-cv+\sigma^2v^2/2`, the exponent of the claim surplus

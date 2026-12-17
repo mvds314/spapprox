@@ -134,8 +134,9 @@ lattice quantile. With Gordy's form, `E[L 1{L >= v}] = mu P(L~ >= v)`, the latti
 ## Later
 
 - Risk contributions in CreditRisk+ (Kwok and Zheng 5.2.2; Gordy 2002): `E[D_i | L = VaR]` from
-  the derivative of `K` in the exposure of obligor `i`. Overlaps with the TODO item on ES
-  contributions (`docs/second_order_followups_plan.md`).
+  the derivative of `K` in the exposure of obligor `i`. Done: `creditrisk_plus_tilted_mean` with
+  the univariate `var_contributions` and `es_contributions`, see
+  `docs/es_contributions_plan.md`.
 - Compound gamma sector factors (Ebmeyer, 2005), sector correlation (Giese, 2003).
 
 ## Outcome

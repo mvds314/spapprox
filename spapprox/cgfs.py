@@ -1876,6 +1876,27 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
     [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
         Section 5.1.1
     """
+    v, p, W, s2, w0 = _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean)
+
+    parts = []
+    for w, s2m in [(w0, 0.0)] + [(W[:, m], s2[m]) for m in range(W.shape[1])]:
+        mu = w @ p
+        if not mu > 0:
+            continue  # a sector without loading
+        severity = discrete(v, w * p / mu)
+        if s2m > 0:
+            Q = s2m * mu / (1 + s2m * mu)
+            parts.append(compound(negative_binomial(r=1 / s2m, p=1 - Q), severity))
+        else:
+            parts.append(compound_poisson(mu, severity))
+    if not parts:
+        raise ValueError("All default probabilities are zero")
+    return functools.reduce(operator.add, parts)
+
+
+def _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean):
+    """Validated exposures, default probabilities, loadings, relative sector variances and
+    idiosyncratic weights of :func:`creditrisk_plus`."""
     v = np.asanyarray(exposures, dtype=float).ravel()
     p = np.asanyarray(pd, dtype=float).ravel()
     if v.shape != p.shape or v.size == 0:
@@ -1909,21 +1930,107 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
     if np.any(w0 < -1e-12):
         raise ValueError("The loadings of each obligor should sum to at most one")
     w0 = np.clip(w0, 0, None)
+    return v, p, W, s2, w0
 
-    parts = []
-    for w, s2m in [(w0, 0.0)] + [(W[:, m], s2[m]) for m in range(W.shape[1])]:
-        mu = w @ p
+
+def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, sector_mean=1):
+    r"""
+    Tilted means of the obligor losses in the CreditRisk+ model, for their risk contributions.
+
+    The loss of obligor :math:`i` is :math:`L_i=v_iD_i`, and :math:`L=\sum_iL_i`, see
+    :func:`creditrisk_plus` for the model and the notation. Its tilted mean is
+
+    .. math::
+        g_i(s) = \frac{\mathbb{E}[L_ie^{sL}]}{\mathbb{E}[e^{sL}]}
+        = v_ip_ie^{sv_i}\Big(w_{i0}+\sum_{m=1}^Mw_{im}c_m(s)\Big),\qquad
+        c_m(s) = \frac{Q_m}{s_m^2\mu_m\big(1-Q_mP_m(e^s)\big)},
+
+    the derivative of :math:`K_L` in the exposure of obligor :math:`i`, with :math:`c_m=1`
+    for a sector without variance. So :math:`g_i(0)=v_ip_i=\mathbb{E}[L_i]` and
+    :math:`\sum_ig_i=K_L'`. The derivatives in :math:`s` are explicit as well. The result
+    goes with :meth:`UnivariateSaddlePointApprox.var_contributions` and
+    :meth:`UnivariateSaddlePointApprox.es_contributions` of the approximation of
+    :func:`creditrisk_plus` with the same arguments, for the contributions
+    :math:`\mathbb{E}[L_i\mid L=x]` and :math:`\mathbb{E}[L_i\mid L\geq x]` (Gordy, 2002;
+    Kwok and Zheng, 2018, Section 5.2.2).
+
+    Parameters
+    ----------
+    exposures, pd, loadings, sector_var, sector_mean
+        As for :func:`creditrisk_plus`.
+
+    Returns
+    -------
+    tuple of callable
+        :math:`g`, :math:`g'`, :math:`g''` and :math:`g'''`, each mapping an array of
+        :math:`s` to an array of shape ``s.shape + (n,)``, one column per obligor. NaN outside
+        the domain of :math:`K_L`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> args = ([1, 2, 3], [0.01, 0.02, 0.03], [[0.5], [0.5], [0.5]], [2.0])
+    >>> g = spa.creditrisk_plus_tilted_mean(*args)[0]
+    >>> np.round(g(0.0), 6)  # the expected losses v_i p_i
+    array([0.01, 0.04, 0.09])
+    >>> cgf = spa.creditrisk_plus(*args)
+    >>> bool(np.isclose(g(0.4).sum(), cgf.dK(0.4)))
+    True
+
+    References
+    ----------
+    [1] Gordy (2002) - Saddlepoint approximation of CreditRisk+. Journal of Banking & Finance
+    [2] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+        Section 5.2.2
+    """
+    v, p, W, s2, w0 = _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean)
+    const = w0.copy()
+    sectors = []
+    for m in range(W.shape[1]):
+        mu = W[:, m] @ p
         if not mu > 0:
-            continue  # a sector without loading
-        severity = discrete(v, w * p / mu)
-        if s2m > 0:
-            Q = s2m * mu / (1 + s2m * mu)
-            parts.append(compound(negative_binomial(r=1 / s2m, p=1 - Q), severity))
+            continue
+        if s2[m] > 0:
+            Q = s2[m] * mu / (1 + s2[m] * mu)
+            sectors.append((W[:, m] * p / mu, Q, Q / (s2[m] * mu), W[:, m]))
         else:
-            parts.append(compound_poisson(mu, severity))
-    if not parts:
-        raise ValueError("All default probabilities are zero")
-    return functools.reduce(operator.add, parts)
+            const = const + W[:, m]  # Poisson sector: c_m = 1
+
+    cache = {}
+
+    def derivatives(s):
+        s = np.asarray(s, dtype=float)
+        key = (s.shape, s.tobytes())
+        if key in cache:  # g, g', g'' are usually wanted at the same points
+            return cache[key]
+        flat = s.reshape(-1)[:, None]
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            ev = np.exp(flat * v[None, :])
+            S = [np.broadcast_to(const, ev.shape).astype(float)] + [np.zeros(ev.shape)] * 3
+            for q, Q, kappa, wm in sectors:
+                B = [Q * ((ev * v**j) @ q) for j in range(4)]
+                D = 1 - B[0]
+                D = np.where(D > 0, D, np.nan)
+                c = [
+                    kappa / D,
+                    kappa * B[1] / D**2,
+                    kappa * (B[2] / D**2 + 2 * B[1] ** 2 / D**3),
+                    kappa * (B[3] / D**2 + 6 * B[1] * B[2] / D**3 + 6 * B[1] ** 3 / D**4),
+                ]
+                S = [Sj + cj[:, None] * wm for Sj, cj in zip(S, c)]
+            E = [p * v ** (j + 1) * ev for j in range(4)]
+            out = [
+                E[0] * S[0],
+                E[1] * S[0] + E[0] * S[1],
+                E[2] * S[0] + 2 * E[1] * S[1] + E[0] * S[2],
+                E[3] * S[0] + 3 * E[2] * S[1] + 3 * E[1] * S[2] + E[0] * S[3],
+            ]
+        cache.clear()
+        cache[key] = [o.reshape(s.shape + (v.size,)) for o in out]
+        return cache[key]
+
+    return tuple((lambda s, k=k: derivatives(s)[k]) for k in range(4))
 
 
 def equilibrium(cgf):

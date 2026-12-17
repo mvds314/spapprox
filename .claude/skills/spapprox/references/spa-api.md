@@ -434,6 +434,19 @@ returns $\hat P$ and $E[Y_j 1_{tail}]$ with amplitude $H_j=(g_j-\mu_j)A(s)$, $A$
 `d3K` and the fourth cumulant of $L$, no `d4K` tensor. Euler: $\sum_i w_i E_i = E[L \mid L
 \geq x]$ (to 1e-7 inside the window at order 2, from the difference quotient). Gamma plus
 normal: 1.7% -> 2e-4. `tests/test_es_contributions.py`, `examples/example_es_contributions.py`.
+The multivariate method calls the univariate one below with `self._tilted_mean(w)`.
+
+The univariate `UnivariateSaddlePointApprox.var_contributions(x, t, tilted_mean, order)` and
+`es_contributions(x, t, tilted_mean, tail, order, backend, delta, correction)` take the tilted
+means as callables, for models with no affordable joint cgf. `spa.creditrisk_plus_tilted_mean`
+(same arguments as `creditrisk_plus`) returns `(g, g', g'', g''')` per obligor, analytic,
+caching the last `s`. Lattice (`delta`): `_tilted_tail_expectation` uses the lattice amplitude,
+saddle point at `x` (first correction) or `x - delta/2` (second) for the upper tail. Gordy
+(`backend="Gordy"`, upper tail only, `Y_j >= 0`): `mu_j P~_j(L >= x) / P(L >= x)` with the cgf
+`K + log g_j - log mu_j` (`cgf_base._tilted_size_biased`; its support can start above `L`'s, at
+`v_j`), each root search warm-started from `L`'s saddle point; about 0.2 s per obligor.
+CreditRisk+ portfolio of `tests/test_creditrisk_plus.py`, 99% VaR, against an FFT: VaR 21% ->
+3.8%, ES Martin lattice 14% -> 1.9%, Gordy 4% -> 1.7%. `examples/example_creditrisk_plus.py`.
 
 ## Estimating equations
 
