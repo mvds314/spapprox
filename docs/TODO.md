@@ -1416,6 +1416,15 @@ where the approximation is undefined, now give NaN instead of garbage.
         2007; Kim and Kim 2015), first and second order: `var_contributions`
   - [x] ES contributions `E[X_i | L >= x]`, Kim and Kim (2015), (17), first and second order:
         `es_contributions`, see `docs/es_contributions_plan.md`
+  - [x] VaR and ES contributions in CreditRisk+ from tilted means:
+        `creditrisk_plus_tilted_mean`, univariate `var_contributions` / `es_contributions`,
+        lattice and `backend="Gordy"`
+  - [ ] the coherent lattice ES contribution, splitting the atom at the VaR as
+        `expected_shortfall(backend="Gordy", delta=...)` does: subtract
+        `E[X_i | L = v] (q - P(L < v))` from the numerator, so the contributions add up to it
+  - [ ] `es_contributions(backend="Gordy")` takes about 0.2 s per obligor and point on a
+        CreditRisk+ portfolio, nearly all in the root search on the slow compound cgf of `L`;
+        an analytic CreditRisk+ cgf (no `compound` layers) would speed up everything there
   - [ ] VaR contributions in a conditionally independent model (Vasicek, as in
         `examples/example_credit_portfolio_es.py`): average numerator and density over the
         factor, as the tail probabilities there

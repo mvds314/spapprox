@@ -313,3 +313,209 @@ def test_kwok_zheng_table_5_2():
     np.testing.assert_allclose(es, exact[:, 1], rtol=2e-4)
     np.testing.assert_allclose(var, [2080.75, 1428.64, 1126.03], rtol=1e-3)
     np.testing.assert_allclose(es, [2427.47, 1826.93, 1543.95], rtol=3e-3)
+
+
+# risk contributions
+
+
+def creditrisk_plus_contributions(exposures, pd, loadings, sector_var, size):
+    """
+    Exact probability function of the loss and ``E[L_i 1{L = l}]`` for every obligor ``i``,
+    shape ``(size, n)``: the pgf times ``v_i p_i z^{v_i} (w_i0 + sum_m w_im c_m(z))``, the
+    tilted-mean numerator of ``spa.creditrisk_plus_tilted_mean``, on the unit circle and an
+    inverse FFT.
+    """
+    v = np.asarray(exposures, dtype=int)
+    p = np.asarray(pd, dtype=float)
+    W = np.asarray(loadings, dtype=float).reshape(len(v), -1)
+    z = np.exp(-2j * np.pi * np.arange(size) / size)
+    zv = z[:, None] ** v[None, :]
+    w0 = 1 - W.sum(1)
+    logF = zv @ (w0 * p) - w0 @ p
+    S = np.broadcast_to(w0, zv.shape).astype(complex)
+    for m, s2 in enumerate(np.atleast_1d(sector_var)):
+        mu = W[:, m] @ p
+        Q = s2 * mu / (1 + s2 * mu)
+        Pm = zv @ (W[:, m] * p) / mu
+        logF = logF + (np.log1p(-Q) - np.log(1 - Q * Pm)) / s2
+        S = S + (Q / (s2 * mu) / (1 - Q * Pm))[:, None] * W[:, m]
+    F = np.exp(logF)
+    num = np.fft.ifft((v * p) * zv * S * F[:, None], axis=0).real
+    return np.fft.ifft(F).real, num
+
+
+def test_tilted_mean_derivatives():
+    v, p, W, var = portfolio()
+    cgf = spa.creditrisk_plus(v, p, W, var)
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var)
+    s = np.array([-0.5, 0.0, 0.05, 0.1])
+    for k, dk in enumerate([cgf.dK, cgf.d2K, cgf.d3K, cgf.d4K]):
+        assert tm[k](s).shape == (4, v.size)
+        np.testing.assert_allclose(tm[k](s).sum(axis=-1), dk(s), rtol=1e-10)
+    np.testing.assert_allclose(tm[0](0.0), v * p, rtol=1e-12)
+    h = 1e-5
+    for k in range(3):
+        diff = (tm[k](s + h) - tm[k](s - h)) / (2 * h)
+        np.testing.assert_allclose(diff, tm[k + 1](s), rtol=1e-6)
+    assert np.all(np.isnan(tm[0](5.0)))  # outside the domain
+
+
+def test_tilted_mean_poisson_sector():
+    """A sector without variance has c_m = 1: the same as an idiosyncratic loading."""
+    v, p = [1, 2, 3], [0.01, 0.02, 0.03]
+    a = spa.creditrisk_plus_tilted_mean(v, p, [[0.5], [0.2], [0.0]], [0.0])
+    b = spa.creditrisk_plus_tilted_mean(v, p)
+    s = np.array([-1.0, 0.3, 1.0])
+    for k in range(4):
+        np.testing.assert_allclose(a[k](s), b[k](s), rtol=1e-12)
+
+
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("tail", ["upper", "lower"])
+def test_own_tilted_mean_is_partial_expectation(order, tail):
+    """With g = K' itself, the contribution is E[X | X >= x], resp. <= x."""
+    approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3.0))
+    own = approx._own_tilted_mean
+    t = np.array([-0.8, -1e-3, 0.0, 0.2, 0.5])
+    c = approx.es_contributions(t=t, tilted_mean=own, tail=tail, order=order)
+    assert c.shape == (5, 1)
+    pe = approx.partial_expectation(t=t, tail=tail, order=order)
+    F = approx.cdf(t=t, order=order)
+    np.testing.assert_allclose(c[:, 0], pe / (1 - F if tail == "upper" else F), rtol=1e-10)
+    np.testing.assert_allclose(
+        approx.var_contributions(t=t, tilted_mean=own, order=order)[:, 0], approx.cgf.dK(t)
+    )
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_own_tilted_mean_gordy_is_gordy_es(order):
+    approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3.0))
+    q = np.array([0.9, 0.99])
+    var = approx.ppf(q, order=order)
+    c = approx.es_contributions(
+        x=var, tilted_mean=approx._own_tilted_mean, order=order, backend="Gordy"
+    )
+    np.testing.assert_allclose(
+        c[:, 0], approx.expected_shortfall(q, backend="Gordy", order=order), rtol=1e-6
+    )
+
+
+def test_creditrisk_plus_contributions():
+    """VaR and ES contributions at the 99% VaR of the 100 obligor portfolio against the FFT."""
+    v, p, W, var = portfolio()
+    pmf, num = creditrisk_plus_contributions(v, p, W, var, 2**12)
+    x = int(np.searchsorted(np.cumsum(pmf), 0.99))
+    approx = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(v, p, W, var))
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var)
+    var_exact = num[x] / pmf[x]
+    es_exact = num[x:].sum(axis=0) / pmf[x:].sum()
+
+    def err(c, exact):
+        return np.max(np.abs(c / exact - 1))
+
+    var_c = {o: approx.var_contributions(x=x, tilted_mean=tm, order=o) for o in (1, 2)}
+    assert err(var_c[1], var_exact) < 0.25  # 21%
+    assert err(var_c[2], var_exact) < 0.05  # 3.8%
+    np.testing.assert_allclose(var_c[2].sum(), x)
+    for corr in (1, 2):
+        es_c = {
+            o: approx.es_contributions(x=x, tilted_mean=tm, order=o, delta=1, correction=corr)
+            for o in (1, 2)
+        }
+        assert err(es_c[1], es_exact) < 0.16  # 14%
+        assert err(es_c[2], es_exact) < 0.025  # 1.8-1.9%
+        # Euler: the sum is the same formula with g = K'
+        own = approx.es_contributions(
+            x=x, tilted_mean=approx._own_tilted_mean, order=2, delta=1, correction=corr
+        )
+        np.testing.assert_allclose(es_c[2].sum(), own[0], rtol=1e-10)
+        np.testing.assert_allclose(es_c[2].sum(), es_exact.sum(), rtol=5e-3)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("order, bound", [(1, 0.045), (2, 0.02)])
+def test_creditrisk_plus_gordy_contributions(order, bound):
+    """Gordy's form at the 95% and 99% VaR: 3.5-4% (order 1), 1.7% (order 2)."""
+    v, p, W, var = portfolio()
+    pmf, num = creditrisk_plus_contributions(v, p, W, var, 2**12)
+    approx = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(v, p, W, var))
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var)
+    xs = np.array([np.searchsorted(np.cumsum(pmf), q) for q in (0.95, 0.99)])
+    exact = np.array([num[x:].sum(axis=0) / pmf[x:].sum() for x in xs])
+    c = approx.es_contributions(x=xs, tilted_mean=tm, order=order, backend="Gordy", delta=1)
+    assert c.shape == exact.shape
+    assert np.max(np.abs(c / exact - 1)) < bound
+
+
+def _bernoulli_pmf(p):
+    """Probability function of the number of defaults, adding one name at a time."""
+    f = np.zeros(len(p) + 1)
+    f[0] = 1
+    for pi in p:
+        f[1:] = f[1:] * (1 - pi) + f[:-1] * pi
+        f[0] *= 1 - pi
+    return f
+
+
+def _bernoulli_portfolio():
+    """
+    Twenty unit Bernoulli names and their exact ES contributions at x = 2, 4, 6:
+    E[X_i 1{L >= x}] = p_i P(L_{-i} >= x - 1).
+    """
+    p = np.linspace(0.005, 0.05, 20)
+    MCGF = spa.MultivariateCumulantGeneratingFunction
+    approx = spa.MultivariateSaddlePointApprox(
+        MCGF.from_univariate(*[spa.bernoulli(pi) for pi in p])
+    )
+    xs = np.array([2.0, 4.0, 6.0])
+    fL = _bernoulli_pmf(p)
+    exact = np.array(
+        [
+            [
+                p[i] * _bernoulli_pmf(np.delete(p, i))[int(x) - 1 :].sum() / fL[int(x) :].sum()
+                for i in range(20)
+            ]
+            for x in xs
+        ]
+    )
+    return approx, p, xs, exact
+
+
+@pytest.mark.parametrize("order, bound", [(1, 0.05), (2, 0.006)])
+def test_bernoulli_lattice_contributions(order, bound):
+    """The multivariate method with a lattice: 4.5% at order 1, 0.45% at order 2."""
+    approx, p, xs, exact = _bernoulli_portfolio()
+    c = approx.es_contributions(x=xs, order=order, delta=1)
+    assert np.max(np.abs(c / exact - 1)) < bound
+    # Below the support every tail probability is 1: the contributions are the means
+    np.testing.assert_allclose(
+        approx.es_contributions(x=0.0, order=order, delta=1, backend="Gordy"), p, rtol=1e-12
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("order", [1, 2])
+def test_bernoulli_lattice_contributions_gordy(order):
+    """Gordy's form: 1.5% at order 1, 1.8% at order 2."""
+    approx, p, xs, exact = _bernoulli_portfolio()
+    c = approx.es_contributions(x=xs, order=order, delta=1, backend="Gordy")
+    assert np.max(np.abs(c / exact - 1)) < 0.02
+
+
+def test_contributions_errors():
+    approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3.0))
+    own = approx._own_tilted_mean
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0)
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0, tilted_mean=own[:2], order=2)
+    with pytest.raises(ValueError):
+        approx.var_contributions(x=4.0, tilted_mean=[1, 2])
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0, tilted_mean=own, backend="Gordy", tail="lower")
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0, tilted_mean=own, backend="BW")
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0, tilted_mean=own, delta=-1)
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0, tilted_mean=own, correction=1)

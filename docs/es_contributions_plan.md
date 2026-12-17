@@ -1,6 +1,6 @@
 # Expected-shortfall contributions
 
-Status: PR 1 done, PR 2 in progress (see Outcome). Picks up two items of `docs/TODO.md`: the ES contributions
+Status: done (see Outcome). Picks up two items of `docs/TODO.md`: the ES contributions
 `E[X_i | L >= x]` of Kim and Kim (2015), (17), at first and second order, and the risk
 contributions in CreditRisk+ listed under "Later" in `docs/creditrisk_plus_plan.md`.
 
@@ -187,3 +187,37 @@ Two PRs, each in its own worktree, each bumping `pyproject.toml` and `CITATION.c
   tail: order 1 overstates its contribution by 9% (Martin's first-order ES overstates the
   total by 4%); order 2 is within 2% per loss and 1e-4 for the total. The NIG example of
   Kim and Kim, Section 5.1.2, is not reproduced: it needs an `nig` factory.
+
+### PR 2
+
+- `spa.creditrisk_plus_tilted_mean`, returning `g`, `g'`, `g''` and `g'''` (the last also
+  analytic, so the order-2 limit at `s = 0` and Gordy's third derivative need no differences).
+  Their sums equal `K'` to `K''''` of `creditrisk_plus` to 1e-10. The input checks of
+  `creditrisk_plus` moved to `_creditrisk_plus_inputs`, shared by both.
+- `UnivariateSaddlePointApprox.var_contributions` and `es_contributions` with a `tilted_mean`
+  argument; `MultivariateSaddlePointApprox.es_contributions` now calls the latter, and gained
+  `backend`, `delta` and `correction`.
+- Both lattice routes were built. On the 100-obligor portfolio of
+  `tests/test_creditrisk_plus.py`, at the 90%, 99% and 99.9% VaR, the largest relative error
+  over the obligors against the FFT:
+
+  | | order 1 | order 2 |
+  |---|---|---|
+  | VaR contributions | 21-33% | 4% (21% at 90%) |
+  | ES, continuous formulas | 15-17% | 2-7% |
+  | ES, lattice amplitude (`delta`) | 12-15% | 2-5% |
+  | ES, Gordy with `delta` | 4-5% | 2-3% |
+
+  The sums: Martin's add up exactly to its own `E[L | L >= x]`, which is within 1% of the
+  exact one at order 2. So Gordy wins at order 1, the lattice amplitude at order 2, and Gordy
+  costs about 0.2 s per obligor and point (nearly all in root searches on the compound cgf of
+  `L`) against about 1 s in total. For twenty unit Bernoulli names: Martin 4.5% -> 0.45%,
+  Gordy 1.5% -> 1.8%.
+- Under Gordy's tilt by obligor `j`, `L >= v_j`: its support starts above that of `L`, and
+  below it the tail probability is 1. Missing that made the root search fail.
+- With few expected defaults and unequal exposures (twelve obligors, mean loss 0.8) all
+  methods are off by 50-90%, as for the VaR contributions.
+- `examples/example_creditrisk_plus.py`: VaR and ES contributions of its 200 obligors at the 99%
+  VaR: order 1 16% / 12%, order 2 1.8% / 1.2%.
+- Not done, in `docs/TODO.md`: the coherent lattice ES contribution (splitting the atom at the
+  VaR), and a faster Gordy route.
