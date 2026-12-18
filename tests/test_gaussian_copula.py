@@ -194,3 +194,84 @@ def test_gaussian_copula_own_nodes():
     mix = MSA.from_gaussian_copula(v, p, W, nodes=(pts, np.ones(256)))
     assert len(mix.components) == 256
     np.testing.assert_allclose(mix.mean, v @ p, rtol=0.05)
+
+
+# batched saddle points and the expected shortfall of a lattice mixture
+
+
+@pytest.mark.parametrize("size_biased", [False, True])
+def test_batched_saddle_points(size_biased):
+    """The batched solver solves every component's equation, and the mixture falls back to the
+    components' own solvers only where it fails."""
+    v, p = np.arange(1.0, 9.0), np.full(8, 0.04)
+    mix = MSA.from_vasicek(v, p, 0.3, nodes=24)
+    if size_biased:
+        mix = mix._size_biased_mixture
+    x = np.array([0.5, 1.5, 4.0, 12.0, 30.0, 35.9, 40.0])
+    T = np.array(mix._component_saddle_points(x))
+    for c, t in zip(mix.components, T):
+        lo, hi = mix._support(c)
+        inside = (x > lo) & (x < hi)
+        assert np.all(np.isfinite(t[inside])) and np.all(np.isnan(t[~inside]))
+        np.testing.assert_allclose(c.cgf.dK(t[inside]), x[inside], rtol=0, atol=1e-9)
+    # each component's own solver gives the same saddle points
+    ref = np.array([c._dK_inv(x[2:4]) for c in mix.components], dtype=float)
+    np.testing.assert_allclose(T[:, 2:4], ref, rtol=1e-7, atol=1e-10)
+
+
+def test_batched_saddle_points_fall_back():
+    """Points the batched solver leaves unsolved go to the component's own solver."""
+    mix = MSA.from_vasicek(np.arange(1.0, 6.0), np.full(5, 0.05), 0.3, nodes=8)
+    x = np.array([2.0, 7.0])
+    ref = np.array(mix._component_saddle_points(x))
+    mix._batch_saddle_points = lambda pts: np.full((len(mix.components), pts.size), np.nan)
+    np.testing.assert_allclose(np.array(mix._component_saddle_points(x)), ref, rtol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        pytest.param(0.95, marks=pytest.mark.slow),
+        0.99,
+        pytest.param(0.999, marks=pytest.mark.slow),
+    ],
+)
+def test_gaussian_copula_expected_shortfall_lattice(two_factor, q):
+    """The coherent ES of the Gordy backend against the exact one on the same nodes (0.02% off
+    at order 2), and against the sum of the coherent contributions."""
+    mix, v, p, W, pmf, num, obligors = two_factor
+    var, es, _ = exact_coherent(pmf, num, q)
+    approx = mix.expected_shortfall(q, backend="Gordy", delta=1, order=2)
+    np.testing.assert_allclose(approx, es, rtol=5e-4)
+    np.testing.assert_allclose(mix.expected_shortfall(q, backend="Gordy", delta=1), es, rtol=2e-3)
+    contributions = mix.es_contributions(q=q, order=2, delta=1)
+    np.testing.assert_allclose(contributions.sum(), approx, rtol=5e-4)
+
+
+def test_mixture_expected_shortfall_gordy_continuous():
+    """For a continuous mixture the Gordy backend agrees with the Martin one and the exact ES,
+    also with an atom at a positive loss."""
+    comps, w = [spa.gamma(a=2.0, scale=1.0), spa.gamma(a=5.0, scale=2.0)], [0.5, 0.3]
+    mix = MSA(comps, w, atoms={0.0: 0.1, 3.0: 0.1})
+    q = np.array([0.9, 0.99])
+    gordy = mix.expected_shortfall(q, backend="Gordy", order=2)
+    martin = mix.expected_shortfall(q, order=2)
+    np.testing.assert_allclose(gordy, martin, rtol=2e-3)
+    xs = np.linspace(0, 120, 1_200_001)
+    dens = 0.5 * sps.gamma.pdf(xs, 2.0) + 0.3 * sps.gamma.pdf(xs, 5.0, scale=2.0)
+    F = np.cumsum(dens) * (xs[1] - xs[0]) + 0.1 + 0.1 * (xs >= 3)
+    for qq, g in zip(q, gordy):
+        k = int(np.searchsorted(F, qq))
+        tail = (xs[k:] * dens[k:]).sum() * (xs[1] - xs[0]) + 3 * 0.1 * (xs[k] < 3)
+        exact = (tail + xs[k] * (F[k] - qq)) / (1 - qq)
+        np.testing.assert_allclose(g, exact, rtol=5e-3)
+
+
+def test_mixture_expected_shortfall_errors():
+    mix = MSA.from_vasicek(np.ones(3), np.full(3, 0.1), 0.2, nodes=8)
+    with pytest.raises(ValueError):
+        mix.expected_shortfall(0.99, delta=1)  # delta needs backend="Gordy"
+    with pytest.raises(ValueError):
+        mix.expected_shortfall(0.01, backend="Gordy", tail="lower")
+    with pytest.raises(ValueError):
+        MSA([spa.norm(loc=-1.0)], [1.0]).expected_shortfall(0.9, backend="Gordy")

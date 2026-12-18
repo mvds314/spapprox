@@ -1437,8 +1437,10 @@ where the approximation is undefined, now give NaN instead of garbage.
   - [x] a `vasicek` factory for the mixture over the factor and its tilted means, and `q` for
         a lattice mixture: `MixtureSaddlePointApprox.from_vasicek`, `from_gaussian_copula`,
         `ppf(delta=...)`, see `docs/gaussian_copula_plan.md`
-  - [ ] a batched saddle point solver over the components of a Gaussian copula mixture
+  - [x] a batched saddle point solver over the components of a Gaussian copula mixture
         (shared exposures), and `MixtureSaddlePointApprox.expected_shortfall(delta=...)`
+        (`backend="Gordy"`), see the end of `docs/gaussian_copula_plan.md`. Left: batching the
+        components' `cdf` and `partial_expectation` themselves, now the larger cost
   - [x] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
         zero" warnings while it searches; quiet them as `util.root_with_fallback` does
   - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see

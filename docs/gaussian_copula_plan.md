@@ -79,7 +79,22 @@ uses `from_vasicek`.
   it within 0.03%. On the 40 obligor test portfolio the VaR contributions are 9-13% off, as the
   exact ones jitter between lattice points at small losses.
 - `examples/example_credit_portfolio_es.py` uses `from_vasicek`.
-- Not done: a batched saddle point solver over the components (all components of a Gaussian
-  copula mixture share their exposures, so one vectorized Newton iteration could serve all of
-  them); `expected_shortfall(delta=...)` of a mixture (the sum of the coherent contributions
-  gives it, with the Martin backend).
+- Later (PR after 96): a batched saddle point solver over the components,
+  `cgfs._bernoulli_portfolio_saddle_points`. All components share their exposures, so one
+  vectorized, bracketed Newton iteration solves all components at all points; the mixture
+  stores it as `_batch_saddle_points` and `_component_saddle_points` uses it, falling back to
+  a component's own solver where it fails. On 100 obligors and 392 two-factor nodes it solves
+  7840 saddle points from 0.001 to 299.99 in 0.7 s, against 206 s, with residuals of 3e-10
+  against 6e-7. A mixture `cdf` costs half as much (1.8 s to 0.95 s for 12 points), a lattice
+  `ppf` 38 s to 22 s, `es_contributions(q=...)` 22 s to 13 s: what is left is the
+  components' own `cdf` and `partial_expectation`, one component at a time. The supports of
+  the components are now exact (`_bernoulli_portfolio_support`), not estimated.
+- Later: `MixtureSaddlePointApprox.expected_shortfall(backend="Gordy", delta=...)`, the
+  coherent ES as `(mu P(L~ >= v) - v (q - P(L < v))) / (1 - q)`, with `L~` the size-biased
+  loss: the mixture of the size-biased components with weights `p_k mu_k / mu`
+  (`_size_biased_mixture`), solved by the same batched solver with `K~' = K' + K'' / K'`.
+  Without `delta` it is the continuous Gordy ES. On the 40 obligor test portfolio it is
+  within 0.03% of the exact coherent ES at order 2 (0.1% at order 1), and in the example it
+  equals the exact ES to three decimals. The size-biased support had to be exact: the
+  estimate from `K'` far to the left gives 0 / 0 for `K'' / K'`, so it put the lower bound at
+  minus infinity, and the components' own solvers then failed below the true bound.
