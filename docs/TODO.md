@@ -40,7 +40,9 @@
           Kim and Kim (2015, arXiv:1510.01858, (6)) state it, citing Broda and Paolella (2010);
           `test_partial_expectation_order2_equals_martin` pins this. Kwok and Zheng's (5.22b)
           itself we still have not seen
-    - [ ] check student t exmaple 3
+    - [x] check student t example 3: `MarginalSaddlePointApprox` (Daniels and Young, 1991)
+          reproduces Examples 2 and 3 and the closed form (32.36)-(32.37), see
+          `docs/marginal_spa_plan.md` and `examples/example_noncentral_t.py`
     - [x] Check the quadratic forms (in Gaussian variables): done, see `docs/quadratic_forms_plan.md`
     - [x] Reproduce risk factors example: `examples/example_expected_shortfall.py` (Figs.
           32.3-32.4)
@@ -1267,7 +1269,7 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           effect, Kuonen section 3.5.1 (`examples/example_test_no_effect.py`, on simulated
           data: his Great Barrier Reef subsample is not listed) and expected shortfall
           (`expected_shortfall`); open: section 3.5.2 (test for linearity)
-    - [ ] Imhof's exact method as a public function (now `tests/quadratic_form_data.py`)
+    - [x] Imhof's exact method as a public function: `spa.imhof_sf`
   - [x] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per
         resample count `r` of `x_j`), the plain saddle point approximation is unimodal. Use
@@ -1503,7 +1505,7 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
       variables and noncentral chi-squared: done), conditional distributions with more tail components
 - [ ] consider automatic differentiation instead of (or alongside) numdifftools/findiff for
       cgfs without analytic derivatives
-- [ ] features we have and they lack, worth highlighting in the README: estimating equations
+- [x] features we have and they lack, worth highlighting in the README: estimating equations
       and resampling (bootstraps, jackknife, permutation tests), the empirical cgf, cgf operators
       and `Domain` algebra, pandas round-trip
 - [x] mention the package in the README (section "Related software")
