@@ -39,11 +39,10 @@ References
 [2] Johnson, Kotz, Balakrishnan (1994) - Continuous Univariate Distributions
 """
 
-import functools
 import itertools
-import operator
 
 import numpy as np
+from scipy.optimize import brentq
 from scipy.special import expit, gammaln, log_expit, log_ndtr, logsumexp, softmax
 
 from .cgf_base import (
@@ -1824,10 +1823,12 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
     :math:`s_m^2=\sigma_m^2/\nu_m^2`. So :math:`L` is a sum of independent compound sums: the
     idiosyncratic part is compound Poisson with mean count :math:`\mu_0`, and sector :math:`m`
     is a compound negative binomial (a gamma mixed Poisson) with :math:`r=\alpha_m` and
-    :math:`p=1-Q_m`, both with the :func:`discrete` severity :math:`P_m`. This factory builds
-    :math:`L` that way with :func:`compound` and :func:`compound_poisson`; the domain of each
-    sector follows from :math:`Q_mP_m(e^t)<1`. A sector with :math:`\sigma_m^2=0` is
-    Poisson.
+    :math:`p=1-Q_m`, both with the :func:`discrete` severity :math:`P_m`. This factory
+    evaluates the logarithm of :math:`F(e^t)` and its first four derivatives in closed form,
+    from the sums :math:`\sum_iw_{im}p_iv_i^je^{tv_i}`, in one pass for all sectors: much
+    faster than the same sum built from :func:`compound` and :func:`compound_poisson`. The
+    domain is :math:`t<\min_mt_m`, with :math:`Q_mP_m(e^{t_m})=1`. A sector with
+    :math:`\sigma_m^2=0` is Poisson.
 
     With integer exposures, :math:`L` is a lattice variable with span
     :math:`\gcd(v_1,\ldots,v_n)`, which should be passed as ``delta`` to the lattice cdf. Its
@@ -1877,21 +1878,109 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
         Section 5.1.1
     """
     v, p, W, s2, w0 = _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean)
-
-    parts = []
-    for w, s2m in [(w0, 0.0)] + [(W[:, m], s2[m]) for m in range(W.shape[1])]:
-        mu = w @ p
+    if not np.any(p > 0):
+        raise ValueError("All default probabilities are zero")
+    # Column 0: the Poisson part, idiosyncratic plus sectors without variance; then one column
+    # w_im p_i per gamma sector, with b_m = Q_m / mu_m and alpha_m = 1 / s_m^2
+    poisson = w0 * p
+    cols, b, alpha, logc = [], [], [], []
+    for m in range(W.shape[1]):
+        a = W[:, m] * p
+        mu = a.sum()
         if not mu > 0:
             continue  # a sector without loading
-        severity = discrete(v, w * p / mu)
-        if s2m > 0:
-            Q = s2m * mu / (1 + s2m * mu)
-            parts.append(compound(negative_binomial(r=1 / s2m, p=1 - Q), severity))
+        if s2[m] > 0:
+            Q = s2[m] * mu / (1 + s2[m] * mu)
+            cols.append(a)
+            b.append(Q / mu)
+            alpha.append(1 / s2[m])
+            logc.append(np.log1p(-Q))
         else:
-            parts.append(compound_poisson(mu, severity))
-    if not parts:
-        raise ValueError("All default probabilities are zero")
-    return functools.reduce(operator.add, parts)
+            poisson = poisson + a
+    C = np.column_stack([poisson] + cols)
+    b, alpha, logc = np.array(b), np.array(alpha), np.array(logc)
+    terms = _creditrisk_plus_terms(v, C, b, alpha, logc)
+    # The domain: b_m A_m(t) < 1 for each gamma sector, with A_m(t) = sum_i w_im p_i e^{t v_i}
+    # increasing in t, so t < t_m with log A_m(t_m) = -log b_m
+    bounds = [_increasing_root(v, C[:, m + 1], -np.log(b[m])) for m in range(b.size)]
+    return UnivariateCumulantGeneratingFunction(
+        lambda t: terms(t)[0],
+        dK=lambda t: terms(t)[1],
+        d2K=lambda t: terms(t)[2],
+        d3K=lambda t: terms(t)[3],
+        d4K=lambda t: terms(t)[4],
+        domain=Domain(l=min(bounds)) if bounds else None,
+    )
+
+
+def _increasing_root(v, a, target):
+    r"""
+    The :math:`t>0` where :math:`\log\sum_ia_ie^{tv_i}=` ``target``, for :math:`v_i>0`,
+    :math:`a_i\geq 0` and a target above :math:`\log\sum_ia_i`, by bisection on a bracket
+    found by doubling.
+    """
+    loga = np.log(a, out=np.full(a.shape, -np.inf), where=a > 0)
+
+    def f(t):
+        return logsumexp(t * v + loga) - target
+
+    hi = 1.0
+    while f(hi) < 0:
+        hi *= 2
+    return float(brentq(f, 0.0, hi, xtol=1e-15, rtol=4 * np.finfo(float).eps))
+
+
+def _creditrisk_plus_terms(v, C, b, alpha, logc):
+    r"""
+    :math:`K` and its first four derivatives of the CreditRisk+ loss, see
+    :func:`creditrisk_plus`, as one function of ``t`` returning the list of five arrays; the
+    last ``t`` is cached, since the derivatives are usually wanted at the same points.
+
+    With :math:`A_m^{(j)}(t)=\sum_iC_{im}v_i^je^{tv_i}`, the Poisson part (column 0) is
+    :math:`A_0(t)-A_0(0)`, and gamma sector :math:`m` is
+    :math:`\alpha_m(\log(1-Q_m)-\log D_m)`, :math:`D_m=1-b_mA_m`, evaluated as
+    :math:`-\alpha_m\log(1-b_m(A_m(t)-A_m(0))/(1-Q_m))` for accuracy near :math:`t=0`. Its derivatives follow
+    from those of :math:`-\log D` with :math:`B_j=b_mA_m^{(j)}`:
+    :math:`B_1/D`, :math:`B_2/D+B_1^2/D^2`, :math:`B_3/D+3B_1B_2/D^2+2B_1^3/D^3` and
+    :math:`B_4/D+(4B_1B_3+3B_2^2)/D^2+12B_1^2B_2/D^3+6B_1^4/D^4`.
+    """
+    V = v[None, :] ** np.arange(5)[:, None]  # v_i^j, j = 0, ..., 4
+    cache = {}
+
+    def terms(t):
+        t = np.asarray(t, dtype=float)
+        key = (t.shape, t.tobytes())
+        if key in cache:
+            return cache[key]
+        flat = t.reshape(-1, 1)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            ev = np.exp(flat * v[None, :])
+            # A[j] has shape (n_t, 1 + n_sectors)
+            A = [(ev * V[j]) @ C for j in range(5)]
+            # A(t) - A(0) by expm1: K is exact near t = 0, where the difference would cancel
+            dA = np.expm1(flat * v[None, :]) @ C
+            out = [dA[:, 0]] + [A[j][:, 0] for j in range(1, 5)]
+            if b.size:
+                B = [A[j][:, 1:] * b for j in range(5)]
+                D = 1 - B[0]
+                D = np.where(D > 0, D, np.nan)
+                d = [
+                    # log(1 - Q) - log D = -log1p(-b (A - A(0)) / (1 - Q)), as b A(0) = Q
+                    -np.log1p(-dA[:, 1:] * b / np.exp(logc)),
+                    B[1] / D,
+                    B[2] / D + B[1] ** 2 / D**2,
+                    B[3] / D + 3 * B[1] * B[2] / D**2 + 2 * B[1] ** 3 / D**3,
+                    B[4] / D
+                    + (4 * B[1] * B[3] + 3 * B[2] ** 2) / D**2
+                    + 12 * B[1] ** 2 * B[2] / D**3
+                    + 6 * B[1] ** 4 / D**4,
+                ]
+                out = [o + dj @ alpha for o, dj in zip(out, d)]
+        cache.clear()
+        cache[key] = [o.reshape(t.shape) for o in out]
+        return cache[key]
+
+    return terms
 
 
 def _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean):

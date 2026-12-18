@@ -236,11 +236,14 @@ derivatives are analytic, so nothing is differentiated numerically.
   `dK`..`d3K` from `K`..`d4K`, `d4K` numerical; the domain of `K`; raises for `dK0 <= 0`.
 - `discrete(values, probs)`: tilted moments like `univariate_empirical` (both call
   `cgfs._weighted_discrete`, standardized with the weighted mean and sd), exact `d4K`.
-- `creditrisk_plus(exposures, pd, loadings, sector_var, sector_mean=1)`: sum of
-  `compound_poisson(mu_0, discrete)` (idiosyncratic) and per sector
-  `compound(negative_binomial(1/s2, 1 - Q), discrete)`, `Q = s2 mu / (1 + s2 mu)`,
-  `s2 = var / mean^2`. Lattice span `gcd(exposures)`. FFT reference in
-  `tests/test_creditrisk_plus.py`.
+- `creditrisk_plus(exposures, pd, loadings, sector_var, sector_mean=1)`: mathematically the sum
+  of `compound_poisson(mu_0, discrete)` (idiosyncratic plus zero-variance sectors) and per
+  sector `compound(negative_binomial(1/s2, 1 - Q), discrete)`, `Q = s2 mu / (1 + s2 mu)`,
+  `s2 = var / mean^2`, but evaluated in closed form by `cgfs._creditrisk_plus_terms` (K..d4K
+  in one pass from the matrix `sum_i C_im v_i^j e^{t v_i}`, last `t` cached; `expm1`/`log1p`
+  so `K(0) = 0` exactly), about 7x faster than the compound layers. Domain `t < min_m t_m`,
+  `Q_m P_m(e^{t_m}) = 1` (`cgfs._increasing_root`, brentq on a logsumexp). Lattice span
+  `gcd(exposures)`. FFT reference and the compound-sum check in `tests/test_creditrisk_plus.py`.
 - `equilibrium(cgf)` (`_equilibrium`, `_equilibrium_terms`): cgf of the integrated tail
   distribution, `log((M(t) - 1) / t) - log mu`. With `r_k = g^(k) / g`, `g = (M - 1) / t`,
   the derivatives are the cumulants of the "moments" `r_k`. For `|t| >= h` the recursion

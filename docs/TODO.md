@@ -1422,9 +1422,10 @@ where the approximation is undefined, now give NaN instead of garbage.
   - [x] the coherent lattice ES contribution, splitting the atom at the VaR as
         `expected_shortfall(backend="Gordy", delta=...)` does: `es_contributions(q=...)`, see
         the end of `docs/es_contributions_plan.md`
-  - [ ] `es_contributions(backend="Gordy")` takes about 0.2 s per obligor and point on a
-        CreditRisk+ portfolio, nearly all in the root search on the slow compound cgf of `L`;
-        an analytic CreditRisk+ cgf (no `compound` layers) would speed up everything there
+  - [x] `es_contributions(backend="Gordy")` took about 0.2 s per obligor and point on a
+        CreditRisk+ portfolio: `creditrisk_plus` is now a closed form, 35 ms per obligor, see
+        the end of `docs/creditrisk_plus_plan.md`. What is left is generic overhead (the cgf
+        wrappers, the tilted means of all obligors evaluated for each one)
   - [ ] VaR contributions in a conditionally independent model (Vasicek, as in
         `examples/example_credit_portfolio_es.py`): average numerator and density over the
         factor, as the tail probabilities there
