@@ -1419,9 +1419,9 @@ where the approximation is undefined, now give NaN instead of garbage.
   - [x] VaR and ES contributions in CreditRisk+ from tilted means:
         `creditrisk_plus_tilted_mean`, univariate `var_contributions` / `es_contributions`,
         lattice and `backend="Gordy"`
-  - [ ] the coherent lattice ES contribution, splitting the atom at the VaR as
-        `expected_shortfall(backend="Gordy", delta=...)` does: subtract
-        `E[X_i | L = v] (q - P(L < v))` from the numerator, so the contributions add up to it
+  - [x] the coherent lattice ES contribution, splitting the atom at the VaR as
+        `expected_shortfall(backend="Gordy", delta=...)` does: `es_contributions(q=...)`, see
+        the end of `docs/es_contributions_plan.md`
   - [ ] `es_contributions(backend="Gordy")` takes about 0.2 s per obligor and point on a
         CreditRisk+ portfolio, nearly all in the root search on the slow compound cgf of `L`;
         an analytic CreditRisk+ cgf (no `compound` layers) would speed up everything there

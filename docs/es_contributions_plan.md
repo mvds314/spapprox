@@ -219,5 +219,10 @@ Two PRs, each in its own worktree, each bumping `pyproject.toml` and `CITATION.c
   methods are off by 50-90%, as for the VaR contributions.
 - `examples/example_creditrisk_plus.py`: VaR and ES contributions of its 200 obligors at the 99%
   VaR: order 1 16% / 12%, order 2 1.8% / 1.2%.
-- Not done, in `docs/TODO.md`: the coherent lattice ES contribution (splitting the atom at the
-  VaR), and a faster Gordy route.
+- Not done, in `docs/TODO.md`: a faster Gordy route.
+- Later: the coherent lattice ES contribution, `es_contributions(q=...)`: at the lattice VaR
+  `v = ppf(q)` it subtracts `E[Y_j | L = v] (q - P(L < v))` (from `var_contributions` at the same
+  order) from the numerator and divides by `1 - q`. CreditRisk+ portfolio, 95% and 99%, against
+  the FFT: order 1 9.5-13%, order 2 2-3.6%, Gordy 1.6-2.1%; twenty Bernoulli names 8% and 1.1%.
+  With Martin the contributions add up exactly to the coherent ES with the Martin tail
+  expectation; with Gordy to within 0.5% of `expected_shortfall(backend="Gordy", delta=...)`.
