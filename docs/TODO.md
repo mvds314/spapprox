@@ -1510,8 +1510,12 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
       times faster over a curve and as accurate or more at the same order; with numerical
       ones our multivariate cdfs take 13-195 s per point and return NaN at 6 of 27 points.
       Follow-ups:
-  - [ ] an upper tail for the univariate cdf (`tail="upper"` or `sf`): `1 - cdf` returns 0
-        below about 1e-16, where theirs stays accurate to 1e-40; also for `ppf`
+  - [x] an upper tail for the univariate cdf (`tail="upper"` or `sf`): `1 - cdf` returns 0
+        below about 1e-16, where theirs stays accurate to 1e-40; also for `ppf`. Done:
+        `cdf(x, tail="upper")` computes `Phi(-w) - phi(w) (1/w - 1/u)` (BN, order 2, lattice
+        alike), and `ppf(q, tail="upper")` solves `log P(X > x) = log q`. Order 2 is within
+        0.06% of a gamma's tail at 1e-100. `tests/test_upper_tail.py`. Not done: the upper
+        tail of `MixtureSaddlePointApprox.cdf`
   - [ ] the `KL` bivariate backend takes 1.2 s per point in the tails of the common component
         model, against 0.03 s for `Kolassa`, and is less accurate there at low correlation
   - [ ] a second-order orthant probability: their order 2 is 10-500 times more accurate at
