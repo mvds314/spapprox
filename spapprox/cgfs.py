@@ -1803,7 +1803,9 @@ def compound_poisson(mu, severity, given_positive=False):
     return _compound(poisson(mu), severity, given_positive=given_positive, p0=p0)
 
 
-def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1):
+def creditrisk_plus(
+    exposures, pd, loadings=None, sector_var=None, sector_mean=1, background_var=0.0
+):
     r"""
     Cumulant generating function of the portfolio loss in the CreditRisk+ model.
 
@@ -1851,6 +1853,9 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
     sector_mean : array_like, optional
         The means :math:`\nu_m>0` of the sector factors, a scalar or shape ``(M,)``. Default
         1. Only the relative variance :math:`\sigma_m^2/\nu_m^2` matters.
+    background_var : float, optional
+        The variance :math:`\sigma_0^2\geq0` of the common background factor, see above.
+        Default 0: independent sectors.
 
     Returns
     -------
@@ -1870,19 +1875,81 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
     >>> round(float(cgf.d2K0), 6)  # sum_i v_i^2 p_i + s^2 (sum_i w_i v_i p_i)^2
     0.3698
 
+    **Correlated sectors.** With ``background_var`` :math:`\sigma_0^2>0` the sector factors
+    share a common gamma factor :math:`Y` with mean 1 and variance :math:`\sigma_0^2`: given
+    :math:`Y`, the relative sector factors :math:`S_m=X_m/\nu_m` are independent gamma
+    variables with mean :math:`Y` and variance :math:`s_m^2Y` (a sector with :math:`s_m^2=0`
+    is :math:`S_m=Y`), and the idiosyncratic part stays independent of :math:`Y`. Then
+    :math:`\operatorname{Var}S_m=s_m^2+\sigma_0^2` and
+    :math:`\operatorname{Cov}(S_k,S_m)=\sigma_0^2`, the same for every pair of sectors.
+    Given :math:`Y=y` the sector part of the cgf is :math:`y\Lambda(t)`, with
+
+    .. math::
+        \Lambda(t) = -\sum_m\frac{1}{s_m^2}\log\big(1-s_m^2\mu_m(P_m(e^t)-1)\big),
+
+    the sector part of the model without background factor, so
+
+    .. math::
+        K(t) = \mu_0(P_0(e^t)-1) - \frac{1}{\sigma_0^2}\log\big(1-\sigma_0^2\Lambda(t)\big),
+
+    finite where also :math:`\sigma_0^2\Lambda(t)<1`. This is a compound gamma model in the
+    sense of Giese (2003), who introduced sector correlation in CreditRisk+ through a common
+    gamma variable; the definition here is the one stated above, which has not been checked
+    against Giese's article. Note that ``sector_var`` is then the variance given :math:`Y`.
+    Correlations that differ between pairs of sectors can be built with the standard model
+    instead: load obligors on a shared sector next to their own.
+
     References
     ----------
     [1] Credit Suisse First Boston (1997) - CreditRisk+: A credit risk management framework
     [2] Gordy (2002) - Saddlepoint approximation of CreditRisk+. Journal of Banking & Finance
     [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
         Section 5.1.1
+    [4] Giese (2003) - Enhancing CreditRisk+. Risk 16(4), 73-77
     """
     v, p, W, s2, w0 = _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean)
+    s0 = _check_background_var(background_var)
     if not np.any(p > 0):
         raise ValueError("All default probabilities are zero")
-    # Column 0: the Poisson part, idiosyncratic plus sectors without variance; then one column
-    # w_im p_i per gamma sector, with b_m = Q_m / mu_m and alpha_m = 1 / s_m^2
-    poisson = w0 * p
+    C, b, alpha, logc = _creditrisk_plus_columns(p, W, s2, w0, s0)
+    terms = _creditrisk_plus_terms(v, C, b, alpha, logc, s0)
+    # The domain: b_m A_m(t) < 1 for each gamma sector, with A_m(t) = sum_i w_im p_i e^{t v_i}
+    # increasing in t, so t < t_m with log A_m(t_m) = -log b_m; with a background factor also
+    # s0 Lambda(t) < 1, Lambda increasing from 0
+    bounds = [_increasing_root(v, C[:, m + 2], -np.log(b[m])) for m in range(b.size)]
+    if s0 > 0 and np.any(C[:, 1:] > 0):
+        hi = min(bounds) * (1 - 1e-12) if bounds else 1.0
+        if not bounds:
+            while s0 * terms(hi)[5] < 1:
+                hi *= 2
+        if s0 * terms(hi)[5] > 1 or not np.isfinite(terms(hi)[5]):
+            bounds.append(brentq(lambda t: s0 * terms(t)[5] - 1, 0.0, hi, xtol=1e-15))
+    return UnivariateCumulantGeneratingFunction(
+        lambda t: terms(t)[0],
+        dK=lambda t: terms(t)[1],
+        d2K=lambda t: terms(t)[2],
+        d3K=lambda t: terms(t)[3],
+        d4K=lambda t: terms(t)[4],
+        domain=Domain(l=min(bounds)) if bounds else None,
+    )
+
+
+def _check_background_var(background_var):
+    s0 = float(background_var)
+    if not (np.isfinite(s0) and s0 >= 0):
+        raise ValueError("background_var should be nonnegative")
+    return s0
+
+
+def _creditrisk_plus_columns(p, W, s2, w0, s0):
+    r"""
+    The weight columns of :func:`_creditrisk_plus_terms`: column 0 the Poisson part outside the
+    background factor (idiosyncratic, plus the sectors without variance if ``s0 == 0``),
+    column 1 the sectors without variance tied to the background factor (zero if ``s0 == 0``),
+    then one column :math:`w_{im}p_i` per gamma sector, with :math:`b_m=Q_m/\mu_m`,
+    :math:`\alpha_m=1/s_m^2` and :math:`\log(1-Q_m)`.
+    """
+    poisson, tied = w0 * p, np.zeros(p.shape)
     cols, b, alpha, logc = [], [], [], []
     for m in range(W.shape[1]):
         a = W[:, m] * p
@@ -1895,22 +1962,25 @@ def creditrisk_plus(exposures, pd, loadings=None, sector_var=None, sector_mean=1
             b.append(Q / mu)
             alpha.append(1 / s2[m])
             logc.append(np.log1p(-Q))
+        elif s0 > 0:
+            tied = tied + a
         else:
             poisson = poisson + a
-    C = np.column_stack([poisson] + cols)
-    b, alpha, logc = np.array(b), np.array(alpha), np.array(logc)
-    terms = _creditrisk_plus_terms(v, C, b, alpha, logc)
-    # The domain: b_m A_m(t) < 1 for each gamma sector, with A_m(t) = sum_i w_im p_i e^{t v_i}
-    # increasing in t, so t < t_m with log A_m(t_m) = -log b_m
-    bounds = [_increasing_root(v, C[:, m + 1], -np.log(b[m])) for m in range(b.size)]
-    return UnivariateCumulantGeneratingFunction(
-        lambda t: terms(t)[0],
-        dK=lambda t: terms(t)[1],
-        d2K=lambda t: terms(t)[2],
-        d3K=lambda t: terms(t)[3],
-        d4K=lambda t: terms(t)[4],
-        domain=Domain(l=min(bounds)) if bounds else None,
-    )
+    C = np.column_stack([poisson, tied] + cols)
+    return C, np.array(b), np.array(alpha), np.array(logc)
+
+
+def _background_derivatives(lam, s0):
+    r"""
+    :math:`G^{(j)}(\lambda)`, :math:`j=0,\ldots,4`, of
+    :math:`G(\lambda)=-\log(1-\sigma_0^2\lambda)/\sigma_0^2`: :math:`1/E`,
+    :math:`\sigma_0^2/E^2`, :math:`2\sigma_0^4/E^3`, :math:`6\sigma_0^6/E^4` with
+    :math:`E=1-\sigma_0^2\lambda`; NaN where :math:`E\leq0`.
+    """
+    E = 1 - s0 * lam
+    E = np.where(E > 0, E, np.nan)
+    G0 = -np.log1p(np.where(E > 0, -s0 * lam, np.nan)) / s0  # log1p: exact for small s0
+    return [G0, 1 / E, s0 / E**2, 2 * s0**2 / E**3, 6 * s0**3 / E**4]
 
 
 def _increasing_root(v, a, target):
@@ -1930,7 +2000,7 @@ def _increasing_root(v, a, target):
     return float(brentq(f, 0.0, hi, xtol=1e-15, rtol=4 * np.finfo(float).eps))
 
 
-def _creditrisk_plus_terms(v, C, b, alpha, logc):
+def _creditrisk_plus_terms(v, C, b, alpha, logc, s0=0.0):
     r"""
     :math:`K` and its first four derivatives of the CreditRisk+ loss, see
     :func:`creditrisk_plus`, as one function of ``t`` returning the list of five arrays; the
@@ -1942,7 +2012,13 @@ def _creditrisk_plus_terms(v, C, b, alpha, logc):
     :math:`-\alpha_m\log(1-b_m(A_m(t)-A_m(0))/(1-Q_m))` for accuracy near :math:`t=0`. Its derivatives follow
     from those of :math:`-\log D` with :math:`B_j=b_mA_m^{(j)}`:
     :math:`B_1/D`, :math:`B_2/D+B_1^2/D^2`, :math:`B_3/D+3B_1B_2/D^2+2B_1^3/D^3` and
-    :math:`B_4/D+(4B_1B_3+3B_2^2)/D^2+12B_1^2B_2/D^3+6B_1^4/D^4`.
+    :math:`B_4/D+(4B_1B_3+3B_2^2)/D^2+12B_1^2B_2/D^3+6B_1^4/D^4`. Column 1 (sectors without
+    variance tied to the background factor) adds :math:`A_1(t)-A_1(0)` to :math:`\Lambda`.
+
+    The sector part is :math:`\Lambda(t)` and its derivatives; with a background factor
+    (``s0`` :math:`=\sigma_0^2>0`) it enters as :math:`G(\Lambda)`, see
+    :func:`_background_derivatives`, by Faa di Bruno. The list holds :math:`K` to
+    :math:`K^{(4)}` and then :math:`\Lambda`.
     """
     V = v[None, :] ** np.arange(5)[:, None]  # v_i^j, j = 0, ..., 4
     cache = {}
@@ -1955,18 +2031,19 @@ def _creditrisk_plus_terms(v, C, b, alpha, logc):
         flat = t.reshape(-1, 1)
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             ev = np.exp(flat * v[None, :])
-            # A[j] has shape (n_t, 1 + n_sectors)
+            # A[j] has shape (n_t, 2 + n_sectors)
             A = [(ev * V[j]) @ C for j in range(5)]
             # A(t) - A(0) by expm1: K is exact near t = 0, where the difference would cancel
             dA = np.expm1(flat * v[None, :]) @ C
             out = [dA[:, 0]] + [A[j][:, 0] for j in range(1, 5)]
+            lam = [dA[:, 1]] + [A[j][:, 1] for j in range(1, 5)]
             if b.size:
-                B = [A[j][:, 1:] * b for j in range(5)]
+                B = [A[j][:, 2:] * b for j in range(5)]
                 D = 1 - B[0]
                 D = np.where(D > 0, D, np.nan)
                 d = [
                     # log(1 - Q) - log D = -log1p(-b (A - A(0)) / (1 - Q)), as b A(0) = Q
-                    -np.log1p(-dA[:, 1:] * b / np.exp(logc)),
+                    -np.log1p(-dA[:, 2:] * b / np.exp(logc)),
                     B[1] / D,
                     B[2] / D + B[1] ** 2 / D**2,
                     B[3] / D + 3 * B[1] * B[2] / D**2 + 2 * B[1] ** 3 / D**3,
@@ -1975,9 +2052,25 @@ def _creditrisk_plus_terms(v, C, b, alpha, logc):
                     + 12 * B[1] ** 2 * B[2] / D**3
                     + 6 * B[1] ** 4 / D**4,
                 ]
-                out = [o + dj @ alpha for o, dj in zip(out, d)]
+                lam = [lj + dj @ alpha for lj, dj in zip(lam, d)]
+            if s0 > 0:
+                G = _background_derivatives(lam[0], s0)
+                L1, L2, L3, L4 = lam[1:]
+                sector = [
+                    G[0],
+                    G[1] * L1,
+                    G[2] * L1**2 + G[1] * L2,
+                    G[3] * L1**3 + 3 * G[2] * L1 * L2 + G[1] * L3,
+                    G[4] * L1**4
+                    + 6 * G[3] * L1**2 * L2
+                    + G[2] * (3 * L2**2 + 4 * L1 * L3)
+                    + G[1] * L4,
+                ]
+            else:
+                sector = lam
+            out = [o + sj for o, sj in zip(out, sector)]
         cache.clear()
-        cache[key] = [o.reshape(t.shape) for o in out]
+        cache[key] = [o.reshape(t.shape) for o in out + [lam[0]]]
         return cache[key]
 
     return terms
@@ -2022,7 +2115,9 @@ def _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean):
     return v, p, W, s2, w0
 
 
-def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, sector_mean=1):
+def creditrisk_plus_tilted_mean(
+    exposures, pd, loadings=None, sector_var=None, sector_mean=1, background_var=0.0
+):
     r"""
     Tilted means of the obligor losses in the CreditRisk+ model, for their risk contributions.
 
@@ -2035,7 +2130,9 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
         c_m(s) = \frac{Q_m}{s_m^2\mu_m\big(1-Q_mP_m(e^s)\big)},
 
     the derivative of :math:`K_L` in the exposure of obligor :math:`i`, with :math:`c_m=1`
-    for a sector without variance. So :math:`g_i(0)=v_ip_i=\mathbb{E}[L_i]` and
+    for a sector without variance. With a background factor (``background_var``
+    :math:`\sigma_0^2>0`, see :func:`creditrisk_plus`) the sector terms are multiplied by
+    :math:`H(s)=1/(1-\sigma_0^2\Lambda(s))`. So :math:`g_i(0)=v_ip_i=\mathbb{E}[L_i]` and
     :math:`\sum_ig_i=K_L'`. The derivatives in :math:`s` are explicit as well. The result
     goes with :meth:`UnivariateSaddlePointApprox.var_contributions` and
     :meth:`UnivariateSaddlePointApprox.es_contributions` of the approximation of
@@ -2045,7 +2142,7 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
 
     Parameters
     ----------
-    exposures, pd, loadings, sector_var, sector_mean
+    exposures, pd, loadings, sector_var, sector_mean, background_var
         As for :func:`creditrisk_plus`.
 
     Returns
@@ -2074,6 +2171,15 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
         Section 5.2.2
     """
     v, p, W, s2, w0 = _creditrisk_plus_inputs(exposures, pd, loadings, sector_var, sector_mean)
+    s0 = _check_background_var(background_var)
+    # With a background factor, the sector part (const_r and the gamma sectors) is multiplied by
+    # H(s) = G'(Lambda(s)); Lambda and its derivatives are the cgf terms without column 0
+    const_r = np.zeros(v.shape)
+    lam_terms = None
+    if s0 > 0:
+        C, b, alpha, logc = _creditrisk_plus_columns(p, W, s2, w0, s0)
+        C[:, 0] = 0
+        lam_terms = _creditrisk_plus_terms(v, C, b, alpha, logc, 0.0)
     const = w0.copy()
     sectors = []
     for m in range(W.shape[1]):
@@ -2083,6 +2189,8 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
         if s2[m] > 0:
             Q = s2[m] * mu / (1 + s2[m] * mu)
             sectors.append((W[:, m] * p / mu, Q, Q / (s2[m] * mu), W[:, m]))
+        elif s0 > 0:
+            const_r = const_r + W[:, m]  # Poisson sector tied to the background: c_m = 1
         else:
             const = const + W[:, m]  # Poisson sector: c_m = 1
 
@@ -2096,7 +2204,7 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
         flat = s.reshape(-1)[:, None]
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             ev = np.exp(flat * v[None, :])
-            S = [np.broadcast_to(const, ev.shape).astype(float)] + [np.zeros(ev.shape)] * 3
+            R = [np.broadcast_to(const_r, ev.shape).astype(float)] + [np.zeros(ev.shape)] * 3
             for q, Q, kappa, wm in sectors:
                 B = [Q * ((ev * v**j) @ q) for j in range(4)]
                 D = 1 - B[0]
@@ -2107,7 +2215,25 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
                     kappa * (B[2] / D**2 + 2 * B[1] ** 2 / D**3),
                     kappa * (B[3] / D**2 + 6 * B[1] * B[2] / D**3 + 6 * B[1] ** 3 / D**4),
                 ]
-                S = [Sj + cj[:, None] * wm for Sj, cj in zip(S, c)]
+                R = [Rj + cj[:, None] * wm for Rj, cj in zip(R, c)]
+            if lam_terms is None:
+                H = [np.ones(flat.shape), *(np.zeros(flat.shape) for _ in range(3))]
+            else:
+                L = [np.asarray(x).reshape(-1, 1) for x in lam_terms(flat[:, 0])[:4]]
+                G = _background_derivatives(L[0], s0)
+                H = [
+                    G[1],
+                    G[2] * L[1],
+                    G[3] * L[1] ** 2 + G[2] * L[2],
+                    G[4] * L[1] ** 3 + 3 * G[3] * L[1] * L[2] + G[2] * L[3],
+                ]
+            # S = const + H R, by Leibniz
+            S = [
+                const + H[0] * R[0],
+                H[1] * R[0] + H[0] * R[1],
+                H[2] * R[0] + 2 * H[1] * R[1] + H[0] * R[2],
+                H[3] * R[0] + 3 * H[2] * R[1] + 3 * H[1] * R[2] + H[0] * R[3],
+            ]
             E = [p * v ** (j + 1) * ev for j in range(4)]
             out = [
                 E[0] * S[0],

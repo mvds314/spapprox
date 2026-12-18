@@ -138,7 +138,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   number of times the outlier is resampled, so the bumps of the distribution survive.
 - **Credit risk:** `creditrisk_plus` gives the cgf of the portfolio loss in the CreditRisk+
   model, a sum of compound Poisson and compound negative binomial sums with `discrete`
-  severities. `expected_shortfall(backend="Gordy")` turns the expected shortfall of a
+  severities, optionally with sectors correlated through a common gamma factor
+  (`background_var`). `expected_shortfall(backend="Gordy")` turns the expected shortfall of a
   nonnegative loss into a tail probability of the size-biased loss (`size_biased`), which also
   gives the coherent expected shortfall of a lattice loss (`delta=1`).
   `MixtureSaddlePointApprox.from_gaussian_copula` and `from_vasicek` give the loss in the

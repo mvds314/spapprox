@@ -63,7 +63,7 @@
     - [x] copulas (Kwok and Zheng, chapter 5): the Gaussian copula default model of Section
           5.1.2, `MixtureSaddlePointApprox.from_gaussian_copula`, see
           `docs/gaussian_copula_plan.md` and `examples/example_gaussian_copula.py`
-    - [ ] risk contributions in CreditRisk+ (Kwok and Zheng 5.2.2; Gordy 2002), compound gamma
+    - [x] risk contributions in CreditRisk+ (Kwok and Zheng 5.2.2; Gordy 2002), compound gamma
           sector factors and sector correlation, see "Later" in `docs/creditrisk_plus_plan.md`
   - [x] Work on distributions of quotients: `RatioSaddlePointApprox` and ratios of quadratic
         forms (`multivariate_quadratic_form`), see `docs/ratio_plan.md` and
