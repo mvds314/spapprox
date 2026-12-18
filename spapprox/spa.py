@@ -1934,8 +1934,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             ts = sign * 2.0**k
         else:
             ts = t_bound * (1 - 2.0 ** (-k))
-        # Near a finite bound, t no longer moves in floating point
-        ts = ts[: np.argmax(np.diff(ts) == 0) + 1] if np.any(np.diff(ts) == 0) else ts
+            # Within about 1e-12 of a finite bound, K'(t) is rounding noise: where the cgf
+            # diverges there, its last values can stall and look converged, depending on
+            # the machine's rounding (e.g. 1 - b A(t) in CreditRisk+). So stop before.
+            ts = ts[np.abs(t_bound - ts) > 1e-12 * max(abs(t_bound), np.finfo(float).tiny)]
         with np.errstate(all="ignore"):
             xs = np.asarray(self.cgf.dK(ts), dtype=float)
             sd = float(np.sqrt(self.cgf.d2K0))

@@ -2419,3 +2419,23 @@ def test_vector_estimating_equation_regression_dirichlet():
     for i in range(2):
         assert np.allclose(ee.marginal_ppf(i, q), np.quantile(est[:, i], q), atol=0.03)
     assert np.allclose(ee.mean(), est.mean(axis=0), atol=0.02)
+
+
+def test_support_ignores_rounding_plateau_at_domain_bound():
+    """
+    A cgf that diverges at a finite domain bound, but whose K' stalls at rounding level next
+    to it, as CreditRisk+ did on some machines: the support is still unbounded.
+    """
+    bound = 0.05
+
+    def dK(t):
+        gap = np.maximum(bound - np.asarray(t, dtype=float), 1e-14 * bound)  # the plateau
+        return 1 / gap - 1 / bound
+
+    cgf = UnivariateCumulantGeneratingFunction(
+        lambda t: -np.log1p(-np.asarray(t, dtype=float) / bound) - np.asarray(t) / bound,
+        dK=dK,
+        d2K=lambda t: 1 / (bound - np.asarray(t, dtype=float)) ** 2,
+        domain=Domain(l=bound),
+    )
+    assert UnivariateSaddlePointApprox(cgf).support()[1] == np.inf
