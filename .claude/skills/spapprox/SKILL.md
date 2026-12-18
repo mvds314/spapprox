@@ -267,7 +267,8 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   a weighted chi-square sum.
 - `MixtureSaddlePointApprox(components, weights, atoms=None)` -- mixes the approximations of
   components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
-  `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche), and
+  `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche; `backend="Gordy"`
+  with `delta` for the coherent lattice ES), and
   `var_contributions` / `es_contributions` with one tilted-mean list per component (e.g. the
   Vasicek model over its factor nodes; no atoms). `from_gaussian_copula(exposures, pd,
   loadings, factor_corr, nodes)` / `from_vasicek(exposures, pd, rho)` build credit portfolio
