@@ -171,3 +171,9 @@ Corrections to the plan above:
   0.9-1.4% high (order 2: 0.1-0.8%), while the continuous BW and order-2 Martin ES are within
   0.3% there. On a Poisson, Gordy's lattice ES is within 5e-4 (order 2: 5e-5).
 - Not done: the Panjer failure mode in the example (optional in step 5).
+- Later: `creditrisk_plus` no longer builds `compound` layers. It evaluates `log F(e^t)` and its
+  first four derivatives in closed form, from the sums `sum_i w_im p_i v_i^j e^{t v_i}`, for all
+  sectors in one matrix product, and caches the last `t`. It equals the compound sum to 1e-12
+  (`test_creditrisk_plus_is_sum_of_compounds`). `es_contributions(backend="Gordy")` on the
+  100 obligor test portfolio fell from 25 s to 3.5 s per point, and
+  `examples/example_creditrisk_plus.py` from 31 s to 9 s, with the same output.
