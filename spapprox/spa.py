@@ -1819,23 +1819,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             if delta is not None:
                 lattice.update(delta=delta, correction=correction)
             x = np.atleast_1d(np.asarray(self.ppf(levels, **lattice), dtype=float))
-        if backend == "Gordy":
-            x = self.cgf.dK(np.asarray(t, dtype=float)) if x is None else x
-            x = np.atleast_1d(np.asarray(x, dtype=float))
-            p, num = self._es_contributions_gordy(x, tilted, order, delta, correction)
-        else:
-            if t is None:
-                offset = 0.0
-                if delta is not None:
-                    if tail == "upper":
-                        offset = 0.0 if correction == 1 else -delta / 2
-                    else:
-                        offset = delta if correction == 1 else delta / 2
-                t = self._dK_inv(np.asarray(x, dtype=float) + offset, **solver_kwargs)
-            s = np.atleast_1d(np.asarray(t, dtype=float))
-            p, num = self._tilted_tail_expectation(
-                self.cgf.dK(s), s, tilted, tail, order, delta, correction
-            )
+        x, p, num = self._tail_parts(
+            x, t, tilted, tail, order, backend, delta, correction, **solver_kwargs
+        )
         p = np.asarray(p, dtype=float).reshape(-1, 1)
         with np.errstate(divide="ignore", invalid="ignore"):
             if q is None or delta is None:
@@ -1845,6 +1831,30 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     x, levels, p, num, tilted, tail, order, **solver_kwargs
                 )
         return _contributions_output(c, given, fillna)
+
+    def _tail_parts(self, x, t, tilted, tail, order, backend, delta, correction, **solver_kwargs):
+        r"""
+        The points ``x`` (1-d), the tail probabilities :math:`P(X\geq x)` (or
+        :math:`\leq x`) and the tail expectations :math:`\mathbb{E}[Y_j1_{X\geq x}]` of
+        :meth:`es_contributions`, from ``x`` or the saddle points ``t``; arguments validated.
+        With both, ``t`` solves the saddle point equation at the continuity corrected ``x``
+        (see ``_saddle_point_offset``) and for ``backend="Gordy"`` starts its searches.
+        """
+        if backend == "Gordy":
+            if x is None:
+                x, t = self.cgf.dK(np.asarray(t, dtype=float)), None
+            x = np.atleast_1d(np.asarray(x, dtype=float))
+            p, num = self._es_contributions_gordy(x, tilted, order, delta, correction, t)
+            return x, p, num
+        if t is None:
+            offset = _saddle_point_offset(tail, delta, correction)
+            t = self._dK_inv(np.asarray(x, dtype=float) + offset, **solver_kwargs)
+        s = np.atleast_1d(np.asarray(t, dtype=float))
+        x = np.atleast_1d(np.asarray(x, dtype=float)) if x is not None else None
+        p, num = self._tilted_tail_expectation(
+            self.cgf.dK(s), s, tilted, tail, order, delta, correction
+        )
+        return x, p, num
 
     def _coherent_es_contributions(self, v, q, p, num, tilted, tail, order, **solver_kwargs):
         r"""
@@ -1859,10 +1869,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         g = self._var_contributions(s, tilted, order)
         return (num - g * atom) / ((1 - q) if tail == "upper" else q)
 
-    def _es_contributions_gordy(self, x, tilted, order, delta, correction):
+    def _es_contributions_gordy(self, x, tilted, order, delta, correction, t=None):
         r"""
         :math:`P(X\geq x)` and :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_j\tilde P_j(X\geq x)`,
-        see :meth:`es_contributions`, with ``x`` a 1-d array.
+        see :meth:`es_contributions`, with ``x`` a 1-d array. ``t``, optional, are the saddle
+        points of :math:`X` at the continuity corrected points, as for ``backend="Martin"``.
         """
         lattice = {"order": order}
         shift = 0.0
@@ -1879,7 +1890,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             # the saddle point of X there starts each root search
             xs = below[inside] + shift
             with np.errstate(all="ignore"):
-                t0 = np.asarray(self._dK_inv(xs), dtype=float)
+                if t is None:
+                    t0 = np.asarray(self._dK_inv(xs), dtype=float)
+                else:
+                    t0 = np.atleast_1d(np.asarray(t, dtype=float))[inside]
                 tails[inside, -1] = 1 - np.asarray(self.cdf(t=t0, **lattice), dtype=float)
                 for j in range(mu.size):
                     approx = UnivariateSaddlePointApprox(_tilted_size_biased(self.cgf, tilted, j))
@@ -4955,6 +4969,16 @@ def _check_pe_options(backend, order):
         raise ValueError("order=2 requires backend='Martin'")
 
 
+def _saddle_point_offset(tail, delta, correction):
+    """Shift of the point at which the tail expectations of :meth:`es_contributions` solve the
+    saddle point equation: the continuity correction of a lattice."""
+    if delta is None:
+        return 0.0
+    if tail == "upper":
+        return 0.0 if correction == 1 else -delta / 2
+    return delta if correction == 1 else delta / 2
+
+
 def _check_tilted_mean(tilted_mean, needed):
     """Validate a sequence of tilted-mean callables :math:`g, g', \\ldots`, of which at least
     ``needed`` are required, and return it as a list."""
@@ -7900,6 +7924,245 @@ class MixtureSaddlePointApprox:
         else:
             y = (pe - v * (F - qa)) / qa
         return self._out(np.asarray(y), wrapper, fillna)
+
+    def _component_saddle_points(self, points, **solver_kwargs):
+        r"""
+        The saddle points of every component at ``points`` (1-d), NaN outside its support.
+
+        Far from its mean a component's root search from :math:`t=0` can take seconds, e.g., at
+        the outer nodes of a factor. The saddle point moves smoothly with the component,
+        though: so the components are solved in the order of their means, from the one closest
+        to the points outwards, each search starting at the saddle point of its neighbour.
+        """
+        means = np.array([float(c.cgf.dK0) for c in self.components])
+        rank = np.argsort(means)
+        start = int(np.argmin(np.abs(means[rank] - np.median(points))))
+        ts = [None] * len(self.components)
+        for path in (rank[start:], rank[: start + 1][::-1]):
+            prev = None
+            for k in path:
+                c = self.components[k]
+                if ts[k] is None:
+                    lo, hi = self._support(c)
+                    t = np.full(points.shape, np.nan)
+                    inside = (points > lo) & (points < hi)
+                    if np.any(inside):
+                        t0 = None if prev is None else np.nan_to_num(prev[inside])
+                        t[inside] = np.asarray(
+                            c._dK_inv(points[inside], t0=t0, **solver_kwargs), dtype=float
+                        ).reshape(-1)
+                    ts[k] = t
+                prev = ts[k]
+        return ts
+
+    def _check_contribution_inputs(self, tilted_mean, needed):
+        """Validate the per-component tilted means of the contributions; no atoms allowed."""
+        if self.atoms:
+            raise ValueError("Contributions need a mixture without atoms")
+        if tilted_mean is None or len(tilted_mean) != len(self.components):
+            raise ValueError("tilted_mean should hold one sequence per component")
+        return [_check_tilted_mean(tm, needed) for tm in tilted_mean]
+
+    def var_contributions(
+        self,
+        x,
+        tilted_mean,
+        order=1,
+        normalize_pdf=False,
+        delta=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the VaR contributions :math:`\mathbb{E}[Y_j\mid X=x]`
+        in a mixture, e.g., a conditionally independent model averaged over its factor.
+
+        With component densities :math:`\hat f_k` and contributions
+        :math:`\hat c_{jk}(x)=\mathbb{E}_k[Y_j\mid X=x]` from
+        :meth:`UnivariateSaddlePointApprox.var_contributions`, each at its own saddle point,
+
+        .. math::
+            \mathbb{E}[Y_j\mid X=x]
+            = \frac{\sum_kp_k\hat f_k(x)\hat c_{jk}(x)}{\sum_kp_k\hat f_k(x)}.
+
+        In the Vasicek model, given the factor :math:`Z=z` the obligors default independently,
+        so the conditional loss has an affordable cumulant generating function and tilted
+        means; with Gauss-Hermite nodes :math:`z_k` and weights :math:`p_k` the mixture is the
+        loss, and the contributions average numerator and density over the factor (Huang et
+        al., 2007). See ``examples/example_credit_portfolio_es.py``.
+
+        Parameters
+        ----------
+        x : array_like
+            Values of :math:`X`, e.g., its value at risk.
+        tilted_mean : sequence
+            One sequence of callables per component: the tilted means :math:`g_{jk}(s)` of
+            :math:`Y_j` under component :math:`k`, and their derivatives, as for
+            :meth:`UnivariateSaddlePointApprox.var_contributions`.
+        order : int, optional
+            1 (default) or 2, for the contributions and the densities.
+        normalize_pdf : bool, optional
+            Normalize the component densities, see :meth:`UnivariateSaddlePointApprox.pdf`.
+            Default ``False``: normalizing integrates every density, which is slow and fails
+            for some lattice components.
+        delta : float, optional
+            Span of a lattice :math:`X`: the densities become probabilities.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' saddle point solvers.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x``, ``(n, m)`` for ``n`` points, a DataFrame with
+            the index of ``x`` if that is a pandas Series.
+
+        References
+        ----------
+        [1] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations
+            in the Vasicek portfolio credit loss model. Journal of Computational Finance.
+
+        [2] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
+        """
+        _check_order(order)
+        tilted = self._check_contribution_inputs(tilted_mean, order + 1)
+        xs = np.atleast_1d(np.asarray(x, dtype=float))
+        num, den = 0.0, np.zeros(xs.shape)
+        saddle_points = self._component_saddle_points(xs, **solver_kwargs)
+        for w, c, tm, tk in zip(self.weights, self.components, tilted, saddle_points):
+            inside = ~np.isnan(tk)  # the density vanishes outside the support
+            if not np.any(inside):
+                continue
+            t = tk[inside]
+            f = np.asarray(
+                c.pdf(t=t, normalize_pdf=normalize_pdf, delta=delta, order=order), dtype=float
+            ).reshape(-1)
+            g = c._var_contributions(t, tm, order)
+            part = np.zeros((xs.size, g.shape[1]))
+            part[inside] = w * f[:, None] * g
+            num = num + part
+            den[inside] += w * f
+        if np.isscalar(num):
+            raise ValueError("x lies outside the support of every component")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return _contributions_output(num / den[:, None], x, fillna)
+
+    def es_contributions(
+        self,
+        x=None,
+        tilted_mean=None,
+        tail="upper",
+        order=1,
+        backend="Martin",
+        delta=None,
+        correction=None,
+        q=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall contributions
+        :math:`\mathbb{E}[Y_j\mid X\geq x]` in a mixture, e.g., a conditionally independent
+        model averaged over its factor.
+
+        With the components' tail probabilities :math:`\hat P_k(X\geq x)` and tail
+        expectations :math:`\hat E_k[Y_j1_{X\geq x}]`, as in
+        :meth:`UnivariateSaddlePointApprox.es_contributions` (both backends, lattice or not),
+
+        .. math::
+            \mathbb{E}[Y_j\mid X\geq x]
+            = \frac{\sum_kp_k\hat E_k[Y_j1_{X\geq x}]}{\sum_kp_k\hat P_k(X\geq x)},
+
+        and likewise for the lower tail. Below the support of a component its upper tail
+        probability is 1 and its tail expectation the mean :math:`g_{jk}(0)`; above, both are 0.
+        If the tilted means of each component add up to its :math:`K'`, the contributions add
+        up to :math:`\mathbb{E}[X\mid X\geq x]` with the Martin backend.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or q must be provided)
+            Values of :math:`X`, e.g., its value at risk; lattice points for a lattice.
+        tilted_mean : sequence
+            One sequence of callables per component, see :meth:`var_contributions`.
+        tail, order, backend, delta, correction
+            See :meth:`UnivariateSaddlePointApprox.es_contributions`.
+        q : array_like, optional
+            Levels of the expected shortfall instead of ``x``: the contributions at the value
+            at risk :meth:`ppf` of a continuous :math:`X`. Not with ``delta``: pass the lattice
+            value at risk as ``x``.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' saddle point solvers.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x`` or ``q``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``q``) if that is a pandas Series.
+
+        References
+        ----------
+        [1] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations
+            in the Vasicek portfolio credit loss model. Journal of Computational Finance.
+
+        [2] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858.
+        """
+        if (x is None) == (q is None):
+            raise ValueError("exactly one of x and q must be provided")
+        _check_order(order)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend not in ("Martin", "Gordy"):
+            raise ValueError("backend must be either 'Martin' or 'Gordy'")
+        if backend == "Gordy" and tail != "upper":
+            raise ValueError("backend='Gordy' requires tail='upper'")
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        tilted = self._check_contribution_inputs(
+            tilted_mean, 3 if backend == "Gordy" else order + 1
+        )
+        given = x
+        if q is not None:
+            if delta is not None:
+                raise ValueError("q requires a continuous X: pass the lattice value at risk as x")
+            given = q
+            x = self.ppf(np.asarray(q, dtype=float), order=order)
+        xs = np.atleast_1d(np.asarray(x, dtype=float))
+        offset = _saddle_point_offset(tail, delta, correction)
+        saddle_points = self._component_saddle_points(xs + offset, **solver_kwargs)
+        parts, masses = [], []
+        for w, c, tm, tk in zip(self.weights, self.components, tilted, saddle_points):
+            lo, hi = self._support(c)
+            mu = np.asarray(tm[0](np.zeros(1)), dtype=float)[0]
+            below = (xs <= lo) if delta is not None else (xs < lo)
+            above = xs > hi if delta is not None else xs >= hi
+            inside = ~below & ~above
+            # Outside the support the tail is all or nothing
+            all_in = below if tail == "upper" else above
+            p = all_in.astype(float)
+            part = all_in[:, None] * mu[None, :]
+            if np.any(inside):
+                args = (tm, tail, order, backend, delta, correction)
+                tin = tk[inside]
+                tin = None if np.any(np.isnan(tin)) else tin  # e.g. a shifted point outside
+                _, pk, nk = c._tail_parts(xs[inside], tin, *args, **solver_kwargs)
+                p[inside] = np.asarray(pk, dtype=float).reshape(-1)
+                part[inside] = nk
+            parts.append(w * part)
+            masses.append(w * p)
+        den = np.sum(masses, axis=0)
+        num = 0.0
+        for part, mass in zip(parts, masses):
+            # A component without tail mass, e.g., a far node of the factor, adds nothing;
+            # there its root searches may fail
+            negligible = (mass <= 1e-14 * den)[:, None] & np.isnan(part)
+            num = num + np.where(negligible, 0.0, part)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return _contributions_output(num / den[:, None], given, fillna)
 
 
 class RuinProbability:
