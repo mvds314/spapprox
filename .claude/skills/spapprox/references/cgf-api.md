@@ -244,6 +244,10 @@ derivatives are analytic, so nothing is differentiated numerically.
   so `K(0) = 0` exactly), about 7x faster than the compound layers. Domain `t < min_m t_m`,
   `Q_m P_m(e^{t_m}) = 1` (`cgfs._increasing_root`, brentq on a logsumexp). Lattice span
   `gcd(exposures)`. FFT reference and the compound-sum check in `tests/test_creditrisk_plus.py`.
+- `bernoulli_portfolio(exposures, pd)`: `sum_i log(1 - p_i + p_i e^{t v_i})`, derivatives
+  `sum_i v_i^k kappa_k(p~_i(t))` (`_bernoulli_tilted_cumulants`, last `t` cached);
+  `bernoulli_portfolio_tilted_mean` returns the terms `v_i^{k+1} kappa_{k+1}` as `g^(k)`. The
+  conditional loss of `MixtureSaddlePointApprox.from_gaussian_copula`.
 - `equilibrium(cgf)` (`_equilibrium`, `_equilibrium_terms`): cgf of the integrated tail
   distribution, `log((M(t) - 1) / t) - log mu`. With `r_k = g^(k) / g`, `g = (M - 1) / t`,
   the derivatives are the cumulants of the "moments" `r_k`. For `|t| >= h` the recursion

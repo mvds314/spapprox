@@ -62,7 +62,8 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`,
-`discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `univariate_empirical`,
+`discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
+`bernoulli_portfolio_tilted_mean`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
@@ -265,7 +266,9 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
   `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche), and
   `var_contributions` / `es_contributions` with one tilted-mean list per component (e.g. the
-  Vasicek model over its factor nodes; no atoms).
+  Vasicek model over its factor nodes; no atoms). `from_gaussian_copula(exposures, pd,
+  loadings, factor_corr, nodes)` / `from_vasicek(exposures, pd, rho)` build credit portfolio
+  losses over factor nodes and store `tilted_mean`; `ppf(q, delta=...)` is the lattice quantile.
   `from_compound(count, severity)` splits a compound sum into the atom `P(N = 0)` at 0 and
   `S | N > 0`. `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)` gives the bootstrap
   distribution of the mean of a sample with one outlier, one component per resample count `r`
