@@ -133,14 +133,26 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   for normal components, it keeps every mode of a multimodal mixture, and
   `MixtureSaddlePointApprox.from_compound` splits off the atom `P(S = 0) = P(N = 0)` of a
   compound sum, with VaR and expected shortfall.
+  `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
+  of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
+  number of times the outlier is resampled, so the bumps of the distribution survive.
 - **Credit risk:** `creditrisk_plus` gives the cgf of the portfolio loss in the CreditRisk+
   model, a sum of compound Poisson and compound negative binomial sums with `discrete`
   severities. `expected_shortfall(backend="Gordy")` turns the expected shortfall of a
   nonnegative loss into a tail probability of the size-biased loss (`size_biased`), which also
   gives the coherent expected shortfall of a lattice loss (`delta=1`).
-  `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
-  of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
-  number of times the outlier is resampled, so the bumps of the distribution survive.
+  `MixtureSaddlePointApprox.from_gaussian_copula` and `from_vasicek` give the loss in the
+  (multi-factor) Gaussian copula default model, as a mixture over the factors of
+  `bernoulli_portfolio` losses. Risk contributions of the obligors: `var_contributions`
+  (`E[X_i | L = VaR]`) and `es_contributions` (`E[X_i | L >= VaR]`, or the contributions to
+  the coherent expected shortfall with `q=` and `delta=`), of first or second order, for
+  CreditRisk+ (`creditrisk_plus_tilted_mean`), the Gaussian copula and any portfolio with a
+  joint cgf.
+- **Marginals of transformed vectors** (`MarginalSaddlePointApprox`): the density and cdf of
+  `Y_1` where `X = g(Y)` has a bivariate cgf (Daniels and Young, 1991), e.g., the noncentral
+  and doubly noncentral t, which have no moment generating function themselves.
+- **Quadratic forms in normal variables:** `quadratic_form` and `weighted_chi2`, with
+  `imhof_sf`, Imhof's (1961) exact tail, as a reference.
 - **Ruin probabilities:** `RuinProbability(claims, intensity, premium)` gives the
   infinite-horizon ruin probability `psi(u)` in the Cramér-Lundberg model, from the compound
   geometric (Pollaczek-Khinchine) representation with `equilibrium(claims)`, the cgf of the
@@ -290,6 +302,13 @@ needs `statsmodels`.
 - [esaddle](https://github.com/mfasiolo/esaddle) (R, on CRAN) by Fasiolo and Wood, the
   extended empirical saddle point density approximation (Fasiolo et al., 2018), which
   estimates a density from a sample of (possibly multivariate) simulated statistics.
+
+What spapprox adds to these: estimating equations and resampling (the multinomial, Dirichlet
+and studentized bootstrap, the jackknife, permutation tests) without resampling; the empirical
+cgf of a sample; cgf operators (sums, affine maps, marginals, compound sums, mixtures) with a
+`Domain` algebra that tracks where each cgf is finite; risk measures and risk contributions
+for credit portfolios; and pandas in, pandas out: a Series or DataFrame passed in comes back
+with its index.
 
 ## References
 
