@@ -37,7 +37,13 @@ the ES contributions ``E[L_i | L >= v]`` at the 99% VaR ``v``, from the tilted m
 from the same FFT, with ``v_i p_i z^{v_i} (w_i0 + sum_m w_im c_m(z))`` times the pgf. The
 contributions add up to ``v`` and to ``E[L | L >= v]`` of the same approximation. Order 2 cuts
 the largest error over the obligors about tenfold, to 1.8% (VaR) and 1.2% (ES);
-``backend="Gordy"`` (not shown, about 0.2 s per obligor) beats order 1 but not order 2.
+``backend="Gordy"`` (not shown, about 35 ms per obligor) beats order 1 but not order 2.
+
+Finally, correlated sectors: with ``background_var`` the sector factors share a common gamma
+factor with mean 1 and that variance (a compound gamma model, see ``spa.creditrisk_plus``), so
+every pair of sectors has that covariance. The table shows how the second-order lattice VaR
+and the coherent ES (the sum of the contributions of ``es_contributions(q=..., delta=1)``) grow
+with it.
 
 References: Credit Suisse First Boston (1997), CreditRisk+; Gordy (2002), Saddlepoint
 approximation of CreditRisk+; Gordy (2004), Saddlepoint approximation, in CreditRisk+ in the
@@ -140,6 +146,16 @@ for o in (1, 2):
     e1 = np.max(np.abs(var_c[o] / exact_var - 1))
     e2 = np.max(np.abs(es_c[o] / exact_es - 1))
     print(f"order {o} {e1:7.1%} {e2:7.1%}   {es_c[o].sum():.2f}")
+
+print("\nCorrelated sectors: a common background factor with variance s0")
+print(f"{'s0':>5} {'VaR 99%':>8} {'ES 99%':>8}")
+for s0 in (0.0, 0.25, 0.5):
+    args = (exposures, pd, loadings, sector_var)
+    bg = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(*args, background_var=s0))
+    tm_bg = spa.creditrisk_plus_tilted_mean(*args, background_var=s0)
+    var99 = bg.ppf(0.99, delta=1, order=2)
+    es99 = bg.es_contributions(q=0.99, tilted_mean=tm_bg, order=2, delta=1).sum()
+    print(f"{s0:5.2f} {var99:8.0f} {es99:8.2f}")
 
 fig, ax = plt.subplots(facecolor="w")
 ax.plot(exact_es, es_c[1], "x", label="order 1")
