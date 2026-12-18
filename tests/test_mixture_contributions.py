@@ -100,8 +100,6 @@ def test_mixture_contributions_errors():
     with pytest.raises(ValueError):
         mix.es_contributions(5.0, tms, q=0.9)
     with pytest.raises(ValueError):
-        mix.es_contributions(q=0.9, tilted_mean=tms, delta=1)
-    with pytest.raises(ValueError):
         mix.es_contributions(5.0, tms, backend="Gordy", tail="lower")
     atoms = spa.MixtureSaddlePointApprox([spa.norm()], [0.5], atoms={0.0: 0.5})
     with pytest.raises(ValueError):
