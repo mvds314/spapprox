@@ -1513,3 +1513,11 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
 ## Literature to review
 
 - Find complete version of Alya Omar's master thesis (2015)
+
+## Fixed outside the plans
+
+- [x] `support()` could report a finite upper bound for a cgf that diverges at a finite
+      domain bound (CreditRisk+), when `K'(t)` stalled at rounding level next to the bound on
+      the CI machine; the Examples workflow failed on `example_creditrisk_plus.py` from PR 84
+      to PR 94, which blocked releases. `_support_bound` now ignores `t` within 1e-12 of the
+      bound (`test_support_ignores_rounding_plateau_at_domain_bound`).
