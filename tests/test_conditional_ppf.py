@@ -1,6 +1,6 @@
 """
-The dict form of ``given`` in the conditional methods, ``conditional_ppf``, and the
-equicoordinate ``MultivariateSaddlePointApprox.ppf``.
+The dict form of ``given`` in the conditional methods, ``conditional_ppf`` (continuous and
+lattice variables of interest), and the equicoordinate ``MultivariateSaddlePointApprox.ppf``.
 """
 
 import numpy as np
@@ -15,6 +15,7 @@ from spapprox import (
     bivariate_gamma,
     gamma,
     multivariate_norm,
+    poisson,
 )
 
 COV2 = np.array([[1.0, 0.8], [0.8, 1.0]])
@@ -154,6 +155,76 @@ def test_conditional_ppf_edges_and_errors():
         normal3().conditional_ppf(0.5, given={1: 0.0})
     with pytest.raises(ValueError, match="Unknown backend"):
         approx.conditional_ppf(0.5, given={0: 1.0}, backend="KL")
+
+
+# Lattice variable of interest
+
+
+def poisson_pair(scale=1.0, shift=0.0):
+    """(scale N1 + shift, N1 + N2), N1 and N2 independent Poisson with means 2 and 3: given
+    N1 + N2 = s, N1 is binomial(s, 0.4)."""
+    cgf = MultivariateCumulantGeneratingFunction.from_univariate(poisson(2.0), poisson(3.0))
+    return BivariateSaddlePointApprox(cgf.ldot([[scale, 0], [1, 1]]) + np.array([shift, 0.0]))
+
+
+def brute_force_ppf(approx, q, s, delta=1.0, shift=0.0, **kwargs):
+    """The smallest lattice point whose lattice cdf reaches q, scanning the whole support."""
+    v = shift + delta * np.arange(0, s + 1)
+    F = np.asarray(approx.conditional_cdf(v, given={1: s}, delta=delta, **kwargs), dtype=float)
+    F = np.where(np.isnan(F), (v > shift + delta * 0.4 * s).astype(float), F)
+    return np.array([v[np.argmax(F >= qq)] for qq in np.atleast_1d(q)])
+
+
+Q = np.array([1e-4, 0.01, 0.2, 0.5, 0.8, 0.99, 0.9999])
+
+
+@pytest.mark.parametrize(
+    "backend, correction", [("Skovgaard", 2), ("Skovgaard", 1), ("Kolassa", 2)]
+)
+@pytest.mark.parametrize("s", [3.0, 12.0])
+def test_conditional_lattice_ppf_binomial(backend, correction, s):
+    approx = poisson_pair()
+    kw = {"backend": backend, "correction": correction}
+    got = np.asarray(approx.conditional_ppf(Q, given={1: s}, delta=1, **kw))
+    np.testing.assert_array_equal(got, brute_force_ppf(approx, Q, s, **kw))
+    # Close to the exact binomial quantile: one lattice point off at most, and only where q
+    # is within the approximation error of the exact cdf there. The first correction has no
+    # cdf at s - 1 (its saddle point would be at the bound s), so it returns s - 1 for every
+    # q above the cdf at s - 2
+    exact = sps.binom.ppf(Q, s, 0.4)
+    assert np.all(np.abs(got - exact) <= 1)
+    off = (got != exact) & ((correction == 2) | (exact < s - 1))
+    lower = np.minimum(got, exact)[off]
+    assert np.all(np.abs(sps.binom.cdf(lower, s, 0.4) - Q[off]) < 0.01)
+
+
+def test_conditional_lattice_ppf_span_and_origin():
+    """2 N1 + 1 lies on the lattice 1 + 2 k: the quantiles are 1 + 2 times those of N1."""
+    q, s = np.array([0.01, 0.3, 0.7, 0.99]), 12.0
+    ref = np.asarray(poisson_pair().conditional_ppf(q, given={1: s}, delta=1))
+    got = np.asarray(poisson_pair(2.0, 1.0).conditional_ppf(q, given={1: s}, delta=2))
+    np.testing.assert_array_equal(got, 1 + 2 * ref)
+
+
+def test_conditional_lattice_ppf_edges_and_vector_given():
+    approx = poisson_pair()
+    # At the bounds of the conditional support the lattice cdf is undefined beyond them
+    assert approx.conditional_ppf(1e-9, given={1: 12.0}, delta=1) == 0
+    assert approx.conditional_ppf(1 - 1e-9, given={1: 12.0}, delta=1) == 12
+    # One conditioning value per probability
+    s = np.array([3.0, 12.0, 30.0])
+    got = np.asarray(approx.conditional_ppf(0.5, given={1: s}, delta=1))
+    np.testing.assert_array_equal(got, [brute_force_ppf(approx, 0.5, ss)[0] for ss in s])
+
+
+def test_conditional_lattice_ppf_errors():
+    approx = poisson_pair()
+    with pytest.raises(ValueError, match="delta"):
+        approx.conditional_ppf(0.5, given={1: 5.0}, delta=0)
+    with pytest.raises(ValueError):
+        approx.conditional_ppf(0.5, given={1: 5.0}, correction=1)
+    with pytest.raises(NotImplementedError):
+        approx.conditional_ppf(0.5, given={1: 5.0}, delta=1, correction=1, backend="Kolassa")
 
 
 # Equicoordinate ppf
