@@ -7497,6 +7497,281 @@ class RatioSaddlePointApprox:
             delattr(self, attr)
 
 
+class MarginalSaddlePointApprox:
+    r"""
+    Saddle point approximation of the marginal distribution of :math:`Y_1`, where
+    :math:`X=g(Y)` for a bijection :math:`g` and a bivariate :math:`X` with cumulant generating
+    function :math:`K`; Daniels and Young (1991), Broda and Paolella (2011), (32.29)-(32.30).
+
+    :math:`Y_1` itself need not have a moment generating function. Example: Student's t,
+    :math:`Y_1=X_1/\sqrt{X_2/k}` with :math:`X_1` normal and :math:`X_2` chi-square, and
+    :math:`g(y)=(y_1y_2,ky_2^2)`. For each :math:`y_1` the saddle point :math:`\hat t` and
+    :math:`\hat y_2` solve
+
+    .. math::
+        K'(\hat t) = g(\hat y), \qquad \hat t^\top\nabla_{y_2}g(\hat y) = 0,
+        \qquad \hat y = (y_1, \hat y_2),
+
+    and the density and distribution function are
+
+    .. math::
+        \hat f(y_1) = \frac{\phi(w)}{u}, \qquad
+        \hat F(y_1) = \Phi(w) + \phi(w)\Big(\frac1w-\frac du\Big),
+
+    with :math:`w=\operatorname{sgn}(y_1-\alpha)\sqrt{2(\hat t^\top g(\hat y)-K(\hat t))}`,
+    :math:`\alpha` the first component of :math:`g^{-1}(K'(0))`,
+    :math:`d=(\hat t^\top\nabla_{y_1}g(\hat y))^{-1}` and
+
+    .. math::
+        u = \frac{\sqrt{\det K''(\hat t)\,\big(\nabla_{y_2}g^\top K''(\hat t)^{-1}
+        \nabla_{y_2}g+\hat t^\top\nabla^2_{y_2}g\big)}}{|\det\partial g/\partial y|}.
+
+    The equations are solved by continuation: from :math:`\alpha`, where :math:`\hat t=0`,
+    outwards through the sorted points, each solution starting the next, with smaller steps
+    where a step fails. At :math:`y_1=\alpha` the cdf formula has a removable singularity; it
+    is interpolated across it.
+
+    For Student's t the renormalized density is exact; for the noncentral t, scipy's ``nct``,
+    the renormalized density is within 0.5% and the cdf within 7e-4. See
+    ``examples/example_noncentral_t.py``.
+
+    Parameters
+    ----------
+    cgf : MultivariateCumulantGeneratingFunction
+        The cgf :math:`K` of :math:`X`, of dimension 2.
+    g : callable
+        :math:`g(y)`, mapping an array of shape ``(2,)`` to one of shape ``(2,)``.
+    g_inv : callable
+        :math:`g^{-1}(x)`, the same way; used once, for :math:`\alpha` and the start of the
+        continuation.
+    dg : callable, optional
+        The Jacobian :math:`\partial g/\partial y` at :math:`y`, shape ``(2, 2)``, column
+        :math:`j` the derivative in :math:`y_j`. By default, central differences of ``g``.
+    d2g : callable, optional
+        :math:`\partial^2g/\partial y_2^2` at :math:`y`, shape ``(2,)``. By default, central
+        differences of ``g``.
+    support : tuple of float, optional
+        The support of :math:`Y_1`, for normalizing the density. Default the real line.
+
+    Examples
+    --------
+    Student's t with five degrees of freedom; the density is exact after normalizing:
+
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> k = 5
+    >>> X = spa.MultivariateCumulantGeneratingFunction.from_univariate(spa.norm(), spa.chi2(k))
+    >>> approx = spa.MarginalSaddlePointApprox(
+    ...     X,
+    ...     g=lambda y: np.array([y[0] * y[1], k * y[1] ** 2]),
+    ...     g_inv=lambda x: np.array([x[0] / np.sqrt(x[1] / k), np.sqrt(x[1] / k)]),
+    ... )
+    >>> import scipy.stats as sps
+    >>> y = np.array([0.0, 1.0, 3.0])
+    >>> np.round(approx.pdf(y, normalize_pdf=True) / sps.t(k).pdf(y), 6)
+    array([1., 1., 1.])
+
+    References
+    ----------
+    [1] Daniels, Young (1991) - Saddlepoint approximation for the studentized mean, with an
+        application to the bootstrap. Biometrika 78(1).
+
+    [2] Broda, Paolella (2011) - Saddlepoint approximations: a review and some new
+        applications. Handbook of Computational Statistics, Section 32.4.3.
+
+    [3] DiCiccio, Martin (1991) - Approximations of marginal tail probabilities for a class of
+        smooth functions with applications to Bayesian and conditional inference. Biometrika.
+    """
+
+    def __init__(self, cgf, g, g_inv, dg=None, d2g=None, support=(-np.inf, np.inf)):
+        if not isinstance(cgf, MultivariateCumulantGeneratingFunction) or cgf.dim != 2:
+            raise TypeError(
+                "cgf should be a MultivariateCumulantGeneratingFunction of dimension 2"
+            )
+        self.cgf, self.g, self.support = cgf, g, tuple(support)
+        self.dg = dg if dg is not None else self._numerical_dg
+        self.d2g = d2g if d2g is not None else self._numerical_d2g
+        y0 = np.asarray(g_inv(np.asarray(cgf.dK0, dtype=float)), dtype=float)
+        if y0.shape != (2,) or not np.all(np.isfinite(y0)):
+            raise ValueError("g_inv(K'(0)) should be a finite vector of length 2")
+        self.alpha = float(y0[0])
+        # Solved points (y_1, (t_1, t_2, y_2)), starting with alpha, where t = 0
+        self._solved_y, self._solved_z = [self.alpha], [np.r_[0.0, 0.0, y0[1]]]
+
+    def _numerical_dg(self, y):
+        h = 1e-6 * (1 + np.abs(y))
+        cols = [
+            (self.g(y + h[j] * e) - self.g(y - h[j] * e)) / (2 * h[j])
+            for j, e in enumerate(np.eye(2))
+        ]
+        return np.column_stack(cols)
+
+    def _numerical_d2g(self, y):
+        h = 1e-4 * (1 + abs(y[1]))
+        e = np.array([0.0, h])
+        return (self.g(y + e) - 2 * self.g(y) + self.g(y - e)) / h**2
+
+    def _solve(self, y1, z0):
+        """The saddle point ``(t_1, t_2, y_2)`` at ``y1``, starting at ``z0``; None if it fails."""
+        K = self.cgf
+
+        def F(z):
+            t, y = z[:2], np.array([y1, z[2]])
+            return np.r_[np.asarray(K.dK(t), dtype=float) - self.g(y), t @ self.dg(y)[:, 1]]
+
+        res = root_with_fallback(F, z0, methods=("hybr", "lm"), atol=1e-10, tol=1e-12)
+        return None if res is None else res.x
+
+    def _path(self, y1):
+        """Saddle points at the 1-d ``y1``, by continuation from alpha outwards; NaN rows where
+        the continuation fails."""
+        out = np.full((y1.size, 3), np.nan)
+        known = np.array(self._solved_y)
+        for side in (1, -1):
+            idx = np.flatnonzero(side * (y1 - self.alpha) >= 0)
+            if idx.size == 0:
+                continue
+            idx = idx[np.argsort(side * y1[idx])]
+            # Start at the solved point closest to the first target, between it and alpha
+            between = (side * (known - self.alpha) >= 0) & (side * (known - y1[idx[0]]) <= 0)
+            j = np.flatnonzero(between)[np.argmax(side * known[between])]
+            prev_y, z = known[j], self._solved_z[j]
+            for i in idx:
+                target, ok = y1[i], True
+                while prev_y != target and ok:
+                    step = target - prev_y
+                    for _ in range(40):
+                        znew = self._solve(prev_y + step, z)
+                        if znew is not None and np.isfinite(znew).all():
+                            break
+                        step /= 2
+                    else:
+                        ok = False
+                        break
+                    prev_y, z = prev_y + step, znew
+                if ok:
+                    out[i] = z
+                    if len(self._solved_y) < 10000:
+                        self._solved_y.append(float(target))
+                        self._solved_z.append(z)
+        return out
+
+    def _terms(self, y1):
+        """``w``, ``u`` and ``d`` at the 1-d ``y1``."""
+        z = self._path(y1)
+        w, u, d = (np.full(y1.size, np.nan) for _ in range(3))
+        for i, (yy, zi) in enumerate(zip(y1, z)):
+            if not np.all(np.isfinite(zi)):
+                continue
+            t, y = zi[:2], np.array([yy, zi[2]])
+            J, K2 = self.dg(y), np.asarray(self.cgf.d2K(t), dtype=float)
+            b = J[:, 1]
+            r = t @ self.g(y) - float(self.cgf.K(t))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                w[i] = np.sign(yy - self.alpha) * np.sqrt(max(2 * r, 0.0))
+                inner = b @ np.linalg.solve(K2, b) + t @ self.d2g(y)
+                u[i] = np.sqrt(np.linalg.det(K2) * inner) / abs(np.linalg.det(J))
+                d[i] = 1 / (t @ J[:, 0])
+        return w, u, d
+
+    def pdf(self, y1, normalize_pdf=False, fillna=np.nan):
+        r"""
+        The marginal density :math:`\hat f(y_1)=\phi(w)/u`, see the class.
+
+        Parameters
+        ----------
+        y1 : array_like
+            Points at which to evaluate.
+        normalize_pdf : bool, optional
+            Divide by the integral of the density over ``support``, computed once.
+        fillna : float, optional
+            The value to replace NaNs with.
+        """
+        wrapper = PandasWrapper(y1)
+        y = np.atleast_1d(np.asarray(y1, dtype=float))
+        w, u, _ = self._terms(y.reshape(-1))
+        f = sps.norm.pdf(w) / u
+        if normalize_pdf:
+            f = f / self._normalization
+        f = np.where(np.isnan(f), fillna, f).reshape(y.shape)
+        return float(f[0]) if np.ndim(y1) == 0 else wrapper.wrap(f)
+
+    @property
+    def _normalization(self):
+        if not hasattr(self, "_normalization_cache"):
+            lo, hi = self.support
+
+            def f(v):
+                return float(self.pdf(v))
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                total = (
+                    quad(f, lo, self.alpha, limit=200)[0] + quad(f, self.alpha, hi, limit=200)[0]
+                )
+            self._normalization_cache = total
+        return self._normalization_cache
+
+    def cdf(self, y1, fillna=np.nan):
+        r"""
+        The marginal distribution function
+        :math:`\hat F(y_1)=\Phi(w)+\phi(w)(1/w-d/u)`, see the class. Within a small distance
+        of :math:`\alpha` it is interpolated linearly across the removable singularity.
+
+        Parameters
+        ----------
+        y1 : array_like
+            Points at which to evaluate.
+        fillna : float, optional
+            The value to replace NaNs with.
+        """
+        wrapper = PandasWrapper(y1)
+        y = np.atleast_1d(np.asarray(y1, dtype=float)).reshape(-1)
+        h = 1e-3 * (1 + abs(self.alpha))
+        near = np.abs(y - self.alpha) < h
+        pts = np.r_[np.where(near, self.alpha + h, y), self.alpha - h, self.alpha + h]
+        w, u, d = self._terms(pts)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            F = sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - d / u)
+        lo, hi = F[-2], F[-1]
+        F = F[:-2]
+        F[near] = lo + (hi - lo) * (y[near] - (self.alpha - h)) / (2 * h)
+        F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
+        return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
+
+    def ppf(self, q, xtol=1e-10):
+        r"""
+        Inverse of :meth:`cdf`, by Brent's method on a bracket widened from :math:`\alpha`.
+
+        Parameters
+        ----------
+        q : array_like
+            Probabilities, in :math:`(0, 1)`.
+        xtol : float, optional
+            Absolute tolerance on the quantile.
+        """
+        wrapper = PandasWrapper(q)
+        qa = np.atleast_1d(np.asarray(q, dtype=float))
+        if np.any((qa <= 0) | (qa >= 1)):
+            raise ValueError("q must lie in (0, 1)")
+        out = np.full(qa.shape, np.nan)
+        for k, qq in enumerate(qa.reshape(-1)):
+            a = b = self.alpha
+            fa = fb = self.cdf(self.alpha)
+            for i in range(60):
+                if fa < qq <= fb:
+                    break
+                if fa >= qq:
+                    a = self.alpha - 2.0**i
+                    fa = self.cdf(a)
+                if fb < qq:
+                    b = self.alpha + 2.0**i
+                    fb = self.cdf(b)
+            if np.isfinite(fa) and np.isfinite(fb) and fa < qq <= fb:
+                out.reshape(-1)[k] = spo.brentq(lambda v: self.cdf(v) - qq, a, b, xtol=xtol)
+        return float(out[0]) if np.ndim(q) == 0 else wrapper.wrap(out)
+
+
 class MixtureSaddlePointApprox:
     r"""
     Saddle point approximation of a finite mixture, by mixing the approximations of the

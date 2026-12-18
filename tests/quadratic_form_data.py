@@ -1,6 +1,6 @@
 """
-Reference data for quadratic forms in normal variables: Kuonen (2001, Tables 3.2-3.4), and
-Imhof's (1961) exact method to compute the distribution.
+Reference data for quadratic forms in normal variables: Kuonen (2001, Tables 3.2-3.4). Imhof's
+(1961) exact method is ``spapprox.imhof_sf``.
 
 Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations with
 applications in bootstrap and robust inference, EPFL thesis 2449, Chapter 3 (= Kuonen 1999,
@@ -8,6 +8,8 @@ Biometrika 86, 929-935).
 """
 
 import numpy as np
+
+from spapprox import imhof_sf  # noqa: F401  (re-exported for the tests)
 
 
 def F(n):
@@ -92,44 +94,3 @@ KUONEN_FORMS = {
         (-300, 0.99891, -0.0001), (-200, 0.96866, 0.0039), (-150, 0.86550, 0.0077),
         (-50, 0.11239, 0.0020), (-30, 0.01958, 0.0708), (-10, 0.00017, 0.0078)]),
 }
-
-
-def imhof_sf(q, weights, df=1, nc=0, tol=1e-7):
-    r"""
-    Exact :math:`P(Q>q)` for :math:`Q=\sum_i\lambda_i\chi^2(h_i,\delta_i)`, Imhof (1961, eq. 3.2):
-
-    .. math::
-        P(Q>q) = \frac{1}{2} + \frac{1}{\pi}\int_0^\infty\frac{\sin\theta(u)}{u\rho(u)}\,du,
-
-    with :math:`\theta(u)=\frac{1}{2}\sum_i[h_i\arctan(\lambda_iu)+\delta_i\lambda_iu/
-    (1+\lambda_i^2u^2)]-qu/2` and :math:`\rho(u)=\prod_i(1+\lambda_i^2u^2)^{h_i/4}
-    \exp\{\frac{1}{2}\sum_i\delta_i\lambda_i^2u^2/(1+\lambda_i^2u^2)\}`.
-
-    The integral is truncated at :math:`U` where Imhof's bound on the remainder,
-    :math:`2/(\pi kU^k\prod_i|\lambda_i|^{h_i/2})` with :math:`k=\sum_ih_i/2`, is below
-    ``tol``, and evaluated by Gauss-Legendre quadrature on intervals shorter than half a period
-    of :math:`\sin\theta`.
-    """
-    lam = np.atleast_1d(np.asarray(weights, dtype=float))
-    h, d = (np.broadcast_to(np.asarray(v, dtype=float), lam.shape) for v in (df, nc))
-    keep = np.abs(lam) > 1e-12 * np.max(np.abs(lam))  # rounding-level eigenvalues are zero
-    lam, h, d = lam[keep], h[keep], d[keep]
-    k = np.sum(h) / 2
-    log_U = (np.log(2 / (np.pi * k * tol)) - np.sum(h / 2 * np.log(np.abs(lam)))) / k
-    U = np.exp(log_U)
-    # theta'(u) is at most (sum h |lam| + sum d |lam|) / 2 + |q| / 2
-    width = 2 * np.pi / (np.sum((h + d) * np.abs(lam)) + abs(q))
-    n_int = int(np.ceil(U / width))
-    if n_int > 5_000_000:
-        raise ValueError("Too many oscillations: raise tol")
-    x, w = np.polynomial.legendre.leggauss(16)
-    total = 0.0
-    for lo in range(0, n_int, 100_000):  # in batches to bound memory
-        a = (np.arange(lo, min(lo + 100_000, n_int)) * width)[:, None]
-        u = (a + width * (x + 1) / 2).ravel()[:, None]
-        lu2 = (lam * u) ** 2
-        th = 0.5 * np.sum(h * np.arctan(lam * u) + d * lam * u / (1 + lu2), axis=1) - q * u[:, 0] / 2
-        log_rho = np.sum(h / 4 * np.log1p(lu2) + d * lu2 / (2 * (1 + lu2)), axis=1)
-        f = np.sin(th) / u[:, 0] * np.exp(-log_rho)
-        total += np.sum(f.reshape(-1, len(x)) * w) * width / 2
-    return 0.5 + total / np.pi
