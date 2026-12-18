@@ -1426,9 +1426,12 @@ where the approximation is undefined, now give NaN instead of garbage.
         CreditRisk+ portfolio: `creditrisk_plus` is now a closed form, 35 ms per obligor, see
         the end of `docs/creditrisk_plus_plan.md`. What is left is generic overhead (the cgf
         wrappers, the tilted means of all obligors evaluated for each one)
-  - [ ] VaR contributions in a conditionally independent model (Vasicek, as in
+  - [x] VaR contributions in a conditionally independent model (Vasicek, as in
         `examples/example_credit_portfolio_es.py`): average numerator and density over the
-        factor, as the tail probabilities there
+        factor, as the tail probabilities there: `MixtureSaddlePointApprox.var_contributions`
+        and `es_contributions`, see `docs/mixture_contributions_plan.md`
+  - [ ] a `vasicek` factory for the mixture over the factor and its tilted means, and `q` for
+        a lattice mixture (needs a lattice `ppf` of `MixtureSaddlePointApprox`)
   - [x] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
         zero" warnings while it searches; quiet them as `util.root_with_fallback` does
   - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see

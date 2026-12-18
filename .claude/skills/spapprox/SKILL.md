@@ -263,7 +263,9 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`.
 - `MixtureSaddlePointApprox(components, weights, atoms=None)` -- mixes the approximations of
   components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
-  `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche).
+  `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche), and
+  `var_contributions` / `es_contributions` with one tilted-mean list per component (e.g. the
+  Vasicek model over its factor nodes; no atoms).
   `from_compound(count, severity)` splits a compound sum into the atom `P(N = 0)` at 0 and
   `S | N > 0`. `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)` gives the bootstrap
   distribution of the mean of a sample with one outlier, one component per resample count `r`

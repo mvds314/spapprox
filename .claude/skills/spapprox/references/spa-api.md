@@ -615,6 +615,15 @@ is meant for further algebra (sums, means, compound sums).
 - `expected_shortfall(q, tail, backend, order)` uses Acerbi-Tasche, `(E[X 1{X>v}] +
   v (F(v) - q)) / (1 - q)`, correct with atoms. `order=2` is far better in the tail: for
   compound Poisson-gamma with mean count 1 the ES error drops from ~2% to ~0.2%.
+- `var_contributions(x, tilted_mean, order, normalize_pdf=False, delta)` and
+  `es_contributions(x, tilted_mean, tail, order, backend, delta, correction, q)`: one tilted-mean
+  list per component; `sum_k p_k f_k c_ik / sum_k p_k f_k` and `sum_k p_k E_k[Y 1{tail}] /
+  sum_k p_k P_k(tail)`, from the univariate `_var_contributions` and `_tail_parts`. No atoms;
+  `q` only without `delta`. `_component_saddle_points` solves the components in the order of
+  their means, warm-starting each from its neighbour (outer Vasicek nodes: 2.6 s -> 3 ms);
+  NaN parts of components with negligible tail mass are dropped. Vasicek Table 5.1, 99% VaR:
+  VaR 1%, ES 0.01% (lattice). `docs/mixture_contributions_plan.md`,
+  `tests/test_mixture_contributions.py`, `examples/example_credit_portfolio_es.py`.
 - `from_compound(count, severity, p0=None)`: atom `p0 = P(N = 0)` at 0 plus
   `compound(..., given_positive=True)`. Near zero this fixes a ~20% cdf error of the plain
   approximation at mean count 1.
