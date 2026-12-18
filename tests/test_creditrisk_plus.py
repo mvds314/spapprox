@@ -447,6 +447,66 @@ def test_creditrisk_plus_gordy_contributions(order, bound):
     assert np.max(np.abs(c / exact - 1)) < bound
 
 
+def exact_coherent_contributions(pmf, num, q):
+    """Exact contributions to the coherent expected shortfall, splitting the atom at the VaR."""
+    v, _ = exact_var_es(pmf, q)
+    below = np.cumsum(pmf)[v - 1] if v > 0 else 0.0
+    return (num[v:].sum(axis=0) - num[v] / pmf[v] * (q - below)) / (1 - q)
+
+
+@pytest.mark.parametrize("q", [0.95, 0.99])
+def test_creditrisk_plus_coherent_contributions(q):
+    """Contributions to the coherent lattice ES: 9.5-13% at order 1, 2-3.6% at order 2."""
+    v, p, W, var = portfolio()
+    pmf, num = creditrisk_plus_contributions(v, p, W, var, 2**12)
+    exact = exact_coherent_contributions(pmf, num, q)
+    np.testing.assert_allclose(exact.sum(), exact_var_es(pmf, q)[1], rtol=1e-10)
+    approx = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(v, p, W, var))
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var)
+    for order, bound in ((1, 0.14), (2, 0.04)):
+        for corr in (1, 2):
+            lattice = {"order": order, "delta": 1, "correction": corr}
+            c = approx.es_contributions(q=q, tilted_mean=tm, **lattice)
+            assert c.shape == exact.shape
+            assert np.max(np.abs(c / exact - 1)) < bound
+            # Euler: the sum is the coherent ES with the tail expectation of the same formula
+            own = approx.es_contributions(q=q, tilted_mean=approx._own_tilted_mean, **lattice)
+            np.testing.assert_allclose(c.sum(), own[0], rtol=1e-10)
+
+
+def test_coherent_contributions_limits():
+    """At q = P(L < v) the atom drops out: the contributions are E[Y | L >= v]."""
+    v, p, W, var = portfolio()
+    approx = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(v, p, W, var))
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var)
+    x = 37.0
+    for corr in (1, 2):
+        lattice = {"order": 2, "delta": 1, "correction": corr}
+        q = float(approx.cdf(x=x - 1, **lattice)) + 1e-12
+        assert approx.ppf(q, **lattice) == x
+        np.testing.assert_allclose(
+            approx.es_contributions(q=q, tilted_mean=tm, **lattice),
+            approx.es_contributions(x=x, tilted_mean=tm, **lattice),
+            rtol=1e-8,
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("order, bound", [(1, 0.04), (2, 0.025)])
+def test_creditrisk_plus_coherent_contributions_gordy(order, bound):
+    """Gordy's form: 3-3.6% at order 1, 1.6-2.1% at order 2, adding up to the Gordy ES."""
+    v, p, W, var = portfolio()
+    pmf, num = creditrisk_plus_contributions(v, p, W, var, 2**12)
+    q = np.array([0.95, 0.99])
+    exact = np.array([exact_coherent_contributions(pmf, num, qi) for qi in q])
+    approx = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(v, p, W, var))
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var)
+    c = approx.es_contributions(q=q, tilted_mean=tm, order=order, backend="Gordy", delta=1)
+    assert np.max(np.abs(c / exact - 1)) < bound
+    es = approx.expected_shortfall(q, backend="Gordy", order=order, delta=1)
+    np.testing.assert_allclose(c.sum(axis=1), es, rtol=5e-3)
+
+
 def _bernoulli_pmf(p):
     """Probability function of the number of defaults, adding one name at a time."""
     f = np.zeros(len(p) + 1)
@@ -493,6 +553,25 @@ def test_bernoulli_lattice_contributions(order, bound):
     )
 
 
+@pytest.mark.parametrize("order, bound", [(1, 0.09), (2, 0.012)])
+def test_bernoulli_coherent_contributions(order, bound):
+    """The multivariate method with q, the coherent ES of the defaults: 8%, resp. 1.1%."""
+    approx, p, _, _ = _bernoulli_portfolio()
+    fL = _bernoulli_pmf(p)
+    q = np.array([0.95, 0.99, 0.999])
+    exact = []
+    for qi in q:
+        v = int(np.searchsorted(np.cumsum(fL), qi))
+        others = [_bernoulli_pmf(np.delete(p, i)) for i in range(p.size)]
+        tail = np.array([p[i] * others[i][v - 1 :].sum() for i in range(p.size)])
+        at_v = np.array([p[i] * others[i][v - 1] for i in range(p.size)]) / fL[v]
+        exact.append((tail - at_v * (qi - fL[:v].sum())) / (1 - qi))
+    exact = np.array(exact)
+    c = approx.es_contributions(q=q, order=order, delta=1)
+    assert np.max(np.abs(c / exact - 1)) < bound
+    np.testing.assert_allclose(c.sum(axis=1), [exact_var_es(fL, qi)[1] for qi in q], rtol=bound)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("order", [1, 2])
 def test_bernoulli_lattice_contributions_gordy(order):
@@ -519,3 +598,21 @@ def test_contributions_errors():
         approx.es_contributions(x=4.0, tilted_mean=own, delta=-1)
     with pytest.raises(ValueError):
         approx.es_contributions(x=4.0, tilted_mean=own, correction=1)
+    with pytest.raises(ValueError):
+        approx.es_contributions(x=4.0, q=0.99, tilted_mean=own)
+    with pytest.raises(ValueError):
+        approx.es_contributions(q=1.0, tilted_mean=own)
+
+
+@pytest.mark.parametrize("backend", ["Martin", "Gordy"])
+def test_continuous_q_is_es_contributions_at_var(backend):
+    approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3.0))
+    own = approx._own_tilted_mean
+    q = np.array([0.9, 0.99])
+    np.testing.assert_allclose(
+        approx.es_contributions(q=q, tilted_mean=own, order=2, backend=backend),
+        approx.es_contributions(
+            x=approx.ppf(q, order=2), tilted_mean=own, order=2, backend=backend
+        ),
+        rtol=1e-10,
+    )
