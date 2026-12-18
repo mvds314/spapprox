@@ -122,6 +122,31 @@ def test_creditrisk_plus_without_sectors_is_compound_poisson():
     assert cgf.domain.l is None or np.isinf(cgf.domain.l)
 
 
+def test_creditrisk_plus_is_sum_of_compounds():
+    """The closed form against the same loss built from compound sums, with a Poisson sector."""
+    v, p, W, var = portfolio()
+    W = np.column_stack([W, 0.05 * np.ones(v.size)])
+    var = np.append(var, 0.0)
+    cgf = spa.creditrisk_plus(v, p, W, var)
+    parts = []
+    for w, s2 in [(1 - W.sum(1), 0.0)] + [(W[:, m], var[m]) for m in range(3)]:
+        mu = w @ p
+        severity = spa.discrete(v, w * p / mu)
+        if s2 > 0:
+            Q = s2 * mu / (1 + s2 * mu)
+            parts.append(spa.compound(spa.negative_binomial(r=1 / s2, p=1 - Q), severity))
+        else:
+            parts.append(spa.compound_poisson(mu, severity))
+    ref = parts[0] + parts[1] + parts[2] + parts[3]
+    np.testing.assert_allclose(cgf.domain.l, ref.domain.l, rtol=1e-12)
+    t = np.array([-3.0, -0.5, 1e-3, 0.05, 0.9 * cgf.domain.l])
+    for f in ("K", "dK", "d2K", "d3K", "d4K"):
+        np.testing.assert_allclose(getattr(cgf, f)(t), getattr(ref, f)(t), rtol=1e-12)
+        assert np.shape(getattr(cgf, f)(0.1)) == ()
+    assert cgf.K(0.0) == 0
+    assert np.isnan(cgf.K(1.01 * cgf.domain.l))
+
+
 def test_creditrisk_plus_domain():
     """The bound of each sector is the root of Q_m P_m(e^t) = 1; the smallest one counts."""
     v, p, W, var = portfolio()
