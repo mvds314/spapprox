@@ -21,9 +21,13 @@
         equicoordinate quantile `loc + c * scale` with joint cdf `q` (as `mvtnorm::qmvnorm`);
         marginal quantiles were already `approx[i].ppf(q)`
   - [x] ppf after conditioning in multivariate or bivariate case: `conditional_ppf(q, given,
-        i)`, one continuous variable of interest; replaces the hand-rolled brackets in
-        `examples/example_bootstrap_conditional*.py`. Not done: a lattice variable of
-        interest (`delta`), as for the univariate lattice ppf below
+        i)`, one variable of interest; replaces the hand-rolled brackets in
+        `examples/example_bootstrap_conditional*.py`. A lattice variable of interest:
+        `conditional_ppf(q, given, delta=..., correction=...)`, the smallest lattice point
+        whose lattice `conditional_cdf` reaches `q`, by doubling steps and bisection over the
+        lattice; a NaN cdf (outside the conditional support) counts as 1 above the conditional
+        center and 0 below, so quantiles at the bounds come out as well. Tested on a
+        conditional binomial against a scan of the lattice cdf and the exact quantiles
   - [x] endless divide by zero warnings in example_bootstrap_conditional.py: the fallback
         root finders now run quietly (`util.root_with_fallback`), and multivariate `dK_inv`
         no longer accepts `lm`'s nonzero least-squares minimum as a saddle point
