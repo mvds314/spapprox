@@ -42,6 +42,14 @@ expectation is a tail probability too. The VaR is (5.32), as above. The saddle p
 are within 0.01% of the exact values. Kwok and Zheng's are up to 0.2% lower, and so is their
 Monte Carlo column, so their simulation seems not to match the stated model exactly.
 
+The last table gives the VaR and ES contributions of one obligor per exposure class at the 99%
+VaR, with ``MixtureSaddlePointApprox.var_contributions`` and ``es_contributions``: the loss is a
+mixture over the factor nodes, and numerator and density are averaged over the factor (Huang
+et al., 2007). The VaR contributions are within 1% of the exact ones, the lattice ES
+contributions within 0.01%. At the 95% VaR the exact VaR contributions jump by a factor two
+from one loss value to the next, as few obligors default there; the saddle point gives their
+smooth trend.
+
 References: Kwok and Zheng (2018), Saddlepoint Approximation Methods in Financial Engineering,
 Section 5.2; Acerbi and Tasche (2002), On the coherence of expected shortfall; Gordy (2004),
 Saddlepoint approximation, in CreditRisk+ in the Banking Industry; Huang, Oosterlee and van der Weide (2007), Higher-order saddlepoint
@@ -202,6 +210,50 @@ for i, (q, (kv, kvmc, kes, kesmc)) in enumerate(kwok52.items()):
         f"{q:5.2f} {var52[i]:8.2f} {es52[i]:8.2f} {var_ex[i]:6d} {es_ex[i]:8.2f}"
         f" | {kv:8.2f} {kvmc:8.2f} {kes:8.2f} {kesmc:8.2f}"
     )
+
+
+
+def bernoulli_tilted_mean(v, p):
+    """Tilted means v_i P~(B_i = 1) of the obligor losses of bernoulli_sum, three derivatives."""
+    logit = np.log(p) - np.log1p(-p)
+
+    def derivative(k):
+        def g(s):
+            w = 1 / (1 + np.exp(-(np.multiply.outer(np.asarray(s, dtype=float), v) + logit)))
+            kappa = [w, w * (1 - w), w * (1 - w) * (1 - 2 * w), w * (1 - w) * (1 - 6 * w * (1 - w))]
+            return kappa[k] * v ** (k + 1)
+
+        return g
+
+    return [derivative(k) for k in range(4)]
+
+
+# VaR and ES contributions of the Table 5.1 portfolio, one obligor per exposure class: the loss
+# as a mixture over the factor nodes, numerators and densities averaged over the factor
+v51 = np.repeat(exposures, n_each)
+mix = spa.MixtureSaddlePointApprox([bernoulli_sum(v51, pj) for pj in pz], wz)
+tms = [bernoulli_tilted_mean(v51, pj) for pj in pz]
+classes = np.arange(0, v51.size, n_each)
+num = np.zeros((pmf.size, classes.size))  # exact E[X_i 1{L = x}], adding one obligor at a time
+for pj, wj in zip(pz, wz):
+    for c, i in enumerate(classes):
+        f = np.zeros(pmf.size)
+        f[0] = 1
+        for e in np.delete(v51, i).astype(int):
+            f[e:], f[:e] = (1 - pj) * f[e:] + pj * f[:-e], (1 - pj) * f[:e]
+        e = int(v51[i])
+        num[e:, c] += wj * v51[i] * pj * f[:-e]
+x99 = int(np.searchsorted(cdf, 0.99))
+rows = {
+    "VaR contribution, saddle point": mix.var_contributions(x99, tms, order=2)[classes],
+    "VaR contribution, exact": num[x99] / pmf[x99],
+    "ES contribution, saddle point": mix.es_contributions(x99, tms, order=2, delta=1)[classes],
+    "ES contribution, exact": num[x99:].sum(axis=0) / pmf[x99:].sum(),
+}
+print(f"\nTable 5.1 portfolio, contributions of one obligor at the 99% VaR {x99}")
+print(f"{'exposure':>32}" + "".join(f"{e:>9.0f}" for e in exposures))
+for name, row in rows.items():
+    print(f"{name:>32}" + "".join(f"{r:9.4f}" for r in row))
 
 fig, ax = plt.subplots(facecolor="w")
 ax.semilogy(loss, 1 - cdf, label="Exact")
