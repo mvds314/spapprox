@@ -61,6 +61,7 @@ References
 [12] Broda, Kan (2016) - On distributions of ratios
 """
 
+import functools
 import itertools
 import operator
 from collections.abc import Mapping
@@ -78,6 +79,8 @@ from .cgfs import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
     _bernoulli_portfolio_inputs,
+    _bernoulli_portfolio_saddle_points,
+    _bernoulli_portfolio_support,
     _rotate_quadratic_forms,
     bernoulli_portfolio,
     bernoulli_portfolio_tilted_mean,
@@ -8101,7 +8104,19 @@ class MixtureSaddlePointApprox:
         mix = cls([bernoulli_portfolio(v, pk) for pk in pz], weights)
         mix.tilted_mean = [bernoulli_portfolio_tilted_mean(v, pk) for pk in pz]
         mix.factor_nodes, mix.conditional_pd = x, pz
+        # All components share their exposures: solve their saddle points in one go
+        mix._batch_saddle_points = functools.partial(_bernoulli_portfolio_saddle_points, v, pz)
+        mix._seed_supports(_bernoulli_portfolio_support(v, pz))
+        mix._batch_size_biased = lambda keep: (
+            functools.partial(_bernoulli_portfolio_saddle_points, v, pz[keep], size_biased=True),
+            functools.partial(_bernoulli_portfolio_support, v, pz[keep], size_biased=True),
+        )
         return mix
+
+    def _seed_supports(self, supports):
+        """Store the exact supports ``(lo, hi)`` of the components, for :meth:`_support`."""
+        for c, lo, hi in zip(self.components, *supports):
+            c._mixture_support_cache = (float(lo), float(hi))
 
     @classmethod
     def from_vasicek(cls, exposures, pd, rho, nodes=64, prune=1e-14):
@@ -8319,11 +8334,7 @@ class MixtureSaddlePointApprox:
         """The lattice quantiles of :meth:`ppf` at the 1-d ``q``."""
         if not delta > 0:
             raise ValueError("delta must be positive")
-        bounds = [self._support(c)[0] for c in self.components] + list(self.atoms)
-        bounds = [b for b in bounds if np.isfinite(b)]
-        if not bounds:
-            raise ValueError("A lattice needs a component or atom with a finite lower bound")
-        a = min(bounds)
+        a = self._lattice_anchor()
         lattice = {"delta": delta, "correction": correction, **kwargs}
 
         def F(x):
@@ -8379,7 +8390,15 @@ class MixtureSaddlePointApprox:
         return self._out(y, wrapper, fillna)
 
     def expected_shortfall(
-        self, q, tail="upper", backend="Martin", order=1, fillna=np.nan, **kwargs
+        self,
+        q,
+        tail="upper",
+        backend="Martin",
+        order=1,
+        fillna=np.nan,
+        delta=None,
+        correction=None,
+        **kwargs,
     ):
         r"""
         Expected shortfall at level ``q``, with :math:`v=F^{-1}(q)` from :meth:`ppf`. To allow
@@ -8392,6 +8411,21 @@ class MixtureSaddlePointApprox:
         :math:`\text{ES}_q=(\mathbb{E}[X1_{X\le v}]-v(F(v)-q))/q` for ``tail="lower"``. Without
         an atom at :math:`v`, :math:`F(v)=q` and these are the usual tail means.
 
+        ``backend="Gordy"`` takes the tail mean of a nonnegative loss from the tail
+        probability of its size-biased version :math:`\tilde X`,
+        :math:`\mathbb{E}[X1_{X>x}]=\mu P(\tilde X>x)`, as
+        :meth:`UnivariateSaddlePointApprox.expected_shortfall` does. The size-biased version
+        of the mixture is the mixture of the size-biased components (and atoms), with weights
+        :math:`p_i\mu_i/\mu`. Being a tail probability, it also works for a lattice loss: with
+        ``delta``, :math:`v` is the lattice quantile of :meth:`ppf` and the expected shortfall
+        is the coherent one, Kwok and Zheng (2018), (5.23),
+
+        .. math::
+            \text{ES}_q = \frac{\mu P(\tilde X\geq v)-v\big(q-P(X<v)\big)}{1-q},
+
+        with both probabilities from the lattice :meth:`cdf`. It equals the sum of the
+        coherent contributions of :meth:`es_contributions` with ``q`` and ``delta``.
+
         Parameters
         ----------
         q : array_like
@@ -8400,24 +8434,41 @@ class MixtureSaddlePointApprox:
             ``"upper"`` (default, :math:`X` a loss) or ``"lower"``.
         backend : str, optional
             ``"Martin"`` (default) or ``"BW"``, for the partial expectation, see
-            :meth:`UnivariateSaddlePointApprox.partial_expectation`.
+            :meth:`UnivariateSaddlePointApprox.partial_expectation`, or ``"Gordy"``, see above.
         order : int, optional
             1 (default) or 2, for the quantile and the partial expectation. The second order
             is often much more accurate in the tail: for compound Poisson-gamma losses with
             mean count 1, about 0.5% against 3% for the first.
         fillna : float, optional
             The value to replace NaNs with.
+        delta : float, optional
+            Span of a lattice loss, only with ``backend="Gordy"``, see above and :meth:`ppf`.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``.
         **kwargs
             Passed on to :meth:`ppf` and :meth:`cdf`.
 
         References
         ----------
         [1] Acerbi, Tasche (2002) - On the coherence of expected shortfall
+
+        [2] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.),
+            CreditRisk+ in the Banking Industry.
+
+        [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.
         """
         if tail not in ("lower", "upper"):
             raise ValueError("tail should be 'lower' or 'upper'")
+        if (delta is not None or correction is not None) and backend != "Gordy":
+            raise ValueError("delta and correction require backend='Gordy'")
         wrapper = PandasWrapper(q)
         qa = np.asarray(q, dtype=float)
+        if backend == "Gordy":
+            if tail != "upper":
+                raise ValueError("backend='Gordy' requires tail='upper'")
+            y = self._expected_shortfall_gordy(qa, order, delta, correction, **kwargs)
+            return self._out(np.asarray(y), wrapper, fillna)
         v = np.asarray(self.ppf(qa, order=order, **kwargs), dtype=float)
         F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
         pe = self.partial_expectation(v, tail=tail, backend=backend, order=order)
@@ -8428,6 +8479,60 @@ class MixtureSaddlePointApprox:
             y = (pe - v * (F - qa)) / qa
         return self._out(np.asarray(y), wrapper, fillna)
 
+    def _expected_shortfall_gordy(self, q, order, delta, correction, **kwargs):
+        """The expected shortfall of :meth:`expected_shortfall` with ``backend="Gordy"``."""
+        mu, sb = self.mean, self._size_biased_mixture
+        if delta is None:
+            v = np.asarray(self.ppf(q, order=order, **kwargs), dtype=float)
+            F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
+            upper = mu * (1 - np.asarray(sb.cdf(v, order=order, **kwargs), dtype=float))
+            return (upper + v * (F - q)) / (1 - q)
+        lattice = {"delta": delta, "correction": correction, "order": order, **kwargs}
+        v = np.asarray(self.ppf(q, **lattice), dtype=float)
+        below = np.atleast_1d(v - delta)
+        # Below the support P(X < v) = 0 and P(X~ >= v) = 1; the cdfs need not be defined there
+        inside = below >= self._lattice_anchor()
+        F, tail = np.zeros(below.shape), np.ones(below.shape)
+        if np.any(inside):
+            F[inside] = np.asarray(self.cdf(below[inside], **lattice), dtype=float).reshape(-1)
+            sb_cdf = np.asarray(sb.cdf(below[inside], **lattice), dtype=float).reshape(-1)
+            tail[inside] = 1 - sb_cdf
+        F, tail = F.reshape(v.shape), tail.reshape(v.shape)
+        return (mu * tail - v * (q - F)) / (1 - q)
+
+    @property
+    def _size_biased_mixture(self):
+        r"""
+        The size-biased version of a nonnegative mixture, see :func:`~spapprox.size_biased`:
+        the mixture of the size-biased components and atoms, with weights
+        :math:`p_i\mu_i/\mu`. Components and atoms with mean zero drop out.
+        """
+        if hasattr(self, "_size_biased_mixture_cache"):
+            return self._size_biased_mixture_cache
+        mu = self.mean
+        means = np.array([float(c.cgf.dK0) for c in self.components])
+        if not mu > 0 or np.any(means < 0) or any(a < 0 for a in self.atoms):
+            raise ValueError("backend='Gordy' requires a nonnegative loss with a positive mean")
+        keep = np.flatnonzero(means > 0)
+        sb = MixtureSaddlePointApprox(
+            [self.components[k]._size_biased_approx for k in keep],
+            self.weights[keep] * means[keep] / mu,
+            atoms={a: q * a / mu for a, q in self.atoms.items() if a > 0},
+        )
+        if hasattr(self, "_batch_size_biased"):
+            sb._batch_saddle_points, supports = self._batch_size_biased(keep)
+            sb._seed_supports(supports())
+        self._size_biased_mixture_cache = sb
+        return sb
+
+    def _lattice_anchor(self):
+        """The smallest finite lower bound of the supports of the components and atoms."""
+        bounds = [self._support(c)[0] for c in self.components] + list(self.atoms)
+        bounds = [b for b in bounds if np.isfinite(b)]
+        if not bounds:
+            raise ValueError("A lattice needs a component or atom with a finite lower bound")
+        return min(bounds)
+
     def _component_saddle_points(self, points, **solver_kwargs):
         r"""
         The saddle points of every component at ``points`` (1-d), NaN outside its support.
@@ -8437,6 +8542,8 @@ class MixtureSaddlePointApprox:
         though: so the components are solved in the order of their means, from the one closest
         to the points outwards, each search starting at the saddle point of its neighbour.
         """
+        if hasattr(self, "_batch_saddle_points") and not solver_kwargs:
+            return self._batched_component_saddle_points(points)
         means = np.array([float(c.cgf.dK0) for c in self.components])
         rank = np.argsort(means)
         start = int(np.argmin(np.abs(means[rank] - np.median(points))))
@@ -8456,6 +8563,26 @@ class MixtureSaddlePointApprox:
                         ).reshape(-1)
                     ts[k] = t
                 prev = ts[k]
+        return ts
+
+    def _batched_component_saddle_points(self, points):
+        r"""
+        :meth:`_component_saddle_points` from the batched solver ``_batch_saddle_points`` of a
+        mixture whose components share their structure, e.g., the Bernoulli portfolios of
+        :meth:`from_gaussian_copula`. Points it leaves unsolved inside the support of a
+        component go to that component's own solver.
+        """
+        with np.errstate(all="ignore"):
+            T = np.asarray(self._batch_saddle_points(points), dtype=float)
+        ts = []
+        for c, t in zip(self.components, T):
+            lo, hi = self._support(c)
+            inside = (points > lo) & (points < hi)
+            t = np.where(inside, t, np.nan)
+            missing = inside & np.isnan(t)
+            if np.any(missing):
+                t[missing] = np.asarray(c._dK_inv(points[missing]), dtype=float).reshape(-1)
+            ts.append(t)
         return ts
 
     def _check_contribution_inputs(self, tilted_mean, needed):
