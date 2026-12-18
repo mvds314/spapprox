@@ -21,8 +21,11 @@ against scipy or one-dimensional integrals. "fail" means NaN.
    0.7 ms against 4 ms. With numerical derivatives we are two to three times slower than they
    are (0.8-0.9 s).
 2. **Far upper tail:** they compute `P(X >= x)` directly and keep their accuracy to 1e-40 and
-   beyond. Our univariate cdf has no upper tail form, so `1 - cdf` is lost to rounding below
-   about 1e-16 (it returns 0). The one real gap in the univariate case.
+   beyond. Our univariate cdf had no upper tail form, so `1 - cdf` was lost to rounding below
+   about 1e-16 (it returns 0). The one real gap in the univariate case; since closed by
+   `cdf(x, tail="upper")` (order 2: 6e-4 at 1e-20 and 1e-40 for the gamma, theirs 5e-4; 3e-5
+   and 2e-5 for the noncentral chi-square, theirs 7e-5 and 4e-5). The script now uses it; the tables below are from the first
+   run, with `1 - cdf`.
 3. **Univariate accuracy:** our Lugannani-Rice order 1 and theirs are alike (both 2-3% far in the
    lower tail); our order 2 is the more accurate in 11 of 14 cells, by a factor 1.3 to 75.
 4. **Numerical derivatives, univariate:** order 1 is as accurate as with exact derivatives
@@ -131,9 +134,9 @@ Theirs take 0.02-0.05 s per point throughout. The full tables are printed by the
 
 ## Follow-ups (in `docs/TODO.md`)
 
-- An upper tail for the univariate cdf, `cdf(x, tail="upper")` or `sf`, computed as
+- Done: an upper tail for the univariate cdf, `cdf(x, tail="upper")`, computed as
   `Phi(-w) - phi(w) (1/w - 1/u)` (and the lattice and order 2 analogues) instead of `1 - cdf`,
-  as the multivariate `cdf` already has. Also for `ppf` of small upper probabilities.
+  and `ppf(q, tail="upper")` for small upper probabilities.
 - The `KL` backend: 1.2 s per point in the tails of this model, where `Kolassa` takes 0.03 s,
   and less accurate at low correlation (5-10% against 1-5%). Find where the time goes.
 - Numerical multivariate derivatives: 13-195 s per orthant point, and NaN at 6 of the 27

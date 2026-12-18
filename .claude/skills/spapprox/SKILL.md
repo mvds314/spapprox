@@ -291,7 +291,8 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   its own formula. Needs `definite_pair=(beta, delta)` when `K` has no minimum (e.g. a
   positive denominator: `(np.inf, 1)`). Not a `SaddlePointApprox` subclass: `R` has no cgf.
 
-`cdf` has two interchangeable backends selected by `backend=`: `"LR"`
+`cdf(tail="upper")` and `ppf(q, tail="upper")` give the univariate upper tail directly (no `1 - cdf`
+cancellation; `_isf_t` solves in log scale). `cdf` has two interchangeable backends selected by `backend=`: `"LR"`
 (Lugannani-Rice, the default) and `"BN"` (Barndorff-Nielsen). Both are singular
 at $t=0$ and both special-case it with a $K'''(0)$-based expression -- which is
 why `d3K0` must be obtainable for any CGF you intend to take a cdf of.
