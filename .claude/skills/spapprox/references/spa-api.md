@@ -447,6 +447,12 @@ saddle point at `x` (first correction) or `x - delta/2` (second) for the upper t
 `v_j`), each root search warm-started from `L`'s saddle point; about 0.2 s per obligor.
 CreditRisk+ portfolio of `tests/test_creditrisk_plus.py`, 99% VaR, against an FFT: VaR 21% ->
 3.8%, ES Martin lattice 14% -> 1.9%, Gordy 4% -> 1.7%. `examples/example_creditrisk_plus.py`.
+`q=` instead of `x`/`t` (both classes): contributions at `v = ppf(q)`; for a lattice those to
+the coherent ES, `(E[Y_j 1{L >= v}] - E[Y_j | L = v](q - P(L < v))) / (1 - q)`
+(`_coherent_es_contributions`, VaR contribution from `_var_contributions` at the same order,
+`P(L < v)` from the same backend as the numerator). Martin: sum = coherent ES with the Martin
+tail expectation, exactly; Gordy: ~ `expected_shortfall(backend="Gordy", delta=...)`. CreditRisk+
+95/99%: order 1 13%, order 2 2-3.6%, Gordy 1.6-2.1%. `_es_contributions_gordy` returns `(p, num)`.
 
 ## Estimating equations
 
