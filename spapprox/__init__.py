@@ -46,9 +46,11 @@ from .cgfs import (
     weighted_chi2,
 )
 from .domain import Domain
+from .imhof import imhof_sf
 from .spa import (
     BivariateSaddlePointApprox,
     EstimatingEquationSaddlePointApprox,
+    MarginalSaddlePointApprox,
     MixtureSaddlePointApprox,
     MultivariateEstimatingEquationSaddlePointApprox,
     MultivariateSaddlePointApprox,
@@ -91,6 +93,7 @@ __all__ = [
     "MixtureSaddlePointApprox",
     "exponential",
     "gamma",
+    "imhof_sf",
     "generalized_normal",
     "inverse_gaussian",
     "jensen_multivariate_gamma",
@@ -112,6 +115,7 @@ __all__ = [
     "optimal_tilt",
     "poisson",
     "quadratic_form",
+    "MarginalSaddlePointApprox",
     "RatioSaddlePointApprox",
     "RuinProbability",
     "Timer",

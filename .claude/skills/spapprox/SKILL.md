@@ -262,6 +262,9 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   M-estimate (proposal 2, `"mad"` or a fixed scale); the count within `k` is fixed at its
   observed value, and the default backend is `"integrate"`, as Huber's kinks break Laplace and
   Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`.
+- `MarginalSaddlePointApprox(cgf, g, g_inv)` -- marginal of `Y_1` where `X = g(Y)` has a
+  bivariate cgf (Daniels-Young), e.g. the noncentral t. `spa.imhof_sf` is Imhof's exact tail of
+  a weighted chi-square sum.
 - `MixtureSaddlePointApprox(components, weights, atoms=None)` -- mixes the approximations of
   components (approximations or cgfs) and point masses: `pdf`, `cdf`, `ppf`, `mean`,
   `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche), and

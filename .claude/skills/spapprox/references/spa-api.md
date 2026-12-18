@@ -597,6 +597,19 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
 
 ## Mixtures of approximations
 
+`MarginalSaddlePointApprox(cgf, g, g_inv, dg=None, d2g=None, support)`: Daniels and Young
+(1991), Broda and Paolella (2011) (32.29)-(32.30): marginal pdf/cdf/ppf of `Y_1` where
+`X = g(Y)` has a bivariate cgf. Per `y_1` solves `(t_1, t_2, y_2)` from `K'(t) = g(y)`,
+`t' dg/dy_2 = 0` (`root_with_fallback`, hybr then lm) by continuation from `alpha`
+(`g_inv(K'(0))_1`, `t = 0`), halving failed steps; solved points cached (`_solved_y`). cdf
+interpolated across `alpha` (within `1e-3 (1 + |alpha|)`). `pdf(normalize_pdf=True)` divides by
+`quad` over `support`. Student t exact after normalizing; nct 0.2% / 7e-4.
+`tests/test_marginal.py`, `examples/example_noncentral_t.py`.
+
+`spa.imhof_sf(q, weights, df=1, nc=0, tol=1e-7)` (`spapprox/imhof.py`): Imhof's exact tail of
+`sum lambda_i chi2(h_i, delta_i)`; Gauss-Legendre over half periods up to the truncation point,
+or, past 200000 intervals (few degrees of freedom), QAWF Fourier integrals for the tail.
+
 `MixtureSaddlePointApprox(components, weights, atoms=None)`: `F(x) = sum p_i F_i(x) +
 sum q_j 1{a_j <= x}`, each `F_i` the component's own saddle point approximation. Use it for a
 mixture itself; the approximation of the mixture cgf (`spa.mixture`) is poor for a single draw
