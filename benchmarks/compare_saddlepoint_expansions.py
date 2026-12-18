@@ -92,9 +92,9 @@ def univariate_cases():
 
 
 def ours_tail(cgf, x, lower, order):
-    """Our tail probability at one point: the cdf, or one minus it."""
-    F = float(spa.UnivariateSaddlePointApprox(cgf).cdf(x=x, order=order))
-    return F if lower else 1 - F
+    """Our tail probability at one point, the lower or the upper one."""
+    tail = "lower" if lower else "upper"
+    return float(spa.UnivariateSaddlePointApprox(cgf).cdf(x=x, order=order, tail=tail))
 
 
 def theirs_tail(K, x, lower, order):
@@ -120,15 +120,12 @@ def univariate_accuracy():
                 row = f"{name:>13} {'lower' if lower else 'upper':>5} {p:7.0e} {x:8.3g} |"
                 row += " ".join(fmt(e) for e in errs[:4]) + " | "
                 print(row + " ".join(fmt(e) for e in errs[4:]))
-        # Beyond 1e-16 one minus the cdf is lost to rounding; theirs computes P(X >= x)
+        # Far beyond 1e-16, where one minus the cdf would be lost to rounding
         for p in (1e-20, 1e-40):
             x = float(dist.isf(p))
-            ours = timed(lambda: ours_tail(exact_cgf, x, False, 2))[0]
-            theirs = timed(lambda: theirs_tail(K, x, False, 2))[0]
-            print(
-                f"{name:>13} upper {p:7.0e} {x:8.3g} | ours o2 1 - cdf = {ours:.1e}, "
-                f"theirs o2 rel. error {fmt(rel(theirs, p))}"
-            )
+            ours = rel(timed(lambda: ours_tail(exact_cgf, x, False, 2))[0], p)
+            theirs = rel(timed(lambda: theirs_tail(K, x, False, 2))[0], p)
+            print(f"{name:>13} upper {p:7.0e} {x:8.3g} | ours o2 {fmt(ours)}, theirs o2 {fmt(theirs)}")
     print()
 
 
