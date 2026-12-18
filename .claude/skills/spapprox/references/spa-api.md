@@ -625,8 +625,11 @@ is meant for further algebra (sums, means, compound sums).
   discarded.
 - `ppf` widens a bracket from the mean in steps of the standard deviation, then `brentq`;
   inside an atom's jump it returns the atom.
-- `expected_shortfall(q, tail, backend, order)` uses Acerbi-Tasche, `(E[X 1{X>v}] +
-  v (F(v) - q)) / (1 - q)`, correct with atoms. `order=2` is far better in the tail: for
+- `expected_shortfall(q, tail, backend, order, delta, correction)` uses Acerbi-Tasche,
+  `(E[X 1{X>v}] + v (F(v) - q)) / (1 - q)`, correct with atoms. `backend="Gordy"` (upper tail,
+  nonnegative loss) takes `E[X 1{X>v}] = mu P(X~ > v)` from `_size_biased_mixture` (the
+  components' `_size_biased_approx`, weights `p_k mu_k / mu`, positive atoms kept); with
+  `delta`, the coherent lattice ES `(mu P(X~ >= v) - v (q - P(X < v))) / (1 - q)`. `order=2` is far better in the tail: for
   compound Poisson-gamma with mean count 1 the ES error drops from ~2% to ~0.2%.
 - `var_contributions(x, tilted_mean, order, normalize_pdf=False, delta)` and
   `es_contributions(x, tilted_mean, tail, order, backend, delta, correction, q)`: one tilted-mean
@@ -644,6 +647,10 @@ is meant for further algebra (sums, means, compound sums).
   Sets `tilted_mean`, `factor_nodes`, `conditional_pd`. `from_vasicek(exposures, pd, rho)`:
   loadings `sqrt(rho)`. `_mix` (pdf, cdf, partial_expectation) solves the components through
   `_component_saddle_points` and passes `t` (lattice cdf at `x + delta` or `x + delta / 2`).
+  Sets `_batch_saddle_points` (`cgfs._bernoulli_portfolio_saddle_points`: one vectorized
+  bracketed Newton over all nodes and points, 300x faster than per component, fallback to the
+  component's solver where it fails) and seeds exact supports (`_bernoulli_portfolio_support`,
+  `_seed_supports`); `_batch_size_biased(keep)` does the same for `_size_biased_mixture`.
   `ppf(q, delta, correction)` / `_lattice_ppf`: continuous quantile to `delta / 4`, then lattice
   steps from the smallest finite support bound. `es_contributions(q=..., delta=...)`: coherent,
   with the mixture VaR contributions (`_var_contributions`). Two-factor example: VaR exact, ES

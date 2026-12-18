@@ -2386,6 +2386,90 @@ def _bernoulli_tilted_cumulants(v, p):
     return f
 
 
+def _bernoulli_portfolio_saddle_points(
+    v, pd, x, size_biased=False, tol=1e-12, max_iter=200, chunk=4_000_000
+):
+    r"""
+    The saddle points of many :func:`bernoulli_portfolio` cgfs with shared exposures at once:
+    :math:`t_{kj}` with :math:`K_k'(t_{kj})=x_j`, for the default probabilities ``pd[k]`` of
+    shape ``(K, n)`` and points ``x`` of shape ``(P,)``. With ``size_biased``, of their
+    size-biased versions instead (see :func:`size_biased`), with
+    :math:`\tilde K'=K'+K''/K'`.
+
+    One vectorized Newton iteration over all ``(k, j)``, safeguarded by a bracket: the
+    derivative of a cgf increases in :math:`t`, so the sign of the residual moves one end of
+    the bracket. A Newton step that leaves the bracket bisects it, or, while the bracket is
+    open on one side, steps :math:`4/\min_iv_i` towards that side; steps are capped at that
+    length too. Returns shape ``(K, P)``, NaN outside the open support of a cgf and where the
+    iteration did not converge.
+    """
+    v = np.asarray(v, dtype=float)
+    pd = np.atleast_2d(np.asarray(pd, dtype=float))
+    x = np.asarray(x, dtype=float).reshape(-1)
+    with np.errstate(divide="ignore"):
+        logit = np.log(pd) - np.log1p(-pd)
+    lo, hi = _bernoulli_portfolio_support(v, pd, size_biased)
+    out = np.full((pd.shape[0], x.size), np.nan)
+    step_max = 4 / v.min()
+    rows = max(1, chunk // max(1, x.size * v.size))
+    for start in range(0, pd.shape[0], rows):
+        sl = slice(start, start + rows)
+        lg = logit[sl, None, :]
+        xs = np.broadcast_to(x, (lg.shape[0], x.size))
+        span = hi[sl, None] - lo[sl, None]
+        inside = (lo[sl, None] < xs) & (xs < hi[sl, None])
+        xtol = tol * np.maximum(1.0, span) * np.ones(xs.shape)
+        t = np.zeros(xs.shape)
+        a, b = np.full(xs.shape, -np.inf), np.full(xs.shape, np.inf)
+        done = ~inside
+        for _ in range(max_iter):
+            with np.errstate(all="ignore"):
+                f, d = _bernoulli_saddle_point_residual(lg, t, v, xs, size_biased)
+            done |= np.abs(f) <= xtol
+            if np.all(done):
+                break
+            a, b = np.where(f < 0, t, a), np.where(f > 0, t, b)
+            with np.errstate(all="ignore"):
+                tn = np.clip(t - f / d, t - step_max, t + step_max)
+            both = np.isfinite(a) & np.isfinite(b)
+            # Converged where the bracket is too narrow to move the iterate any further
+            done |= both & (b - a <= 4 * np.finfo(float).eps * np.maximum(1.0, np.abs(t)))
+            bad = ~(np.isfinite(tn) & (tn > a) & (tn < b))
+            side = np.where(np.isfinite(a), a + step_max, b - step_max)
+            tn = np.where(bad, np.where(both, (a + b) / 2, side), tn)
+            t = np.where(done, t, tn)
+        with np.errstate(all="ignore"):
+            f, _ = _bernoulli_saddle_point_residual(lg, t, v, xs, size_biased)
+        out[sl] = np.where(inside & (np.abs(f) <= 1e3 * xtol), t, np.nan)
+    return out
+
+
+def _bernoulli_portfolio_support(v, pd, size_biased=False):
+    r"""
+    The bounds ``(lo, hi)`` of the support of :func:`bernoulli_portfolio` for the default
+    probabilities ``pd`` of shape ``(K, n)``, each of shape ``(K,)``, or of its size-biased
+    version: that tends to the smallest possible positive loss as :math:`t\to-\infty`.
+    """
+    v, pd = np.asarray(v, dtype=float), np.atleast_2d(np.asarray(pd, dtype=float))
+    lo, hi = (v * (pd >= 1)).sum(-1), (v * (pd > 0)).sum(-1)
+    if size_biased:
+        smallest = np.where(pd > 0, v, np.inf).min(-1)
+        lo = np.where(lo > 0, lo, smallest)
+    return lo, hi
+
+
+def _bernoulli_saddle_point_residual(logit, t, v, x, size_biased):
+    """Residual and derivative of the saddle point equation of
+    :func:`_bernoulli_portfolio_saddle_points`."""
+    w = expit(logit + t[..., None] * v)
+    u = w * (1 - w)
+    k1, k2 = (w * v).sum(-1), (u * v**2).sum(-1)
+    if not size_biased:
+        return k1 - x, k2
+    k3 = (u * (1 - 2 * w) * v**3).sum(-1)
+    return k1 + k2 / k1 - x, k2 + (k3 * k1 - k2**2) / k1**2
+
+
 def equilibrium(cgf):
     r"""
     Cumulant generating function of the equilibrium (integrated tail) distribution of a

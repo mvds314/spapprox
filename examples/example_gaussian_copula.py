@@ -17,6 +17,8 @@ sector. The loss is integer valued, so the VaR is the lattice quantile (``delta=
 expected shortfall the coherent one of Acerbi and Tasche (2002), Kwok and Zheng (5.23). Its
 contributions ``es_contributions(q=..., delta=1)`` split the atom at the VaR and add up to it,
 which is how Huang et al. (2007) compute the expected shortfall itself.
+``expected_shortfall(q, backend="Gordy", delta=1)`` gets it directly instead, from a tail
+probability of the size-biased loss (Gordy, 2004).
 
 The exact values use the same quadrature nodes: given the factors the loss distribution
 follows by adding one obligor at a time. So the comparison isolates the saddle point error from
@@ -72,7 +74,10 @@ for w, pk in zip(approx.weights, approx.conditional_pd):
         num[e:, j] += w * exposures[j] * pk[j] * rest[:-e]
 cdf, loss = np.cumsum(pmf), np.arange(size)
 
-print(f"\n{'q':>6} {'VaR':>5} {'exact':>6} | {'ES':>8} {'exact':>8} | max error contributions")
+print(
+    f"\n{'q':>6} {'VaR':>5} {'exact':>6} | {'ES':>8} {'Gordy':>8} {'exact':>8} |"
+    " max error contributions"
+)
 for q in (0.95, 0.99, 0.999):
     var = float(approx.ppf(q, delta=1, order=2))
     contrib = approx.es_contributions(q=q, order=2, delta=1)
@@ -81,7 +86,11 @@ for q in (0.95, 0.99, 0.999):
     es_exact = ((loss * pmf)[v:].sum() - v * (q - below)) / (1 - q)
     c_exact = (num[v:].sum(axis=0) - num[v] / pmf[v] * (q - below)) / (1 - q)
     err = np.max(np.abs(contrib / c_exact - 1))
-    print(f"{q:6.3f} {var:5.0f} {v:6d} | {contrib.sum():8.3f} {es_exact:8.3f} | {100 * err:.2f}%")
+    es_gordy = float(approx.expected_shortfall(q, backend="Gordy", delta=1, order=2))
+    print(
+        f"{q:6.3f} {var:5.0f} {v:6d} | {contrib.sum():8.3f} {es_gordy:8.3f} {es_exact:8.3f} |"
+        f" {100 * err:.2f}%"
+    )
 
 # Contributions at the 99% level per sector, summed over the obligors
 q = 0.99
