@@ -1503,14 +1503,29 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
 - [x] an upper orthant `P(X >= x)` in the multivariate cdf: `cdf(x, tail="upper")`, all
       backends and lattices, as `P(-X <= -x)`; inclusion-exclusion over lower orthants cancels
       badly in the tail (for the trivariate common component case at 1.2e-6 it gives 2.9e-6)
-- [ ] compare speed and robustness, e.g. close to the domain boundary and for dependent
-      components, where our numerical derivatives are weakest
+- [x] compare speed and robustness, e.g. close to the domain boundary and for dependent
+      components, where our numerical derivatives are weakest: see
+      `docs/saddlepoint_expansions_comparison.md` and
+      `benchmarks/compare_saddlepoint_expansions.py`. With exact derivatives we are about 200
+      times faster over a curve and as accurate or more at the same order; with numerical
+      ones our multivariate cdfs take 13-195 s per point and return NaN at 6 of 27 points.
+      Follow-ups:
+  - [ ] an upper tail for the univariate cdf (`tail="upper"` or `sf`): `1 - cdf` returns 0
+        below about 1e-16, where theirs stays accurate to 1e-40; also for `ppf`
+  - [ ] the `KL` bivariate backend takes 1.2 s per point in the tails of the common component
+        model, against 0.03 s for `Kolassa`, and is less accurate there at low correlation
+  - [ ] a second-order orthant probability: their order 2 is 10-500 times more accurate at
+        correlation 0.8 and 0.95 (see "features they have and we lack" below)
+  - [ ] the second-order univariate cdf with numerical derivatives breaks down far in the
+        lower tail (22% at 1e-12 for a gamma), from the numerical `d4K`
 - [ ] features they have and we lack: higher-order expansions, ratios and Studentized means
       (`ratio_density`, `studentized_tailprob`; ratios done, the studentized bootstrap mean
       done: `StudentizedMeanSaddlePointApprox`), Wishart cgfs (quadratic forms in normal
       variables and noncentral chi-squared: done), conditional distributions with more tail components
 - [ ] consider automatic differentiation instead of (or alongside) numdifftools/findiff for
-      cgfs without analytic derivatives
+      cgfs without analytic derivatives. The comparison above shows where it would pay: the
+      multivariate cdfs with numerical derivatives (13-195 s per point, some NaN) and the
+      numerical `d4K` far in a tail
 - [x] features we have and they lack, worth highlighting in the README: estimating equations
       and resampling (bootstraps, jackknife, permutation tests), the empirical cgf, cgf operators
       and `Domain` algebra, pandas round-trip
