@@ -283,7 +283,12 @@ other components, in index order; `i` defaults to 0) still works. `conditional_p
 i)` inverts the scalar conditional cdf with `_solve_increasing` (Brent after a doubling
 bracket search from $K_i'(\tau_0)$ in conditional standard deviations, bisecting back where
 the cdf is NaN, e.g. outside an empirical cgf's hull); `_conditional_cdf_at(tau0=)` reuses
-the denominator saddle point. No lattice `delta`. The approximation: Skovgaard's double saddlepoint,
+the denominator saddle point. With `delta` (and `correction`) it returns the smallest
+lattice point with lattice cdf >= q: `_smallest_index_reaching` (doubling steps from
+$K_i'(\tau_0)$ in conditional standard deviations, then bisection over lattice indices), a
+NaN cdf read as 1 above $K_i'(\tau_0)$ and 0 below, so quantiles at the bounds of the
+conditional support come out too; the lattice is anchored at the marginal support of $X_i$
+(lower bound, else upper, else 0). The approximation: Skovgaard's double saddlepoint,
 $F \approx \Phi(w) + \phi(w)(1/w - 1/u)$ (Broda & Paolella 32.24-32.26), error
 $O(n^{-1})$, exact for the normal. The numerator saddlepoint is the full one, the
 denominator one is the marginal saddlepoint of $X_J$. Near $w=u=0$ the cdf is

@@ -2821,7 +2821,16 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
     def conditional_ppf(
-        self, q, given, i=None, backend=None, fillna=np.nan, xtol=1e-10, **solver_kwargs
+        self,
+        q,
+        given,
+        i=None,
+        backend=None,
+        fillna=np.nan,
+        xtol=1e-10,
+        delta=None,
+        correction=None,
+        **solver_kwargs,
     ):
         r"""
         Percent point function of the conditional distribution of :math:`X_i` given
@@ -2834,18 +2843,36 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         evaluation of the cdf solves a saddle point equation, so expect some tens of them per
         quantile.
 
+        With ``delta``, :math:`X_i` lies on a lattice and the quantile is the smallest lattice
+        point :math:`x` with :math:`\hat F(x\mid x_J)\geq q`, with :math:`\hat F` the lattice
+        :meth:`conditional_cdf`, as :meth:`UnivariateSaddlePointApprox.ppf` does. The lattice
+        is assumed to contain the lower bound of the support of the marginal of :math:`X_i` if
+        it is finite, else the upper bound if that is finite, else 0. The lattice cdf is NaN
+        where its saddle point leaves the conditional support; there it is taken to be 1 above
+        the singular point :math:`K_i'(\tau_0)` and 0 below it. The lattice point is then found
+        by steps that double from one conditional standard deviation, followed by bisection
+        over the lattice, so that a quantile at a bound of the conditional support is found
+        as well. With ``correction=1`` the cdf at the lattice point below an upper bound of the
+        conditional support needs the saddle point at the bound, so that point is returned for
+        every :math:`q` above the cdf at the point below it.
+
         Parameters
         ----------
         q : array_like
             Probabilities. For 0 and 1, which would be the bounds of the conditional support,
             ``fillna`` is returned.
         given, i, backend :
-            See :meth:`conditional_cdf`. Only a single, continuous variable of interest is
-            supported.
+            See :meth:`conditional_cdf`. Only a single variable of interest is supported.
         fillna : float, optional
             The value returned where no quantile is found.
         xtol : float, optional
-            Absolute tolerance on the quantile. Default is 1e-10.
+            Absolute tolerance on the quantile, for a continuous variable. Default is 1e-10.
+        delta : float, optional
+            Span of the lattice of :math:`X_i`, for a discrete variable of interest, see above
+            and :meth:`conditional_cdf`.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``, see
+            :meth:`conditional_cdf`.
         **solver_kwargs
             Passed on to the solver of the saddle point equations.
 
@@ -2866,17 +2893,35 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         >>> approx = spa.BivariateSaddlePointApprox(spa.multivariate_norm(cov=cov))
         >>> np.round(approx.conditional_ppf([0.5, 0.75], given={0: 1.0}), 4)
         array([0.8   , 1.2047])
+
+        A lattice variable: for independent Poisson counts :math:`N_1` and :math:`N_2` with means
+        2 and 3, :math:`N_1` given :math:`N_1+N_2=10` is binomial with 10 trials and success
+        probability 0.4, whose 90% quantile is 6:
+
+        >>> cgf = spa.MultivariateCumulantGeneratingFunction.from_univariate(
+        ...     spa.poisson(2.0), spa.poisson(3.0)
+        ... ).ldot([[1, 0], [1, 1]])
+        >>> approx = spa.BivariateSaddlePointApprox(cgf)
+        >>> float(approx.conditional_ppf(0.9, given={1: 10.0}, delta=1))
+        6.0
         """
         if isinstance(given, Mapping):
             approx, i, given = self._resolve_given(given, i)
             if approx is not self:
-                return approx.conditional_ppf(q, given, i, backend, fillna, xtol, **solver_kwargs)
+                return approx.conditional_ppf(
+                    q, given, i, backend, fillna, xtol, delta, correction, **solver_kwargs
+                )
         i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
             raise ValueError("conditional_ppf needs a single variable of interest")
         backend = "Skovgaard" if backend is None else backend
         if backend not in ("Skovgaard", "Kolassa"):
             raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard' or 'Kolassa'")
+        correction = _check_correction(correction, delta)
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        if backend == "Kolassa" and correction == 1:
+            raise NotImplementedError("correction=1 requires backend='Skovgaard'")
         wrapper = PandasWrapper(q)
         q = np.asarray(q, dtype=float)
         given = np.asarray(given, dtype=float)
@@ -2885,6 +2930,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if np.any((q < 0) | (q > 1)):
             raise ValueError("q must lie in [0, 1]")
         i, J, q, given = self._conditional_inputs(q, given, i)
+        if delta is not None:
+            lower, upper = UnivariateSaddlePointApprox(self.cgf[i]).support()
+            origin = lower if np.isfinite(lower) else upper if np.isfinite(upper) else 0.0
         y = np.full(q.size, np.nan)
         for k, (qq, xJ) in enumerate(zip(q.ravel(), given)):
             if not (0 < qq < 1 and np.isfinite(xJ).all()):
@@ -2895,12 +2943,27 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 continue
             sd = 1 / np.sqrt(np.linalg.inv(H0)[i, i])
 
+            center = float(self.cgf.dK(tau0)[i])
+            if delta is not None:
+
+                def G(n, xJ=xJ, tau0=tau0, center=center):
+                    v = origin + n * delta
+                    F = self._conditional_cdf_at(
+                        v, xJ, i, J, backend, delta, correction, tau0=tau0, **solver_kwargs
+                    )
+                    return F if np.isfinite(F) else float(v > center)
+
+                n0 = int(np.ceil((center - origin) / delta))
+                n = _smallest_index_reaching(G, qq, n0, max(1, int(sd / delta)))
+                y[k] = origin + n * delta
+                continue
+
             def F(v, xJ=xJ, tau0=tau0):
                 return self._conditional_cdf_at(
                     v, xJ, i, J, backend, tau0=tau0, **solver_kwargs
                 )
 
-            y[k] = _solve_increasing(F, qq, float(self.cgf.dK(tau0)[i]), sd, xtol=xtol)
+            y[k] = _solve_increasing(F, qq, center, sd, xtol=xtol)
         y = np.where(np.isnan(y), fillna, y).reshape(q.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
@@ -5077,6 +5140,37 @@ def _solve_increasing(F, q, x0, step, xtol=1e-10, max_iter=100):
         x0 = x1
         step *= 2
     return np.nan
+
+
+def _smallest_index_reaching(G, q, n0, step, max_iter=64):
+    r"""
+    The smallest integer :math:`n` with :math:`G(n)\geq q`, for a nondecreasing :math:`G` on
+    the integers, such as a cdf on a lattice. The search starts at ``n0`` and brackets the
+    answer by steps that double from ``step``, then bisects. Returns NaN if no bracket is
+    found within ``max_iter`` doublings.
+    """
+    if G(n0) >= q:
+        hi = n0  # G(hi) >= q; find lo below with G(lo) < q
+        for _ in range(max_iter):
+            lo = hi - step
+            if G(lo) < q:
+                break
+            hi, step = lo, 2 * step
+        else:
+            return np.nan
+    else:
+        lo = n0  # G(lo) < q; find hi above with G(hi) >= q
+        for _ in range(max_iter):
+            hi = lo + step
+            if G(hi) >= q:
+                break
+            lo, step = hi, 2 * step
+        else:
+            return np.nan
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if G(mid) >= q else (mid, hi)
+    return hi
 
 
 def _signed_root(sign, arg):
