@@ -58,7 +58,9 @@
           `expected_shortfall(backend="Gordy")`, lattice ES (5.23) with `delta`. See
           `docs/creditrisk_plus_plan.md`, Outcome: (5.23) needs a minus sign, and Table 5.2 is
           0.2% below the exact values
-    - [ ] copulas (Kwok and Zheng, chapter 5)
+    - [x] copulas (Kwok and Zheng, chapter 5): the Gaussian copula default model of Section
+          5.1.2, `MixtureSaddlePointApprox.from_gaussian_copula`, see
+          `docs/gaussian_copula_plan.md` and `examples/example_gaussian_copula.py`
     - [ ] risk contributions in CreditRisk+ (Kwok and Zheng 5.2.2; Gordy 2002), compound gamma
           sector factors and sector correlation, see "Later" in `docs/creditrisk_plus_plan.md`
   - [x] Work on distributions of quotients: `RatioSaddlePointApprox` and ratios of quadratic
@@ -1430,8 +1432,11 @@ where the approximation is undefined, now give NaN instead of garbage.
         `examples/example_credit_portfolio_es.py`): average numerator and density over the
         factor, as the tail probabilities there: `MixtureSaddlePointApprox.var_contributions`
         and `es_contributions`, see `docs/mixture_contributions_plan.md`
-  - [ ] a `vasicek` factory for the mixture over the factor and its tilted means, and `q` for
-        a lattice mixture (needs a lattice `ppf` of `MixtureSaddlePointApprox`)
+  - [x] a `vasicek` factory for the mixture over the factor and its tilted means, and `q` for
+        a lattice mixture: `MixtureSaddlePointApprox.from_vasicek`, `from_gaussian_copula`,
+        `ppf(delta=...)`, see `docs/gaussian_copula_plan.md`
+  - [ ] a batched saddle point solver over the components of a Gaussian copula mixture
+        (shared exposures), and `MixtureSaddlePointApprox.expected_shortfall(delta=...)`
   - [x] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
         zero" warnings while it searches; quiet them as `util.root_with_fallback` does
   - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see
