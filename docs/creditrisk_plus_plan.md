@@ -137,7 +137,22 @@ lattice quantile. With Gordy's form, `E[L 1{L >= v}] = mu P(L~ >= v)`, the latti
   the derivative of `K` in the exposure of obligor `i`. Done: `creditrisk_plus_tilted_mean` with
   the univariate `var_contributions` and `es_contributions`, see
   `docs/es_contributions_plan.md`.
-- Compound gamma sector factors (Ebmeyer, 2005), sector correlation (Giese, 2003).
+- Compound gamma sector factors (Ebmeyer, 2005), sector correlation (Giese, 2003). Done:
+  `creditrisk_plus(..., background_var=s0)` and the same argument of
+  `creditrisk_plus_tilted_mean`. Model: a common gamma factor `Y` with mean 1 and variance
+  `s0`; given `Y` the relative sector factors are independent gamma with mean `Y` and variance
+  `s_m^2 Y` (a zero-variance sector is `Y` itself); the idiosyncratic part stays independent.
+  So `Var S_m = s_m^2 + s0` and `Cov(S_k, S_m) = s0` for every pair. The cgf is
+  `mu_0 (P_0 - 1) - log(1 - s0 Lambda) / s0`, `Lambda` the sector part of the independent
+  model; derivatives and tilted means by the chain rule. Neither Giese (2003) nor Ebmeyer
+  (2005) was at hand: the secondary literature describes Giese's compound gamma model as giving
+  a uniform covariance across sectors, which this model does, but its definition was not checked
+  against the original. Checks: an FFT of the pgf (`background_pmf_and_numerators` in
+  `tests/test_creditrisk_plus.py`) against the cumulants, a Monte Carlo simulation of the model
+  as stated (mean, variance, tails and the sector covariances 0.5 within simulation error), and
+  the lattice VaR and contributions against the FFT: order 2 ES contributions 1.5-1.9%, VaR
+  contributions 3-7%, as without background factor. Pair-specific correlations: load obligors
+  on a shared sector next to their own (the "hidden gamma" structure is linear like this).
 
 ## Outcome
 

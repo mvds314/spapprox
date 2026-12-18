@@ -641,3 +641,103 @@ def test_continuous_q_is_es_contributions_at_var(backend):
         ),
         rtol=1e-10,
     )
+
+
+# background factor (compound gamma)
+
+
+def background_pmf_and_numerators(v, p, W, s2, s0, size):
+    """
+    Exact pmf of the CreditRisk+ loss with a common background factor, and the contribution
+    numerators E[L_i 1{L = x}], by an FFT of the pgf
+    F(z) = exp(mu_0 (P_0(z) - 1)) (1 - s0 Lambda(z))^(-1/s0) and of
+    E[L_i z^L] = v_i p_i z^{v_i} (w_i0 + H(z) sum_m w_im c_m(z)) F(z), with H = 1 / (1 - s0 Lambda)
+    and c_m = 1 / (1 - s_m^2 u_m), u_m = sum_i w_im p_i (z^{v_i} - 1).
+    """
+    v = np.asarray(v, dtype=int)
+    z = np.exp(-2j * np.pi * np.arange(size) / size)
+    zv = z[:, None] ** v[None, :]
+    w0 = 1 - W.sum(1)
+    lam, R = 0, 0
+    for m in range(W.shape[1]):
+        u = zv @ (W[:, m] * p) - W[:, m] @ p
+        if s2[m] == 0:
+            lam, c = lam + u, np.ones(size)
+        else:
+            lam, c = lam - np.log(1 - s2[m] * u) / s2[m], 1 / (1 - s2[m] * u)
+        R = R + c[:, None] * W[:, m]
+    H = 1 / (1 - s0 * lam)
+    F = np.exp(zv @ (w0 * p) - w0 @ p - np.log(1 - s0 * lam) / s0)
+    num = np.fft.ifft((v * p) * zv * (w0 + H[:, None] * R) * F[:, None], axis=0).real
+    return np.fft.ifft(F).real, num
+
+
+def background_portfolio():
+    v, p, W, var = portfolio()
+    return v, p, np.column_stack([W, np.full(v.size, 0.05)]), np.append(var, 0.0), 0.5
+
+
+def test_background_moments_and_limit():
+    """Var L = sum v^2 p + sum_m s_m^2 a_m^2 + s0 (sum_m a_m)^2, a_m = sum_i w_im v_i p_i."""
+    v, p, W, var, s0 = background_portfolio()
+    cgf = spa.creditrisk_plus(v, p, W, var, background_var=s0)
+    a = (W * (v * p)[:, None]).sum(0)
+    variance = v**2 @ p + var @ a**2 + s0 * a.sum() ** 2
+    np.testing.assert_allclose([cgf.dK0, cgf.d2K0], [v @ p, variance], rtol=1e-10)
+    pmf, _ = background_pmf_and_numerators(v, p, W, var, s0, 2**12)
+    loss = np.arange(pmf.size)
+    np.testing.assert_allclose(cgf.d3K0, ((loss - v @ p) ** 3) @ pmf, rtol=1e-6)
+    assert cgf.K(0.0) == 0
+    # a vanishing background variance gives the model with independent sectors
+    t = np.array([-0.5, 0.02, 0.1])
+    ref = spa.creditrisk_plus(v, p, W, var)
+    tiny = spa.creditrisk_plus(v, p, W, var, background_var=1e-12)
+    for f in ("K", "dK", "d2K", "d3K", "d4K"):
+        np.testing.assert_allclose(getattr(tiny, f)(t), getattr(ref, f)(t), rtol=1e-9)
+
+
+def test_background_domain():
+    """The domain ends where s0 Lambda(t) = 1, before the sector bounds."""
+    v, p, W, var, _ = background_portfolio()
+    s0 = 5.0
+    cgf = spa.creditrisk_plus(v, p, W, var, background_var=s0)
+    l0 = spa.creditrisk_plus(v, p, W, var).domain.l
+    assert cgf.domain.l < l0
+    # Lambda = K of the independent-sector model without the idiosyncratic part
+    sectors = spa.creditrisk_plus(v, p, W, var)
+    idio = (1 - W.sum(1)) * p
+    lam = sectors.K(cgf.domain.l) - idio @ np.expm1(cgf.domain.l * v)
+    np.testing.assert_allclose(s0 * lam, 1, rtol=1e-6)
+    assert np.isnan(cgf.K(1.001 * cgf.domain.l))
+    # without gamma sectors the bound comes from the background factor alone
+    cgf = spa.creditrisk_plus(v, p, W[:, 2:], [0.0], background_var=2.0)
+    assert np.isfinite(cgf.domain.l)
+    with pytest.raises(ValueError):
+        spa.creditrisk_plus(v, p, W, var, background_var=-1.0)
+
+
+def test_background_tilted_mean():
+    v, p, W, var, s0 = background_portfolio()
+    cgf = spa.creditrisk_plus(v, p, W, var, background_var=s0)
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var, background_var=s0)
+    s = np.array([-0.5, 0.0, 0.05, 0.1])
+    for k, dk in enumerate([cgf.dK, cgf.d2K, cgf.d3K, cgf.d4K]):
+        np.testing.assert_allclose(tm[k](s).sum(axis=-1), dk(s), rtol=1e-10)
+    np.testing.assert_allclose(tm[0](0.0), v * p, rtol=1e-12)
+
+
+def test_background_tail_and_contributions():
+    """Lattice VaR and ES contributions against the FFT, as without background factor."""
+    v, p, W, var, s0 = background_portfolio()
+    pmf, num = background_pmf_and_numerators(v, p, W, var, s0, 2**12)
+    approx = spa.UnivariateSaddlePointApprox(spa.creditrisk_plus(v, p, W, var, background_var=s0))
+    tm = spa.creditrisk_plus_tilted_mean(v, p, W, var, background_var=s0)
+    cdf = np.cumsum(pmf)
+    for q in (0.95, 0.99):
+        assert approx.ppf(q, delta=1, order=2) == np.searchsorted(cdf, q)
+    x = int(np.searchsorted(cdf, 0.99))
+    exact = num[x:].sum(axis=0) / pmf[x:].sum()
+    c = approx.es_contributions(x=x, tilted_mean=tm, order=2, delta=1)
+    assert np.max(np.abs(c / exact - 1)) < 0.03
+    var_c = approx.var_contributions(x=x, tilted_mean=tm, order=2)
+    assert np.max(np.abs(var_c / (num[x] / pmf[x]) - 1)) < 0.06

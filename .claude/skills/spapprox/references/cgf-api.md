@@ -244,6 +244,11 @@ derivatives are analytic, so nothing is differentiated numerically.
   so `K(0) = 0` exactly), about 7x faster than the compound layers. Domain `t < min_m t_m`,
   `Q_m P_m(e^{t_m}) = 1` (`cgfs._increasing_root`, brentq on a logsumexp). Lattice span
   `gcd(exposures)`. FFT reference and the compound-sum check in `tests/test_creditrisk_plus.py`.
+  `background_var=s0` (also in `creditrisk_plus_tilted_mean`): sectors share a gamma factor
+  `Y` (mean 1, variance `s0`), `K = idio + G(Lambda)`, `G(l) = -log1p(-s0 l) / s0`
+  (`cgfs._background_derivatives`, Faa di Bruno); column 1 of `_creditrisk_plus_columns` holds
+  the zero-variance sectors tied to `Y`; the extra domain bound `s0 Lambda(t) = 1` by brentq on
+  the cached terms (`terms(t)[5]` is `Lambda`). See `docs/creditrisk_plus_plan.md`, Later.
 - `bernoulli_portfolio(exposures, pd)`: `sum_i log(1 - p_i + p_i e^{t v_i})`, derivatives
   `sum_i v_i^k kappa_k(p~_i(t))` (`_bernoulli_tilted_cumulants`, last `t` cached);
   `bernoulli_portfolio_tilted_mean` returns the terms `v_i^{k+1} kappa_{k+1}` as `g^(k)`. The
