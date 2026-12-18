@@ -233,7 +233,8 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   (2004), `backend="BW"`) and `expected_shortfall(q)` (also `backend="Gordy"`: `mu P(L~ > VaR)`
   with `L~` from `size_biased`; with `delta`, the coherent ES of a lattice loss), and
   `var_contributions` / `es_contributions` from a `tilted_mean` list `[g, g', g'', g''']` of
-  parts `Y_j` (e.g. `creditrisk_plus_tilted_mean`; lattice via `delta`, `backend="Gordy"`).
+  parts `Y_j` (e.g. `creditrisk_plus_tilted_mean`; lattice via `delta`, `backend="Gordy"`; `q=` for the
+  contributions to the (coherent, for a lattice) ES at level `q`).
 - `UnivariateSaddlePointApproxMean(cgf, sample_size)` -- sample mean; thin
   subclass wiring in `univariate_sample_mean`.
 - `MultivariateSaddlePointApprox(cgf)` -- `pdf`, marginals (`spa[i]`,

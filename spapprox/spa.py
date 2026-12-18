@@ -1660,6 +1660,13 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if t is None:
             t = self._dK_inv(np.asarray(x, dtype=float), **solver_kwargs)
         s = np.atleast_1d(np.asarray(t, dtype=float))
+        return _contributions_output(self._var_contributions(s, tilted, order), given, fillna)
+
+    def _var_contributions(self, s, tilted, order):
+        r"""
+        :math:`\mathbb{E}[Y_j\mid X=K'(s)]` at the saddle points ``s``, a 1-d array, see
+        :meth:`var_contributions`; shape ``(n, m)``.
+        """
         g = np.asarray(tilted[0](s), dtype=float)
         if order == 2:
             g1, g2 = (np.asarray(tilted[k](s), dtype=float) for k in (1, 2))
@@ -1667,7 +1674,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             rho3, kappa = (np.asarray(v)[:, None] for v in self._second_order_terms(s))
             with np.errstate(divide="ignore", invalid="ignore"):
                 g = g + (rho3 * g1 / (2 * np.sqrt(k2)) - g2 / (2 * k2)) / (1 + kappa)
-        return _contributions_output(g, given, fillna)
+        return g
 
     def es_contributions(
         self,
@@ -1679,6 +1686,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         backend="Martin",
         delta=None,
         correction=None,
+        q=None,
         fillna=np.nan,
         **solver_kwargs,
     ):
@@ -1713,11 +1721,30 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`\mu_j>0`, only does the upper tail, and the contributions add up to
         :math:`\mathbb{E}[X\mid X\geq x]` only approximately.
 
+        With ``q`` instead of ``x``, the contributions are those to the expected shortfall at
+        level :math:`q`, at :math:`x=v`, the value at risk of :meth:`ppf`. For a continuous
+        :math:`X` that is :math:`\mathbb{E}[Y_j\mid X\geq v]`. For a lattice, they are the
+        contributions to the coherent expected shortfall of
+        ``expected_shortfall(backend="Gordy", delta=...)``, which splits the atom at
+        :math:`v`, Acerbi and Tasche (2002):
+
+        .. math::
+            \frac{\mathbb{E}[Y_j1_{X\geq v}]-\mathbb{E}[Y_j\mid X=v]\big(q-P(X<v)\big)}
+            {1-q},
+
+        with :math:`\mathbb{E}[Y_j\mid X=v]` from :meth:`var_contributions` at the same order,
+        and :math:`P(X<v)` from the same approximation as the tail expectations. For the lower
+        tail, :math:`\big(\mathbb{E}[Y_j1_{X\leq v}]-\mathbb{E}[Y_j\mid X=v](P(X\leq v)-q)
+        \big)/q`. With ``backend="Martin"`` and :math:`\sum_jg_j=K'` they add up exactly to
+        that coherent expected shortfall, with the tail expectation of :math:`X` from the
+        same formula; with ``"Gordy"`` approximately to
+        ``expected_shortfall(backend="Gordy", delta=...)``.
+
         Parameters
         ----------
-        x : array_like, optional (either x or t must be provided)
+        x : array_like, optional (one of x, t and q must be provided)
             Values of :math:`X`, e.g. its value at risk; lattice points for a lattice.
-        t : array_like, optional (either x or t must be provided)
+        t : array_like, optional (one of x, t and q must be provided)
             Saddle points. For a lattice and ``backend="Martin"`` they must solve the saddle
             point equation at the continuity corrected point: :math:`x` (first correction) or
             :math:`x-\delta/2` (second) for the upper tail, :math:`x+\delta` or
@@ -1740,6 +1767,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             Span of a lattice :math:`X`. Default ``None``: continuous.
         correction : int, optional
             Continuity correction, 1 or 2 (default), only with ``delta``, see :meth:`cdf`.
+        q : array_like, optional
+            Levels of the expected shortfall, strictly between 0 and 1, instead of ``x`` or
+            ``t``, see above.
         fillna : float, optional
             The value to replace NaNs with.
         **solver_kwargs
@@ -1748,8 +1778,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         Returns
         -------
         numpy.ndarray or pandas.DataFrame
-            Shape ``(m,)`` for a scalar ``x`` or ``t``, ``(n, m)`` for ``n`` points, a
-            DataFrame with the index of ``x`` (or ``t``) if that is a pandas Series.
+            Shape ``(m,)`` for a scalar ``x``, ``t`` or ``q``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``t``, ``q``) if that is a pandas Series.
 
         References
         ----------
@@ -1763,8 +1793,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         [4] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
             Section 5.2.2.
+
+        [5] Acerbi, Tasche (2002) - On the coherence of expected shortfall. Journal of Banking
+            & Finance.
         """
-        assert x is not None or t is not None
+        if sum(v is not None for v in (x, t, q)) != 1:
+            raise ValueError("exactly one of x, t and q must be provided")
         _check_order(order)
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
@@ -1773,37 +1807,62 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         correction = _check_correction(correction, delta)
-        given = x if t is None else t
-        if backend == "Gordy":
-            if tail != "upper":
-                raise ValueError("backend='Gordy' requires tail='upper'")
-            tilted = _check_tilted_mean(tilted_mean, 3)
-            x = self.cgf.dK(np.asarray(t, dtype=float)) if x is None else x
-            c = self._es_contributions_gordy(
-                np.atleast_1d(np.asarray(x, dtype=float)), tilted, order, delta, correction
-            )
-            return _contributions_output(c, given, fillna)
-        tilted = _check_tilted_mean(tilted_mean, order + 1)
-        if t is None:
-            offset = 0.0
+        if backend == "Gordy" and tail != "upper":
+            raise ValueError("backend='Gordy' requires tail='upper'")
+        tilted = _check_tilted_mean(tilted_mean, 3 if backend == "Gordy" else order + 1)
+        given = q if q is not None else (x if t is None else t)
+        if q is not None:
+            levels = np.atleast_1d(np.asarray(q, dtype=float))
+            if not np.all((0 < levels) & (levels < 1)):
+                raise ValueError("q must lie strictly between 0 and 1")
+            lattice = {"order": order}
             if delta is not None:
-                if tail == "upper":
-                    offset = 0.0 if correction == 1 else -delta / 2
-                else:
-                    offset = delta if correction == 1 else delta / 2
-            t = self._dK_inv(np.asarray(x, dtype=float) + offset, **solver_kwargs)
-        s = np.atleast_1d(np.asarray(t, dtype=float))
-        p, num = self._tilted_tail_expectation(
-            self.cgf.dK(s), s, tilted, tail, order, delta, correction
-        )
+                lattice.update(delta=delta, correction=correction)
+            x = np.atleast_1d(np.asarray(self.ppf(levels, **lattice), dtype=float))
+        if backend == "Gordy":
+            x = self.cgf.dK(np.asarray(t, dtype=float)) if x is None else x
+            x = np.atleast_1d(np.asarray(x, dtype=float))
+            p, num = self._es_contributions_gordy(x, tilted, order, delta, correction)
+        else:
+            if t is None:
+                offset = 0.0
+                if delta is not None:
+                    if tail == "upper":
+                        offset = 0.0 if correction == 1 else -delta / 2
+                    else:
+                        offset = delta if correction == 1 else delta / 2
+                t = self._dK_inv(np.asarray(x, dtype=float) + offset, **solver_kwargs)
+            s = np.atleast_1d(np.asarray(t, dtype=float))
+            p, num = self._tilted_tail_expectation(
+                self.cgf.dK(s), s, tilted, tail, order, delta, correction
+            )
+        p = np.asarray(p, dtype=float).reshape(-1, 1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            c = num / np.asarray(p)[:, None]
+            if q is None or delta is None:
+                c = num / p
+            else:
+                c = self._coherent_es_contributions(
+                    x, levels, p, num, tilted, tail, order, **solver_kwargs
+                )
         return _contributions_output(c, given, fillna)
+
+    def _coherent_es_contributions(self, v, q, p, num, tilted, tail, order, **solver_kwargs):
+        r"""
+        Contributions to the coherent expected shortfall of a lattice :math:`X` at level
+        ``q``, from the value at risk ``v``, the tail probability ``p`` and tail expectations
+        ``num`` at ``v``, see :meth:`es_contributions`.
+        """
+        q = q[:, None]
+        # The part of the atom at v that lies on the wrong side of level q
+        atom = q - (1 - p) if tail == "upper" else p - q
+        s = np.atleast_1d(np.asarray(self._dK_inv(v, **solver_kwargs), dtype=float))
+        g = self._var_contributions(s, tilted, order)
+        return (num - g * atom) / ((1 - q) if tail == "upper" else q)
 
     def _es_contributions_gordy(self, x, tilted, order, delta, correction):
         r"""
-        :math:`\mathbb{E}[Y_j\mid X\geq x]=\mu_j\tilde P_j(X\geq x)/P(X\geq x)`, see
-        :meth:`es_contributions`, with ``x`` a 1-d array.
+        :math:`P(X\geq x)` and :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_j\tilde P_j(X\geq x)`,
+        see :meth:`es_contributions`, with ``x`` a 1-d array.
         """
         lattice = {"order": order}
         shift = 0.0
@@ -1830,8 +1889,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                         tj = np.asarray(approx.cgf.dK_inv(xs[ok], t0=t0[ok]), dtype=float)
                         rows = np.flatnonzero(inside)[ok]
                         tails[rows, j] = 1 - np.asarray(approx.cdf(t=tj, **lattice), dtype=float)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return mu * tails[:, :-1] / tails[:, -1:]
+        return tails[:, -1], mu * tails[:, :-1]
 
     def support(self):
         r"""
@@ -2958,6 +3016,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         backend="Martin",
         delta=None,
         correction=None,
+        q=None,
         fillna=np.nan,
         **solver_kwargs,
     ):
@@ -3015,9 +3074,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
 
         Parameters
         ----------
-        x : array_like, optional (either x or t must be provided)
+        x : array_like, optional (one of x, t and q must be provided)
             Values of the portfolio :math:`L`, e.g. its value at risk.
-        t : array_like, optional (either x or t must be provided)
+        t : array_like, optional (one of x, t and q must be provided)
             Saddle points :math:`t` of :math:`L`, :math:`K_L'(t)=x`. If not provided, they are
             computed by numerical root finding.
         weights : array_like, optional
@@ -3035,6 +3094,10 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             :meth:`UnivariateSaddlePointApprox.es_contributions`.
         delta, correction : optional
             Span and continuity correction of a lattice :math:`L`, see
+            :meth:`UnivariateSaddlePointApprox.es_contributions`.
+        q : array_like, optional
+            Levels of the expected shortfall of :math:`L`, instead of ``x`` or ``t``; for a
+            lattice the contributions to the coherent expected shortfall, see
             :meth:`UnivariateSaddlePointApprox.es_contributions`.
         fillna : float, optional
             The value to replace NaNs with.
@@ -3068,6 +3131,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             backend=backend,
             delta=delta,
             correction=correction,
+            q=q,
             fillna=fillna,
             **solver_kwargs,
         )
@@ -3749,9 +3813,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             if t is not None:
                 tt = np.asanyarray(t, dtype=float).reshape(-1, self.dim)[~inside]
             delta = getattr(self, "_cdf_delta_cache", None)
-            y[~inside] = self._direct_cdf(
-                out, tt, self._cdf_backend_cache, delta, **solver_kwargs
-            )
+            y[~inside] = self._direct_cdf(out, tt, self._cdf_backend_cache, delta, **solver_kwargs)
         return y.reshape(x.shape[:-1])
 
     def _spapprox_cdf(self, x, t, backend="Kolassa", **solver_kwargs):
@@ -4872,7 +4934,8 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         I2 = sg[1] * fac * sps.norm.sf(w1h) * sps.norm.pdf(w2h)
         # I^{1,2} plus the remainder of I^{2}, see the docstring of _kl_cdf
         I12 = (
-            self._kl_weight(t) / (self._rho(ts[0], 0) * e1 * self._rho(ts[1], 1) * np.sqrt(k2[1, 1]))
+            self._kl_weight(t)
+            / (self._rho(ts[0], 0) * e1 * self._rho(ts[1], 1) * np.sqrt(k2[1, 1]))
             - self._kl_weight(t10) / (self._rho(ts[0], 0) * e1 * (w2h - w2c))
             - sg[1] * fac / w1h
         ) * (sps.norm.pdf(w1h) * sps.norm.pdf(w2h))
@@ -7281,10 +7344,7 @@ class RatioSaddlePointApprox:
         wrapper = PandasWrapper(r)
         r = np.asarray(r, dtype=float)
         y = np.array(
-            [
-                self._cdf_at(rr, backend, univariate_backend, **solver_kwargs)
-                for rr in r.ravel()
-            ],
+            [self._cdf_at(rr, backend, univariate_backend, **solver_kwargs) for rr in r.ravel()],
             dtype=float,
         ).reshape(r.shape)
         y = np.where(np.isnan(y), fillna, y)
@@ -7350,9 +7410,7 @@ class RatioSaddlePointApprox:
     def _pdf_normalization(self):
         if not hasattr(self, "_pdf_normalization_cache"):
             with np.errstate(all="ignore"):
-                val, _ = quad(
-                    lambda r: np.nan_to_num(self._pdf_at(r)), -np.inf, np.inf, limit=200
-                )
+                val, _ = quad(lambda r: np.nan_to_num(self._pdf_at(r)), -np.inf, np.inf, limit=200)
             self._pdf_normalization_cache = val
         return self._pdf_normalization_cache
 
