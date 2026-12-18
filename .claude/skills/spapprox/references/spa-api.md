@@ -624,6 +624,17 @@ is meant for further algebra (sums, means, compound sums).
   NaN parts of components with negligible tail mass are dropped. Vasicek Table 5.1, 99% VaR:
   VaR 1%, ES 0.01% (lattice). `docs/mixture_contributions_plan.md`,
   `tests/test_mixture_contributions.py`, `examples/example_credit_portfolio_es.py`.
+- `from_gaussian_copula(exposures, pd, loadings, factor_corr=None, nodes=None, prune=1e-14)`:
+  Kwok and Zheng 5.1.2. `p_i(x) = Phi((Phi^-1(p_i) + w_i x) / gamma_i)`, `gamma_i^2 = 1 - w_i
+  Omega w_i`; tensor Gauss-Hermite (64/24/12 per factor for M = 1/2/3) through the Cholesky
+  factor of `Omega`, or `nodes=(points, weights)`; components `bernoulli_portfolio(v, p(x_k))`.
+  Sets `tilted_mean`, `factor_nodes`, `conditional_pd`. `from_vasicek(exposures, pd, rho)`:
+  loadings `sqrt(rho)`. `_mix` (pdf, cdf, partial_expectation) solves the components through
+  `_component_saddle_points` and passes `t` (lattice cdf at `x + delta` or `x + delta / 2`).
+  `ppf(q, delta, correction)` / `_lattice_ppf`: continuous quantile to `delta / 4`, then lattice
+  steps from the smallest finite support bound. `es_contributions(q=..., delta=...)`: coherent,
+  with the mixture VaR contributions (`_var_contributions`). Two-factor example: VaR exact, ES
+  to 3 decimals, contributions 0.03%. `tests/test_gaussian_copula.py`.
 - `from_compound(count, severity, p0=None)`: atom `p0 = P(N = 0)` at 0 plus
   `compound(..., given_positive=True)`. Near zero this fixes a ~20% cdf error of the plain
   approximation at mean count 1.

@@ -2122,6 +2122,144 @@ def creditrisk_plus_tilted_mean(exposures, pd, loadings=None, sector_var=None, s
     return tuple((lambda s, k=k: derivatives(s)[k]) for k in range(4))
 
 
+def bernoulli_portfolio(exposures, pd):
+    r"""
+    Cumulant generating function of the loss :math:`L=\sum_iv_iD_i` of a portfolio of
+    independent obligors, with :math:`D_i` Bernoulli with default probability :math:`p_i`:
+
+    .. math::
+        K(t) = \sum_{i=1}^n\log\big(1-p_i+p_ie^{tv_i}\big).
+
+    Its :math:`k`-th derivative is :math:`\sum_iv_i^k\kappa_k(\tilde p_i(t))`, with the
+    tilted default probability :math:`\tilde p_i(t)=p_ie^{tv_i}/(1-p_i+p_ie^{tv_i})` and
+    :math:`\kappa_k(p)` the :math:`k`-th cumulant of a Bernoulli(:math:`p`): :math:`p`,
+    :math:`p(1-p)`, :math:`p(1-p)(1-2p)` and :math:`p(1-p)(1-6p(1-p))`. It is the loss given
+    the factors in a conditionally independent default model, see
+    :meth:`MixtureSaddlePointApprox.from_gaussian_copula`. With integer exposures, :math:`L`
+    is a lattice variable with span :math:`\gcd(v_1,\ldots,v_n)`.
+
+    Parameters
+    ----------
+    exposures : array_like
+        The exposures :math:`v_i>0`, shape ``(n,)``.
+    pd : array_like
+        The default probabilities :math:`p_i\in[0,1]`, shape ``(n,)``.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the loss :math:`L`.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.bernoulli_portfolio([1, 2, 5], [0.1, 0.2, 0.05])
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)  # sum v p, sum v^2 p (1 - p)
+    (0.75, 1.9175)
+
+    References
+    ----------
+    [1] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+        (5.36)
+    [2] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations in
+        the Vasicek portfolio credit loss model
+    """
+    v, p = _bernoulli_portfolio_inputs(exposures, pd)
+    tilted = _bernoulli_tilted_cumulants(v, p)
+    with np.errstate(divide="ignore"):
+        log_q, log_p = np.log1p(-p), np.log(p)
+
+    def K(t):
+        tv = np.multiply.outer(np.asarray(t, dtype=float), v)
+        with np.errstate(over="ignore", invalid="ignore"):
+            # log1p(p expm1(tv)) is exact near t = 0; logaddexp does not overflow
+            small = np.log1p(p * np.expm1(np.minimum(tv, 1.0)))
+        return np.where(tv <= 1, small, np.logaddexp(log_q, log_p + tv)).sum(-1)
+
+    return UnivariateCumulantGeneratingFunction(
+        K,
+        dK=lambda t: tilted(t, 0).sum(-1),
+        d2K=lambda t: tilted(t, 1).sum(-1),
+        d3K=lambda t: tilted(t, 2).sum(-1),
+        d4K=lambda t: tilted(t, 3).sum(-1),
+    )
+
+
+def bernoulli_portfolio_tilted_mean(exposures, pd):
+    r"""
+    Tilted means of the obligor losses :math:`v_iD_i` of :func:`bernoulli_portfolio`, for their
+    risk contributions:
+
+    .. math::
+        g_i(s) = \frac{\mathbb{E}[v_iD_ie^{sL}]}{\mathbb{E}[e^{sL}]} = v_i\tilde p_i(s),
+
+    with derivatives :math:`g_i^{(k)}=v_i^{k+1}\kappa_{k+1}(\tilde p_i(s))`, so
+    :math:`\sum_ig_i=K'`. They go with :meth:`UnivariateSaddlePointApprox.var_contributions` and
+    :meth:`UnivariateSaddlePointApprox.es_contributions`, as
+    :func:`creditrisk_plus_tilted_mean` does.
+
+    Parameters
+    ----------
+    exposures, pd
+        As for :func:`bernoulli_portfolio`.
+
+    Returns
+    -------
+    tuple of callable
+        :math:`g`, :math:`g'`, :math:`g''` and :math:`g'''`, each mapping an array of
+        :math:`s` to an array of shape ``s.shape + (n,)``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> g = spa.bernoulli_portfolio_tilted_mean([1, 2, 5], [0.1, 0.2, 0.05])[0]
+    >>> np.round(g(0.0), 6)  # the expected losses v_i p_i
+    array([0.1 , 0.4 , 0.25])
+    """
+    v, p = _bernoulli_portfolio_inputs(exposures, pd)
+    tilted = _bernoulli_tilted_cumulants(v, p)
+    # The k-th derivative of g_i is v_i^{k+1} kappa_{k+1}: the terms of K^{(k+1)}
+    return tuple((lambda s, k=k: tilted(s, k)) for k in range(4))
+
+
+def _bernoulli_portfolio_inputs(exposures, pd):
+    """Validated exposures and default probabilities of :func:`bernoulli_portfolio`."""
+    v = np.asanyarray(exposures, dtype=float).ravel()
+    p = np.asanyarray(pd, dtype=float).ravel()
+    if v.shape != p.shape or v.size == 0:
+        raise ValueError("exposures and pd should be nonempty and of the same length")
+    if not (np.all(np.isfinite(v)) and np.all(v > 0)):
+        raise ValueError("exposures should be positive")
+    if not (np.all(p >= 0) and np.all(p <= 1)):
+        raise ValueError("pd should lie in [0, 1]")
+    return v, p
+
+
+def _bernoulli_tilted_cumulants(v, p):
+    r"""
+    ``f(t, k)``: the terms :math:`v_i^{k+1}\kappa_{k+1}(\tilde p_i(t))` of the
+    :math:`(k+1)`-th derivative of :func:`bernoulli_portfolio`, shape ``t.shape + (n,)``; the
+    last ``t`` is cached, since the derivatives are usually wanted at the same points.
+    """
+    with np.errstate(divide="ignore"):
+        logit = np.log(p) - np.log1p(-p)
+    V = v[None, :] ** np.arange(1, 5)[:, None]
+    cache = {}
+
+    def f(t, k):
+        t = np.asarray(t, dtype=float)
+        key = (t.shape, t.tobytes())
+        if key not in cache:
+            w = expit(np.multiply.outer(t, v) + logit)
+            u = w * (1 - w)
+            cache.clear()
+            cache[key] = [w, u, u * (1 - 2 * w), u * (1 - 6 * u)]
+        return cache[key][k] * V[k]
+
+    return f
+
+
 def equilibrium(cgf):
     r"""
     Cumulant generating function of the equilibrium (integrated tail) distribution of a
