@@ -14,6 +14,9 @@ from scipy.integrate import quad
 
 from spapprox import (
     BivariateSaddlePointApprox,
+    bivariate_poisson,
+    gamma,
+    poisson,
     MultivariateCumulantGeneratingFunction,
     MultivariateSaddlePointApprox,
     chi2,
@@ -125,6 +128,82 @@ def test_order2_errors():
     with pytest.raises(ValueError, match="order"):
         approx.cdf(x=x, backend="Kolassa", order=3)
     with pytest.raises(NotImplementedError):
-        approx.cdf(x=x, backend="Kolassa", order=2, delta=[1.0, 1.0])
-    with pytest.raises(NotImplementedError):
         _orthant_expansion(0.0, [np.eye(4), np.zeros((4,) * 3)], np.zeros(4), 0.0, order=1)
+
+
+# lattice spans
+
+
+@pytest.mark.parametrize("delta", [[1.0, 1.0], [1.0, 0.0], [0.5, 2.0]])
+def test_order1_of_the_lattice_expansion_is_kolassa(delta):
+    """At order 1 the lattice series is Kolassa (2003) eq. (13)."""
+    cgf = bivariate_poisson([2.0, 3.0, 4.0])
+    x = np.array([9.5, 11.5])
+    tau = np.asarray(cgf.dK_inv(x))
+    k2, k3 = np.asarray(cgf.d2K(tau)), np.asarray(cgf.d3K(tau))
+    K, tx, delta = float(cgf.K(tau)), float(tau @ x), np.array(delta)
+    assert _orthant_expansion(K, [k2, k3], tau, tx, order=1, delta=delta) == pytest.approx(
+        _kolassa_orthant(K, k2, k3, tau, tx, delta=delta), rel=1e-12
+    )
+
+
+def poisson_orthant(mu, x, tail):
+    """Exact P(X >= x) or P(X <= x) of the bivariate Poisson, summing over Y_0."""
+    k = np.arange(200)
+    p0 = sps.poisson.pmf(k, mu[0])
+    if tail == "upper":
+        return np.sum(p0 * sps.poisson.sf(x[0] - k - 1, mu[1]) * sps.poisson.sf(x[1] - k - 1, mu[2]))
+    return np.sum(p0 * sps.poisson.cdf(x[0] - k, mu[1]) * sps.poisson.cdf(x[1] - k, mu[2]))
+
+
+@pytest.mark.parametrize(
+    "mu, x, tail",
+    [
+        ([2.0, 3.0, 4.0], [14.0, 16.0], "upper"),
+        ([2.0, 3.0, 4.0], [12.0, 4.0], "upper"),  # a negative saddle point component
+        ([10.0, 5.0, 5.0], [31.0, 31.0], "upper"),
+        ([10.0, 5.0, 5.0], [27.0, 12.0], "upper"),
+        ([10.0, 5.0, 5.0], [11.0, 11.0], "lower"),
+        ([20.0, 10.0, 10.0], [52.0, 52.0], "upper"),
+        ([20.0, 10.0, 10.0], [23.0, 23.0], "lower"),
+    ],
+)
+def test_order2_lattice_bivariate_poisson(mu, x, tail):
+    """Order 2 with lattice spans: 10 to 300 times more accurate than order 1."""
+    approx = BivariateSaddlePointApprox(bivariate_poisson(mu))
+    exact = poisson_orthant(mu, np.array(x), tail)
+    kw = {"x": np.array(x), "backend": "Kolassa", "tail": tail, "delta": 1}
+    e1 = abs(approx.cdf(**kw) / exact - 1)
+    e2 = abs(approx.cdf(order=2, **kw) / exact - 1)
+    assert e2 < e1 / 10 and e2 < 2e-3
+
+
+def test_order2_lattice_and_continuous_components():
+    """(N_1 + N_0, G + N_0): a lattice and a continuous component."""
+    cgf = MultivariateCumulantGeneratingFunction.from_univariate(
+        poisson(6.0), gamma(a=8.0), poisson(4.0)
+    ).ldot(np.array([[1.0, 0, 1], [0, 1, 1]]))
+    approx = BivariateSaddlePointApprox(cgf)
+    k = np.arange(150)
+    for x in ([15.0, 17.0], [20.0, 22.0], [13.0, 9.0]):
+        g = sps.gamma.sf(x[1] - k, 8.0)
+        exact = np.sum(sps.poisson.pmf(k, 4.0) * sps.poisson.sf(x[0] - k - 1, 6.0) * g)
+        kw = {"x": np.array(x), "backend": "Kolassa", "tail": "upper", "delta": [1, 0]}
+        e1 = abs(approx.cdf(**kw) / exact - 1)
+        e2 = abs(approx.cdf(order=2, **kw) / exact - 1)
+        assert e2 < e1 / 20 and e2 < 1e-3
+
+
+def test_lattice_ratios_series_matches_closed_form():
+    """The series for small tau delta / 2 joins the closed forms continuously."""
+    from spapprox.mvn import _lattice_ratios
+
+    delta = np.full(2, 2.0)
+    lo = _lattice_ratios(np.full(2, 1e-1 * (1 - 1e-12)), delta)
+    hi = _lattice_ratios(np.full(2, 1e-1 * (1 + 1e-12)), delta)
+    np.testing.assert_allclose(lo[0], hi[0], rtol=1e-10)
+    np.testing.assert_allclose(lo[1], hi[1], rtol=1e-10)
+    # far in the tail nothing overflows
+    log_f, b = _lattice_ratios(np.array([800.0, 0.0]), delta)
+    assert np.all(np.isfinite(log_f)) and np.all(np.isfinite(b))
+    assert log_f[1] == 0 and np.all(b[1] == [0, -1 / 3 / 2, 0])

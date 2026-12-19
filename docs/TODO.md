@@ -1540,7 +1540,9 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
   - [x] a second-order orthant probability: their order 2 is 10-500 times more accurate at
         correlation 0.8 and 0.95 (see "features they have and we lack" below). Done:
         `cdf(backend="Kolassa", order=2)`, up to three dimensions, equal to theirs to 1e-10,
-        see `docs/second_order_orthant_plan.md`. Not done: with lattice spans
+        see `docs/second_order_orthant_plan.md`. With lattice spans too (`delta`): the lattice
+        factor of Kolassa's eq. (13) expanded along, 10-300 times more accurate than order 1
+        on a bivariate Poisson; see the plan's Outcome
   - [ ] the second-order univariate cdf with numerical derivatives breaks down far in the
         lower tail (22% at 1e-12 for a gamma), from the numerical `d4K`. Only for a cgf
         given as `K` alone: the numerical derivatives of `K` lose their digits at large
