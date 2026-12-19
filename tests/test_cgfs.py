@@ -1299,3 +1299,15 @@ def test_dK_inv_newton_pole_inside_domain():
     )
     assert cgf.dK_inv(10.0) == pytest.approx(0.2, rel=1e-10)
     assert np.isnan(cgf._dK_inv_newton(10.0)) or cgf._dK_inv_newton(10.0) == pytest.approx(0.2)
+
+
+def test_dK_inv_newton_relative_tolerance_far_lower_tail():
+    """Far in the lower tail of a positive variable x and K'' are tiny; an absolute residual
+    tolerance stopped at a t where K'(t) was 50% off x."""
+    from spapprox import equilibrium, exponential
+
+    cgf = equilibrium(exponential())  # the exponential itself, without an exact dK_inv
+    x = np.array([1e-4, 1e-8, 1e-12, 1e-15])
+    t = cgf.dK_inv(x)
+    np.testing.assert_allclose(t, 1 - 1 / x, rtol=1e-10)  # K' = 1 / (1 - t)
+    np.testing.assert_allclose(cgf.dK(t), x, rtol=1e-10)
