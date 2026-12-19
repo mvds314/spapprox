@@ -61,7 +61,7 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
-`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`,
+`multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
 `discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
 `bernoulli_portfolio_tilted_mean`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
@@ -167,6 +167,7 @@ domain through the matching `Domain` operation):
 | `MultivariateCumulantGeneratingFunction.from_univariate(*cgfs)` | stack *independent* univariates |
 | `spa.mixture(cgfs, weights)` | finite mixture, `log sum p_i exp(K_i)`; univariate only |
 | `spa.compound(count, severity)`, `spa.compound_poisson(mu, severity)` | random sum `K_N(K_Y(t))`; univariate only |
+| `spa.truncated_cgf(k1, k2, k3, k4)` | approximate cgf of any statistic from four cumulants (Easton-Ronchetti); damped (Wang 1992) with a warning if not convex |
 | `spa.size_biased(cgf)` | density `x f(x) / mu`, cgf `K + log K' - log K'(0)`; for Gordy's ES |
 
 The numerical differentiation backend is chosen per object via
