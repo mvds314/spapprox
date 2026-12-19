@@ -400,6 +400,53 @@ def test_conditional_pdf_normalized(a, x2):
         assert np.abs(pdf(x) - exact).max() < 0.6 * np.abs(unnormalized - exact).max()
 
 
+@pytest.mark.parametrize(
+    "a, normalize_pdf, ratio",
+    [
+        ((3, 2, 4), False, 4),
+        ((1, 2, 3), False, 3),
+        pytest.param((3, 2, 4), True, 6, marks=pytest.mark.slow),
+        pytest.param((1, 2, 3), True, 4, marks=pytest.mark.slow),
+    ],
+)
+def test_conditional_pdf_order2(a, normalize_pdf, ratio):
+    """The second-order conditional density is several times more accurate than the first."""
+    spa = BivariateSaddlePointApprox(bivariate_gamma(a=a))
+    x2, x = 5.0, np.linspace(0.5, 12, 8)
+    exact = _gamma_conditional(a, x2)[1](x)
+    kw = {"normalize_pdf": normalize_pdf}
+    e1 = np.max(np.abs(spa.conditional_pdf(x, [x2], i=0, **kw) / exact - 1))
+    e2 = np.max(np.abs(spa.conditional_pdf(x, [x2], i=0, order=2, **kw) / exact - 1))
+    assert e2 < e1 / ratio
+
+
+def test_conditional_pdf_order2_rate():
+    """For the sum of n iid vectors (a -> 4 a) the relative error falls like n^-2 at order 2
+    (8.8e-3 to 6.6e-4) and like n^-1 at order 1 (4.6e-2 to 1.0e-2)."""
+    errors = []
+    for k in (1, 4):
+        a = np.array([3, 2, 4]) * k
+        spa = BivariateSaddlePointApprox(bivariate_gamma(a=a))
+        x2, x = 5.0 * k, np.linspace(0.5, 12, 8) * k
+        exact = _gamma_conditional(a, x2)[1](x)
+        got = spa.conditional_pdf(x, [x2], i=0, normalize_pdf=False, order=2)
+        errors.append(np.max(np.abs(got / exact - 1)))
+    assert errors[1] < errors[0] / 10
+
+
+def test_conditional_pdf_order2_normal_and_errors():
+    """For a normal vector all corrections vanish: order 2 is order 1, and exact."""
+    spa = MultivariateSaddlePointApprox(multivariate_norm(loc=0, cov=[[2, 1], [1, 2]]))
+    x = np.array([-1.0, 0.3, 2.0])
+    np.testing.assert_allclose(
+        spa.conditional_pdf(x, [0.7], i=0, order=2, normalize_pdf=False),
+        spa.conditional_pdf(x, [0.7], i=0, normalize_pdf=False),
+        rtol=1e-12,
+    )
+    with pytest.raises(ValueError):
+        spa.conditional_pdf(0.0, [0.7], i=0, order=3)
+
+
 def test_conditional_bivariate_gamma_convergence():
     # The relative error is O(1/n) for the sum of n iid vectors, here a -> k * a
     errors = []
