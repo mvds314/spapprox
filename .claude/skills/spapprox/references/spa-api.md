@@ -660,6 +660,10 @@ is meant for further algebra (sums, means, compound sums).
   bracketed Newton over all nodes and points, 300x faster than per component, fallback to the
   component's solver where it fails) and seeds exact supports (`_bernoulli_portfolio_support`,
   `_seed_supports`); `_batch_size_biased(keep)` does the same for `_size_biased_mixture`.
+  `es_contributions(backend="Gordy")` with the default `tilted_mean` goes through
+  `_batched_gordy_parts`: each obligor's size-biased portfolio is the portfolio with
+  `p_i = 1` (`_bernoulli_exposures` stored for this), batched solver and `_batched_cdf(...,
+  derivatives=...)`; points it leaves unsolved go to the component's own path.
   `ppf(q, delta, correction)` / `_lattice_ppf`: continuous quantile to `delta / 4`, then lattice
   steps from the smallest finite support bound. `es_contributions(q=..., delta=...)`: coherent,
   with the mixture VaR contributions (`_var_contributions`). Two-factor example: VaR exact, ES
