@@ -302,6 +302,10 @@ def test_batched_derivatives_match_components():
         {"delta": 1, "order": 2},
         {"delta": 1, "correction": 1, "order": 2},
         {"backend": "BN"},
+        {"tail": "upper"},
+        {"tail": "upper", "order": 2},
+        {"tail": "upper", "delta": 1, "order": 2},
+        {"tail": "upper", "delta": 1, "correction": 1, "order": 2},
     ],
 )
 def test_batched_cdf_matches_components(kw):
@@ -326,3 +330,25 @@ def test_mixture_cdf_at_support_bound():
     assert mix.cdf(np.array([0.0]))[0] == 0.0
     assert mix.cdf(np.array([15.0]))[0] == pytest.approx(1.0)
     assert 0 < mix.cdf(np.array([0.0]), delta=1)[0] < 1  # P(no default)
+
+
+@pytest.mark.parametrize(
+    "kw, rtol",
+    [
+        ({"order": 1}, 3e-2),
+        ({"order": 2}, 1e-3),
+        ({"order": 2, "correction": 1}, 1e-2),
+    ],
+)
+def test_vasicek_upper_tail(kw, rtol):
+    """The upper tail of a homogeneous portfolio, binomial on each factor node, keeps its
+    relative accuracy far below 1e-16, where one minus the cdf is 0."""
+    n = 50
+    mix = MSA.from_vasicek(np.ones(n), np.full(n, 0.01), 0.05, nodes=12)
+    x = np.array([5.0, 10, 20, 30, 40, 48])
+    exact = sum(w * sps.binom.sf(x, n, pk[0]) for w, pk in zip(mix.weights, mix.conditional_pd))
+    assert exact[-1] < 1e-48
+    np.testing.assert_allclose(mix.cdf(x, tail="upper", delta=1, **kw), exact, rtol=rtol)
+    lower = mix.cdf(x, delta=1, **kw)
+    upper = mix.cdf(x, tail="upper", delta=1, **kw)
+    np.testing.assert_allclose(lower + upper, 1, atol=1e-12)
