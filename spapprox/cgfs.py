@@ -2414,33 +2414,41 @@ def _bernoulli_portfolio_saddle_points(
     rows = max(1, chunk // max(1, x.size * v.size))
     for start in range(0, pd.shape[0], rows):
         sl = slice(start, start + rows)
-        lg = logit[sl, None, :]
-        xs = np.broadcast_to(x, (lg.shape[0], x.size))
-        span = hi[sl, None] - lo[sl, None]
+        rows = logit[sl]
+        xs = np.broadcast_to(x, (rows.shape[0], x.size))
+        span = np.broadcast_to((hi[sl] - lo[sl])[:, None], xs.shape)
         inside = (lo[sl, None] < xs) & (xs < hi[sl, None])
-        xtol = tol * np.maximum(1.0, span) * np.ones(xs.shape)
-        t = np.zeros(xs.shape)
-        a, b = np.full(xs.shape, -np.inf), np.full(xs.shape, np.inf)
-        done = ~inside
+        # Only the entries inside the supports are solved, and of those only the unconverged
+        rr, cc = np.nonzero(inside)
+        lg, xa = rows[rr], x[cc]
+        xtol = tol * np.maximum(1.0, span[rr, cc])
+        t = np.zeros(rr.shape)
+        a, b = np.full(rr.shape, -np.inf), np.full(rr.shape, np.inf)
+        todo = np.arange(rr.size)
         for _ in range(max_iter):
-            with np.errstate(all="ignore"):
-                f, d = _bernoulli_saddle_point_residual(lg, t, v, xs, size_biased)
-            done |= np.abs(f) <= xtol
-            if np.all(done):
+            if todo.size == 0:
                 break
-            a, b = np.where(f < 0, t, a), np.where(f > 0, t, b)
+            tt, at, bt = t[todo], a[todo], b[todo]
             with np.errstate(all="ignore"):
-                tn = np.clip(t - f / d, t - step_max, t + step_max)
-            both = np.isfinite(a) & np.isfinite(b)
+                f, d = _bernoulli_saddle_point_residual(lg[todo], tt, v, xa[todo], size_biased)
+            conv = np.abs(f) <= xtol[todo]
+            at, bt = np.where(f < 0, tt, at), np.where(f > 0, tt, bt)
+            with np.errstate(all="ignore"):
+                tn = np.clip(tt - f / d, tt - step_max, tt + step_max)
+            both = np.isfinite(at) & np.isfinite(bt)
             # Converged where the bracket is too narrow to move the iterate any further
-            done |= both & (b - a <= 4 * np.finfo(float).eps * np.maximum(1.0, np.abs(t)))
-            bad = ~(np.isfinite(tn) & (tn > a) & (tn < b))
-            side = np.where(np.isfinite(a), a + step_max, b - step_max)
-            tn = np.where(bad, np.where(both, (a + b) / 2, side), tn)
-            t = np.where(done, t, tn)
+            conv |= both & (bt - at <= 4 * np.finfo(float).eps * np.maximum(1.0, np.abs(tt)))
+            bad = ~(np.isfinite(tn) & (tn > at) & (tn < bt))
+            side = np.where(np.isfinite(at), at + step_max, bt - step_max)
+            tn = np.where(bad, np.where(both, (at + bt) / 2, side), tn)
+            a[todo], b[todo] = at, bt
+            t[todo] = np.where(conv, tt, tn)
+            todo = todo[~conv]
         with np.errstate(all="ignore"):
-            f, _ = _bernoulli_saddle_point_residual(lg, t, v, xs, size_biased)
-        out[sl] = np.where(inside & (np.abs(f) <= 1e3 * xtol), t, np.nan)
+            f, _ = _bernoulli_saddle_point_residual(lg, t, v, xa, size_biased)
+        block = np.full(xs.shape, np.nan)
+        block[rr, cc] = np.where(np.abs(f) <= 1e3 * xtol, t, np.nan)
+        out[sl] = block
     return out
 
 
@@ -2456,6 +2464,39 @@ def _bernoulli_portfolio_support(v, pd, size_biased=False):
         smallest = np.where(pd > 0, v, np.inf).min(-1)
         lo = np.where(lo > 0, lo, smallest)
     return lo, hi
+
+
+def _bernoulli_portfolio_derivatives(v, pd, t, chunk=4_000_000):
+    r"""
+    :math:`K` and its first four derivatives of many :func:`bernoulli_portfolio` cgfs with
+    shared exposures, at once: ``pd`` of shape ``(K, n)``, ``t`` of shape ``(K, P)`` (one row
+    of points per cgf). Returns five arrays of shape ``(K, P)``, NaN where ``t`` is NaN.
+    """
+    v = np.asarray(v, dtype=float)
+    pd = np.atleast_2d(np.asarray(pd, dtype=float))
+    t = np.asarray(t, dtype=float)
+    with np.errstate(divide="ignore"):
+        logit = np.log(pd) - np.log1p(-pd)
+        log_q, log_p = np.log1p(-pd), np.log(pd)
+    out = [np.full(t.shape, np.nan) for _ in range(5)]
+    rows = max(1, chunk // max(1, t.shape[1] * v.size))
+    for start in range(0, t.shape[0], rows):
+        sl = slice(start, start + rows)
+        tt = np.nan_to_num(t[sl])[..., None]
+        tv = tt * v
+        p, lq, lp = pd[sl, None, :], log_q[sl, None, :], log_p[sl, None, :]
+        with np.errstate(over="ignore", invalid="ignore"):
+            # as bernoulli_portfolio: log1p(p expm1(tv)) near 0, logaddexp beyond
+            small = np.log1p(p * np.expm1(np.minimum(tv, 1.0)))
+            K = np.where(tv <= 1, small, np.logaddexp(lq, lp + tv)).sum(-1)
+        w = expit(logit[sl, None, :] + tv)
+        u = w * (1 - w)
+        terms = [w, u, u * (1 - 2 * w), u * (1 - 6 * u)]
+        derivs = [K] + [(c * v ** (k + 1)).sum(-1) for k, c in enumerate(terms)]
+        nan = np.isnan(t[sl])
+        for o, d in zip(out, derivs):
+            o[sl] = np.where(nan, np.nan, d)
+    return out
 
 
 def _bernoulli_saddle_point_residual(logit, t, v, x, size_biased):
