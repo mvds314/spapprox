@@ -847,9 +847,14 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 d = np.asarray(self.d2K(tk, loc=0, scale=1), dtype=float).reshape(-1)
                 step = fk / d
                 # Converged: a tiny residual, or a tiny step with a small residual (near a
-                # pole of K' the step is tiny while the residual is huge)
-                close = np.abs(fk) <= 1e-6 * (1 + np.abs(x[k]))
-                conv = (np.abs(fk) <= 1e-12 * (1 + np.abs(x[k]))) | (
+                # pole of K' the step is tiny while the residual is huge). The residual is
+                # measured against |x| and the tilted standard deviation sqrt(K''(t)), not
+                # against 1: far in the lower tail of a positive variable both are tiny, and
+                # an absolute tolerance accepts a t where K'(t) is still 50% off x
+                sd = np.sqrt(np.abs(d))
+                unit = np.abs(x[k]) + np.where(np.isfinite(sd), sd, 0.0)
+                close = np.abs(fk) <= 1e-6 * unit
+                conv = (np.abs(fk) <= 1e-12 * unit) | (
                     close & np.isfinite(step) & (np.abs(step) <= 1e-14 * (1 + np.abs(tk)))
                 )
                 out[k[conv]] = tk[conv]
