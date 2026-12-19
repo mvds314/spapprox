@@ -240,6 +240,11 @@ derivatives are analytic, so nothing is differentiated numerically.
   (`_zero_truncated`, `log M_N(u) + log(-expm1(-d))`, `d = K_N - log p0`, so neither end
   overflows); `_count_p0` evaluates `exp(K_N(-700))`, and returns 0 when `K_N` still falls
   between `-350` and `-700` (a shifted count).
+- `truncated_cgf(k1, k2, k3=0, k4=0, damping="auto")`: `t^2/2 + (r3 t^3/6 + r4 t^4/24)
+  exp(-b^2 t^2/2)`, standardized. `"auto"` takes the smallest `b` with `K'' >= 0.4`
+  (`_damping_bound`) and warns if `b > 0`; `0.5 / sqrt(n)` is Wang's (1992) choice; `None`
+  restricts the domain to where `K` is convex (`_convexity_interval`). Own bracketed `dK_inv`, NaN
+  outside the range of `K'`, as the generic solver hangs there.
 - `size_biased(cgf)` (`_size_biased`, `_size_biased_terms`): `K + log K' - log mu`, analytic
   `dK`..`d3K` from `K`..`d4K`, `d4K` numerical; the domain of `K`; raises for `dK0 <= 0`.
 - `discrete(values, probs)`: tilted moments like `univariate_empirical` (both call
