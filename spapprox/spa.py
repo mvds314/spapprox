@@ -2894,7 +2894,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         :class:`_ConditionalProfile`, at :math:`x=K_i'(\tau_i,\tilde\tau_J(\tau_i))`, and
         :math:`dx/d\tau_i` is the Schur complement
         :math:`K_{ii}''-K_{iJ}''K_{JJ}''^{-1}K_{Ji}''`, so that no saddle point equations
-        have to be solved.
+        have to be solved. If the conditional support is bounded, the integrand decays only like
+        a power of :math:`\tau_i`; the integral then stops where the Lugannani-Rice estimate of
+        the mass beyond is small, and adds that estimate.
 
         With ``order=2``, the second-order density, [1] (4.8) and (3.37),
 
@@ -3402,13 +3404,20 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             derivative(self.cgf.d3K, 3),
         ]
 
-    def _conditional_pdf_normalization(self, i, J, xJ, tau0, max_steps=60, order=1):
+    def _conditional_pdf_normalization(self, i, J, xJ, tau0, max_steps=30, order=1):
         r"""
         Integral over :math:`x` of the unnormalized :meth:`conditional_pdf` at ``xJ``, of order
-        ``order``, see there. The integral is split at points :math:`\tau_i` stepping away from zero, in
-        units of the conditional standard deviation of the saddle point, first linearly and
-        then geometrically, until the integrand is negligible or the boundary of the domain is
-        reached, which is then located by bisection.
+        ``order``, see there. The integral is split at points :math:`\tau_i` stepping away from
+        zero, in units of the conditional standard deviation of the saddle point, first linearly
+        and then geometrically, until the integrand is negligible, the Lugannani-Rice estimate of
+        the mass beyond is small, or the boundary of the domain is reached, which is then
+        located by bisection. The estimate of the mass beyond is added.
+
+        If the support of :math:`X_i` given :math:`x_J` is bounded, the integrand decays only
+        like a power of :math:`\tau_i`, so the steps go far out, and the mass beyond the last
+        one is not negligible. There, :math:`K''` is close to singular, and the second-order
+        correction is computed from terms that nearly cancel. Beyond eight steps it is therefore
+        held at its value at eight steps; it varies slowly, and little mass lies that far out.
         """
         key = (i, tuple(np.asarray(xJ, dtype=float)), order)
         if not hasattr(self, "_conditional_pdf_normalization_cache"):
@@ -3427,16 +3436,40 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             schur = H[i, i] - H[i, J] @ np.linalg.solve(H[np.ix_(J, J)], H[J, i])
             val = sps.norm.pdf(w) / sigma * schur
             if order == 2 and np.isfinite(val):
-                val *= self._conditional_density_correction(tau, J, tau0)
+                val *= correction(ti, tau)
             return val if np.isfinite(val) else np.nan
+
+        held = {}
+
+        def correction(ti, tau):
+            if abs(ti) <= 8 * step:
+                return self._conditional_density_correction(tau, J, tau0)
+            edge = np.sign(ti) * 8 * step
+            if edge not in held:
+                held[edge] = self._conditional_density_correction(profile.saddle([edge]), J, tau0)
+            return held[edge]
+
+        def tail(ti):
+            # Lugannani-Rice mass of the unnormalized density beyond x(ti), away from zero
+            tau = profile.saddle([ti])
+            if np.isnan(tau).any():
+                return np.nan
+            xfull = np.asarray(self.cgf.dK(tau), dtype=float)
+            w, u, sigma = self._conditional_terms_at(tau, xfull, i, J, tau0)
+            w, u = abs(w), abs(u * sigma)
+            return sps.norm.sf(w) + sps.norm.pdf(w) * (1 / u - 1 / w) if w > 0 else np.nan
 
         H0 = np.asarray(self.cgf.d2K(tau0))
         v0 = H0[i, i] - H0[i, J] @ np.linalg.solve(H0[np.ix_(J, J)], H0[J, i])
         step = 1 / np.sqrt(v0)
-        # Unit steps cover the bulk, geometric ones the tails, which decay slowly in tau_i
-        # when the support of X_i is bounded
-        offsets = np.concatenate([np.arange(1, 9), 8 * 2.0 ** np.arange(1, max_steps - 7)])
+        # Steps of two cover the bulk, geometric ones the tails, which decay slowly in tau_i
+        # when the support of X_i is bounded: then the integrand falls like a power of tau_i,
+        # so the steps stop once the tail mass is small, and that mass is added. Away from
+        # zero, the pieces are integrated in log(|tau_i|), in which a power is smooth
+        offsets = np.concatenate([[2, 4, 6, 8], 8 * 4.0 ** np.arange(1, max_steps)])
         peak = integrand(0.0)
+        # The integral is of the order peak * step
+        tol = 1e-8 * peak * step
         val = 0.0
         for sign in (-1, 1):
             inside = 0.0
@@ -3453,10 +3486,22 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                         else:
                             a = mid
                     outside, f = a, 0.0
-                lo, hi = sorted([inside, outside])
-                val += quad(lambda ti: np.nan_to_num(integrand(ti)), lo, hi, limit=200)[0]
+                if inside == 0:
+                    lo, hi = sorted([inside, outside])
+                    piece = quad(lambda ti: np.nan_to_num(integrand(ti)), lo, hi, limit=200)
+                else:
+                    lo, hi = np.log(abs(inside)), np.log(abs(outside))
+                    piece = quad(
+                        lambda v: np.nan_to_num(integrand(sign * np.exp(v))) * np.exp(v),
+                        lo,
+                        hi,
+                        limit=200,
+                    )
+                val += piece[0]
                 inside = outside
-                if f < 1e-14 * peak:
+                rest = tail(outside)
+                if f < 1e-14 * peak or rest < tol:
+                    val += rest if np.isfinite(rest) else 0.0
                     break
         self._conditional_pdf_normalization_cache[key] = val
         return val
@@ -5518,7 +5563,9 @@ class _ConditionalProfile:
         self.xJ = np.asarray(xJ, dtype=float)
         self.tau0 = np.asarray(tau0, dtype=float)
         self._saddles = {}
-        self._start = self.tau0[self.J].copy()
+        # The last full saddlepoint found, and K'' there; replaced, never changed in place
+        self._start = self.tau0
+        self._start_H = self._H = None
         self.c0 = self.cgf.K(self.tau0) - self.tau0[self.J] @ self.xJ
         H0 = np.asarray(self.cgf.d2K(self.tau0))
         self.logdet0 = np.linalg.slogdet(H0[np.ix_(self.J, self.J)])[1]
@@ -5531,30 +5578,54 @@ class _ConditionalProfile:
         tI = np.asarray(tI, dtype=float)
         key = tuple(tI)
         if key not in self._saddles:
-            tau = self._solve(tI, self._start)
+            tau = self._solve(tI, self._predict(tI, self._start, self._start_H))
             if np.isnan(tau).any():
-                tau = self._continuation(tI)
+                tau = self._continuation(tI, self._start, self._start_H)
+            if np.isnan(tau).any() and self._start is not self.tau0:
+                tau = self._continuation(tI, self.tau0)
             if not np.isnan(tau).any():
-                self._start = tau[self.J].copy()
+                self._start, self._start_H = tau, self._H
             self._saddles[key] = tau
         return self._saddles[key]
+
+    def _predict(self, tI, base, H=None):
+        r"""
+        Start for :math:`\tilde\tau_J(\tau_I)` on the tangent of the profile at the known
+        solution ``base``, :math:`\tilde\tau_J+V_J\Delta\tau_I`. Near a bound of the support,
+        where the profile runs along the edge of the domain of :math:`K`, Newton's method from
+        ``base`` itself needs a number of steps that grows with :math:`\Delta\tau_I`. ``H``
+        is :math:`K''` at ``base``, if known.
+        """
+        if H is None:
+            H = np.asarray(self.cgf.d2K(base), dtype=float)
+        if not np.isfinite(H).all():
+            return base[self.J]
+        try:
+            V = self._tangent(H)
+        except np.linalg.LinAlgError:
+            return base[self.J]
+        return base[self.J] + V[self.J] @ (tI - base[self.I])
 
     def add_saddle(self, tau):
         """Register a known full saddlepoint, with :math:`K_J'(\tau)=x_J`."""
         tau = np.asarray(tau, dtype=float)
         self._saddles[tuple(tau[self.I])] = tau
 
-    def _continuation(self, tI, max_halvings=10):
-        """Solve along the path :math:`s\tau_I`, from the known solution at zero."""
-        s, tau, step = 0.0, self.tau0, 0.25
+    def _continuation(self, tI, base, H=None, max_halvings=10):
+        """Solve along the straight path to :math:`\tau_I` from the known solution ``base``."""
+        s, tau, step = 0.0, base, 0.25
+        tI0 = base[self.I]
         while s < 1:
-            new = self._solve(min(s + step, 1.0) * tI, tau[self.J])
+            target = tI0 + min(s + step, 1.0) * (tI - tI0)
+            new = self._solve(target, self._predict(target, tau, H))
+            if np.isnan(new).any():
+                new = self._solve(target, tau[self.J])
             if np.isnan(new).any():
                 step /= 2
                 if step < 0.25 / 2**max_halvings:
                     return new
                 continue
-            s, tau, step = min(s + step, 1.0), new, 2 * step
+            s, tau, H, step = min(s + step, 1.0), new, self._H, 2 * step
         return tau
 
     def _solve(self, tI, start, max_iter=100):
@@ -5568,9 +5639,14 @@ class _ConditionalProfile:
             if not np.isfinite(f):
                 break
             g = np.asarray(self.cgf.dK(tau))[J] - self.xJ
-            if np.max(np.abs(g)) < tol:
+            H = np.asarray(self.cgf.d2K(tau))
+            # Rounding tau to machine precision moves the gradient by about |K''| eps |tau|,
+            # which exceeds tol far out in a tail, e.g. near a bound of the support
+            noise = 64 * np.finfo(float).eps * np.max(np.abs(tau)) * np.max(np.abs(H[J]))
+            if np.max(np.abs(g)) < max(tol, noise):
+                self._H = H  # K'' at the solution, for the next prediction
                 return tau
-            H = np.asarray(self.cgf.d2K(tau))[np.ix_(J, J)]
+            H = H[np.ix_(J, J)]
             try:
                 step = np.linalg.solve(H, g)
             except np.linalg.LinAlgError:
