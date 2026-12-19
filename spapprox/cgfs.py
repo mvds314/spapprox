@@ -40,6 +40,7 @@ References
 """
 
 import itertools
+import warnings
 
 import numpy as np
 from scipy.optimize import brentq
@@ -2603,6 +2604,208 @@ def size_biased(cgf):
         (5.33)-(5.34)
     """
     return _size_biased(cgf)
+
+
+def _convexity_interval(r3, r4):
+    """The open interval around 0 where ``1 + r3 t + r4 t^2 / 2 > 0``, possibly infinite."""
+    disc = r3**2 - 2 * r4
+    if disc < 0 or (r3 == 0 and r4 == 0):
+        return -np.inf, np.inf
+    # Numerically stable roots; q is nonzero as r3 and r4 are not both zero
+    q = -(r3 + np.copysign(np.sqrt(disc), r3)) / 2
+    roots = [1 / q] + ([2 * q / r4] if r4 != 0 else [])
+    return (
+        max((r for r in roots if r < 0), default=-np.inf),
+        min((r for r in roots if r > 0), default=np.inf),
+    )
+
+
+def _damping_bound(r3, r4, margin):
+    r"""
+    The smallest :math:`b` so that every larger damping keeps :math:`K''\geq` ``margin``.
+
+    With :math:`s=bt` and :math:`u=1/b`, the damped :math:`K''` is
+    :math:`1+u\,r_3p_3(s)+u^2r_4p_4(s)`: a quadratic in :math:`u` for every :math:`s`. The
+    bound is its smallest positive root, minimized over a grid of :math:`s`.
+    """
+    s = np.linspace(-15, 15, 6001)
+    g = np.exp(-(s**2) / 2)
+    p = r3 * (s - 7 * s**3 / 6 + s**5 / 6) * g
+    q = r4 * (s**2 / 2 - 3 * s**4 / 8 + s**6 / 24) * g
+    c = 1 - margin
+    # c + p u + q u^2 = 0, divided by u^2: c b^2 + p b + q = 0, of which b is the largest root
+    disc = p**2 - 4 * c * q
+    b = np.where(disc >= 0, (-p + np.sqrt(np.maximum(disc, 0))) / (2 * c), 0)
+    return max(float(np.max(b)), 0.0)
+
+
+def truncated_cgf(k1, k2, k3=0, k4=0, damping="auto"):
+    r"""
+    Approximate cumulant generating function of a statistic from its first four cumulants
+    (Easton and Ronchetti, 1986), for statistics without a tractable cgf, e.g., a correlation
+    coefficient. The cumulants may be approximations themselves.
+
+    For the standardized statistic, with :math:`r_3=\kappa_3/\kappa_2^{3/2}` the skewness and
+    :math:`r_4=\kappa_4/\kappa_2^2` the excess kurtosis, the series of the cgf is cut off after
+    the fourth term,
+
+    .. math::
+        K(t) = \frac{t^2}{2} + \left(\frac{r_3t^3}{6} + \frac{r_4t^4}{24}\right)e^{-b^2t^2/2},
+
+    where :math:`b=0` gives the plain truncated cgf. That one is convex on the whole line only if
+    :math:`r_3^2<2r_4` or :math:`r_3=r_4=0`. Otherwise, e.g., with a negative excess kurtosis,
+    the saddle point equation has no unique solution for every :math:`x`. A large enough
+    damping :math:`b` makes :math:`K` convex, without changing the four cumulants (Wang, 1992,
+    (13)). As :math:`b\to\infty` the approximation tends to the normal one. For a statistic of
+    :math:`n` observations Wang's constant is :math:`\sqrt{n}b`, for which the paper takes 1/2, or
+    the smallest value that makes :math:`K` convex if that is larger.
+
+    The result is as good as four cumulants can be. It is unreliable for strongly skewed
+    statistics and far in the tails, less accurate when damped, and not aware of bounds of the
+    statistic, such as :math:`|r|\leq 1` for a correlation. Transforming the statistic first,
+    e.g., with Fisher's :math:`z`, can help with each of these.
+
+    Parameters
+    ----------
+    k1, k2 : float
+        Mean and variance of the statistic, the variance positive.
+    k3, k4 : float, optional
+        Third and fourth cumulant: the third central moment, and the fourth central moment
+        minus :math:`3\kappa_2^2`. Default is 0, as for the normal distribution.
+    damping : "auto", float or None, optional
+        The damping :math:`b` on the scale of the standardized statistic. ``"auto"`` (default)
+        uses 0 if that keeps :math:`K''\geq 0.4`, and otherwise the smallest :math:`b` from
+        which on this holds, with a ``RuntimeWarning``. This needs no sample size, and the
+        bound 0.4 did best on a set of test cases (``docs/truncated_cgf_plan.md``): with a
+        :math:`K''` close to 0 the tails are poor. A number is used as is, e.g.,
+        ``0.5 / np.sqrt(n)`` for Wang's choice, and raises a
+        ``ValueError`` if :math:`K` is not convex with it. ``None`` does not damp, but restricts
+        the domain to the interval around 0 where :math:`K` is convex: the approximations are
+        NaN for :math:`x` outside the range of :math:`K'` on it.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The approximate cgf, with analytic derivatives up to the fourth.
+
+    Examples
+    --------
+    A gamma variable with shape 10 from its cumulants, at its 95% quantile:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.truncated_cgf(10, 10, 20, 60)
+    >>> approx = spa.UnivariateSaddlePointApprox(cgf)
+    >>> round(float(approx.cdf(x=15.705)), 2)
+    0.95
+
+    See ``examples/example_correlation_coefficient.py``.
+
+    References
+    ----------
+    [1] Easton, Ronchetti (1986) - General saddlepoint approximations with applications to L
+        statistics
+    [2] Wang (1992) - General saddlepoint approximations in the bootstrap. Statistics &
+        Probability Letters 13, 61-66
+    """
+    k1, k2, k3, k4 = (float(k) for k in (k1, k2, k3, k4))
+    if not np.all(np.isfinite([k1, k2, k3, k4])) or k2 <= 0:
+        raise ValueError("The cumulants should be finite, and the variance k2 positive")
+    sd = np.sqrt(k2)
+    r3, r4 = k3 / sd**3, k4 / k2**2
+    margin = 0.4
+    lower, upper = -np.inf, np.inf
+    # Lower bound of K'' on the whole line without damping
+    if r3 == 0 and r4 == 0:
+        min_d2K = 1.0
+    else:
+        min_d2K = 1 - r3**2 / (2 * r4) if r4 > 0 else -np.inf
+    if damping is None:
+        b = 0.0
+        lower, upper = _convexity_interval(r3, r4)
+    elif isinstance(damping, str):
+        if damping != "auto":
+            raise ValueError("damping should be 'auto', a nonnegative number or None")
+        b = 0.0
+        if min_d2K < margin:
+            b = _damping_bound(r3, r4, margin)
+            warnings.warn(
+                f"The truncated cgf is not convex (or nearly so) for skewness {r3:.3g} and "
+                f"excess kurtosis {r4:.3g}; damped it with b={b:.3g}, which makes the "
+                "approximation less accurate. See the damping argument of truncated_cgf",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    else:
+        b = float(damping)
+        if not (np.isfinite(b) and b >= 0):
+            raise ValueError("damping should be 'auto', a nonnegative number or None")
+        if min_d2K <= 0:
+            b_min = _damping_bound(r3, r4, 0.0)
+            if b <= b_min:
+                raise ValueError(f"K is not convex with damping={b:.3g}, use more than {b_min:.3g}")
+
+    # The n-th derivative of p(t) exp(-b^2 t^2 / 2) is p_n(t) exp(-b^2 t^2 / 2), with
+    # p_n = p_{n-1}' - b^2 t p_{n-1}
+    Poly = np.polynomial.Polynomial
+    base = [Poly([0, 0, 0.5])]
+    damped = [Poly([0, 0, 0, r3 / 6, r4 / 24])]
+    for _ in range(4):
+        base.append(base[-1].deriv())
+        damped.append(damped[-1].deriv() - Poly([0, b**2]) * damped[-1])
+
+    def derivative(n):
+        if b == 0:
+            return base[n] + damped[n]
+        return lambda t: base[n](t) + damped[n](t) * np.exp(-((b * t) ** 2) / 2)
+
+    dK, d2K = derivative(1), derivative(2)
+    x_lower = dK(lower) if np.isfinite(lower) else -np.inf
+    x_upper = dK(upper) if np.isfinite(upper) else np.inf
+
+    def dK_inv(x):
+        # Newton's method safeguarded by bisection: K' increases between the bounds, and an x
+        # beyond its range has no saddle point (NaN)
+        x = np.asarray(x, dtype=float)
+        solvable = (x > x_lower) & (x < x_upper)
+        xs = np.where(solvable, x, 0.0)
+        lb, ub = np.minimum(np.sign(xs), 0.0), np.maximum(np.sign(xs), 0.0)
+        for _ in range(1100):
+            lb_bad = (lb > lower) & (dK(np.maximum(lb, lower)) > xs)
+            ub_bad = (ub < upper) & (dK(np.minimum(ub, upper)) < xs)
+            if not (np.any(lb_bad) or np.any(ub_bad)):
+                break
+            lb, ub = np.where(lb_bad, 2 * lb, lb), np.where(ub_bad, 2 * ub, ub)
+        lb, ub = np.maximum(lb, lower), np.minimum(ub, upper)
+        t = np.clip(xs, lb, ub)
+        for _ in range(200):
+            res = dK(t) - xs
+            lb, ub = np.where(res <= 0, t, lb), np.where(res >= 0, t, ub)
+            with np.errstate(all="ignore"):
+                new = t - res / d2K(t)
+            new = np.where((new >= lb) & (new <= ub), new, (lb + ub) / 2)
+            done = np.all(np.abs(new - t) <= 4 * np.finfo(float).eps * np.abs(new))
+            t = new
+            if done:
+                break
+        return np.where(solvable, t, np.nan)
+
+    return UnivariateCumulantGeneratingFunction(
+        K=derivative(0),
+        dK=dK,
+        dK_inv=dK_inv,
+        d2K=d2K,
+        d3K=derivative(3),
+        d4K=derivative(4),
+        dK0=0.0,
+        d2K0=1.0,
+        d3K0=r3,
+        d4K0=r4,
+        loc=k1,
+        scale=sd,
+        domain=Domain(
+            g=lower if np.isfinite(lower) else None, l=upper if np.isfinite(upper) else None
+        ),
+    )
 
 
 def univariate_empirical(x):

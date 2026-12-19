@@ -1337,7 +1337,9 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
       it does not fit the plain CGF object. Use: density of non-normal summary statistics in
       synthetic likelihood for models that can only be simulated. Needs a multivariate empirical
       cgf factory first
-- [ ] truncated cgf for general statistics (Easton and Ronchetti 1986; Gatto and Ronchetti
+- [ ] truncated cgf for general statistics: the cgf from given cumulants is done,
+      `truncated_cgf`, see `docs/truncated_cgf_plan.md`; the cumulants from data
+      (`von_mises_cumulants`) are open (Easton and Ronchetti 1986; Gatto and Ronchetti
       1996; Wang 1992): build an approximate cgf from the first 3-4 cumulants of a statistic
       (e.g. from its von Mises expansion) and apply the saddle point approximation, for
       statistics without a tractable cgf (correlation coefficient, variance ratios)
