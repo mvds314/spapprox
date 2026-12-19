@@ -78,6 +78,7 @@ from scipy.interpolate import CubicSpline, RegularGridInterpolator
 from .cgfs import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
+    _bernoulli_portfolio_derivatives,
     _bernoulli_portfolio_inputs,
     _bernoulli_portfolio_saddle_points,
     _bernoulli_portfolio_support,
@@ -343,11 +344,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         versions :math:`2\sinh(t\delta/2)\sqrt{K''(t)}/\delta` (second continuity
         correction) and :math:`(1-e^{-t\delta})\sqrt{K''(t)}/\delta` (first).
         """
-        if delta is None:
-            return t * np.sqrt(self.cgf.d2K(t))
-        if correction == 1:
-            return -np.expm1(-t * delta) / delta * np.sqrt(self.cgf.d2K(t))
-        return 2 * np.sinh(t * delta / 2) / delta * np.sqrt(self.cgf.d2K(t))
+        return _lattice_u(t, self.cgf.d2K(t), delta, correction)
 
     def _cdf_limit_term(self, delta=None, correction=2):
         r"""
@@ -403,12 +400,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`\Phi(-w)-\phi(w)(1/w-1/u)`, which keeps its relative accuracy far in the upper
         tail, where one minus the cdf is lost to rounding.
         """
-        with np.errstate(divide="ignore", invalid="ignore"):
-            w = np.sign(t) * np.sqrt(2 * (t * x - self.cgf.K(t)))
-            u = self._lattice_u(t, delta, correction)
-            if tail == "upper":
-                return sps.norm.sf(w) - sps.norm.pdf(w) * (1 / w - 1 / u)
-            return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
+        return _lugannani_rice(x, t, self.cgf.K(t), self.cgf.d2K(t), delta, correction, tail)
 
     @type_wrapper(xloc=1)
     def _spapprox_cdf_BN(self, x, t, fillna=np.nan, delta=None, correction=2, tail="lower"):
@@ -541,11 +533,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`\kappa=\rho_4/8-5\rho_3^2/24`, with :math:`\rho_4=K''''(t)/K''(t)^2`, at the
         saddle point :math:`t`.
         """
-        d2Kt = self.cgf.d2K(t)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            rho3 = self.cgf.d3K(t) / np.power(d2Kt, 3 / 2)
-            rho4 = self.cgf.d4K(t) / np.square(d2Kt)
-        return rho3, rho4 / 8 - 5 * np.square(rho3) / 24
+        return _second_order_terms(self.cgf.d2K(t), self.cgf.d3K(t), self.cgf.d4K(t))
 
     def pdf(
         self,
@@ -827,18 +815,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         """
 
         def term(x, t):
-            rho3, kappa = self._second_order_terms(t)
-            d2Kt = self.cgf.d2K(t)
-            G, G1, G2 = self._tail_amplitude(t, delta, correction)
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
-                bracket = (
-                    kappa * G / np.sqrt(d2Kt)
-                    + rho3 * G1 / (2 * d2Kt)
-                    - G2 / (2 * np.power(d2Kt, 3 / 2))
-                    + 1 / w**3
-                )
-                return sps.norm.pdf(w) * bracket
+            derivatives = [f(t) for f in (self.cgf.K, self.cgf.d2K, self.cgf.d3K, self.cgf.d4K)]
+            return _cdf_order2_term(x, t, *derivatives, delta, correction)
 
         return self._interpolate_near_zero_poly(term, x, t)
 
@@ -5285,6 +5263,61 @@ def _smallest_index_reaching(G, q, n0, step, max_iter=64):
     return hi
 
 
+def _lattice_u(t, d2Kt, delta=None, correction=2):
+    r"""
+    :math:`u = t\sqrt{K''(t)}`, or its lattice versions, see
+    :meth:`UnivariateSaddlePointApprox._lattice_u`, from the value ``d2Kt`` of :math:`K''(t)`.
+    """
+    if delta is None:
+        return t * np.sqrt(d2Kt)
+    if correction == 1:
+        return -np.expm1(-t * delta) / delta * np.sqrt(d2Kt)
+    return 2 * np.sinh(t * delta / 2) / delta * np.sqrt(d2Kt)
+
+
+def _lugannani_rice(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
+    r"""
+    The Lugannani-Rice cdf :math:`\Phi(w)+\phi(w)(1/w-1/u)`, or for ``tail="upper"`` its
+    complement :math:`\Phi(-w)-\phi(w)(1/w-1/u)`, from the values ``Kt`` and ``d2Kt`` of
+    :math:`K` and :math:`K''` at the saddle point ``t`` of ``x``. Elementwise, so it serves
+    many cumulant generating functions at once, see
+    :meth:`MixtureSaddlePointApprox._batched_cdf`. Singular at :math:`t=0`.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = np.sign(t) * np.sqrt(2 * (t * x - Kt))
+        u = _lattice_u(t, d2Kt, delta, correction)
+        if tail == "upper":
+            return sps.norm.sf(w) - sps.norm.pdf(w) * (1 / w - 1 / u)
+        return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
+
+
+def _second_order_terms(d2Kt, d3Kt, d4Kt):
+    r""":math:`\rho_3` and :math:`\kappa=\rho_4/8-5\rho_3^2/24` from the derivatives."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rho3 = d3Kt / np.power(d2Kt, 3 / 2)
+        rho4 = d4Kt / np.square(d2Kt)
+    return rho3, rho4 / 8 - 5 * np.square(rho3) / 24
+
+
+def _cdf_order2_term(x, t, Kt, d2Kt, d3Kt, d4Kt, delta=None, correction=2):
+    r"""
+    The term :math:`\phi(w)B` of the second-order Lugannani-Rice cdf, see
+    :meth:`UnivariateSaddlePointApprox._cdf_order2_term`, from the derivatives at the saddle
+    point. Elementwise; singular at :math:`t=0`.
+    """
+    rho3, kappa = _second_order_terms(d2Kt, d3Kt, d4Kt)
+    G, G1, G2 = UnivariateSaddlePointApprox._tail_amplitude(t, delta, correction)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - Kt), 0))
+        bracket = (
+            kappa * G / np.sqrt(d2Kt)
+            + rho3 * G1 / (2 * d2Kt)
+            - G2 / (2 * np.power(d2Kt, 3 / 2))
+            + 1 / w**3
+        )
+        return sps.norm.pdf(w) * bracket
+
+
 def _signed_root(sign, arg):
     r"""
     :math:`\text{sign}\cdot\sqrt{\text{arg}}` for an ``arg`` that is nonnegative in exact
@@ -8313,6 +8346,7 @@ class MixtureSaddlePointApprox:
         # All components share their exposures: solve their saddle points in one go
         mix._batch_saddle_points = functools.partial(_bernoulli_portfolio_saddle_points, v, pz)
         mix._seed_supports(_bernoulli_portfolio_support(v, pz))
+        mix._batch_derivatives = functools.partial(_bernoulli_portfolio_derivatives, v, pz)
         mix._batch_size_biased = lambda keep: (
             functools.partial(_bernoulli_portfolio_saddle_points, v, pz[keep], size_biased=True),
             functools.partial(_bernoulli_portfolio_support, v, pz[keep], size_biased=True),
@@ -8398,14 +8432,20 @@ class MixtureSaddlePointApprox:
         if method == "cdf" and kwargs.get("delta") is not None:
             offset = _saddle_point_offset("lower", kwargs["delta"], kwargs.get("correction") or 2)
         saddle_points = self._component_saddle_points(flat + offset)
-        for p, c, tk in zip(self.weights, self.components, saddle_points):
+        batched = self._batched_cdf(saddle_points, **kwargs) if method == "cdf" else None
+        for k, (p, c, tk) in enumerate(zip(self.weights, self.components, saddle_points)):
             lo, hi = self._support(c)
             b = below(c) if callable(below) else below
             a = above(c) if callable(above) else above
-            val = np.where(flat < lo, b, a).astype(float)
+            # At a bound of the support there is no saddle point: the value is the limit there
+            val = np.where(flat <= lo, b, a).astype(float)
             inside = (flat >= lo) & (flat <= hi)
             by_t = inside & np.isfinite(tk)
-            by_x = inside & ~by_t  # e.g. at the bounds of the support
+            by_x = inside & ~by_t & (flat > lo) & (flat < hi)  # where the solver failed
+            if batched is not None:
+                done = by_t & np.isfinite(batched[k])
+                val[done] = batched[k][done]
+                by_t = by_t & ~done
             if np.any(by_t):
                 v = getattr(c, method)(t=tk[by_t], **kwargs)
                 val[by_t] = np.asarray(v, dtype=float).reshape(-1)
@@ -8414,6 +8454,64 @@ class MixtureSaddlePointApprox:
                 val[by_x] = np.asarray(v, dtype=float).reshape(-1)
             total += p * val
         return total.reshape(x.shape)
+
+    def _batched_cdf(self, saddle_points, order=1, delta=None, correction=None, **kwargs):
+        r"""
+        The Lugannani-Rice cdfs of all components at their saddle points at once, shape
+        ``(components, points)``, for a mixture whose components share their structure, from
+        ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`).
+        It is what each component's ``cdf(t=...)`` computes, the interpolation around
+        :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
+        and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
+        but for all components in one go. ``None`` for other options (e.g.,
+        ``backend="BN"``) or without ``_batch_derivatives``.
+        """
+        if not hasattr(self, "_batch_derivatives") or kwargs.get("backend", "LR") != "LR":
+            return None
+        if set(kwargs) - {"backend"} or order not in (1, 2):
+            return None
+        correction = _check_correction(correction, delta)
+        T = np.asarray(saddle_points, dtype=float)
+        lattice = (delta, correction)
+        derivatives = self._batch_derivatives
+
+        def lr(t):
+            Kt, X, d2Kt, _, _ = derivatives(t)
+            return _lugannani_rice(X, t, Kt, d2Kt, *lattice)
+
+        def term(t):
+            Kt, X, d2Kt, d3Kt, d4Kt = derivatives(t)
+            return _cdf_order2_term(X, t, Kt, d2Kt, d3Kt, d4Kt, *lattice)
+
+        with np.errstate(all="ignore"):
+            _, _, d2K0, d3K0, _ = (d[:, 0] for d in derivatives(np.zeros((T.shape[0], 1))))
+            rho3 = d3K0 / np.power(d2K0, 3 / 2)
+            UA = UnivariateSaddlePointApprox
+
+            def width(w):  # as UnivariateSaddlePointApprox._singular_width
+                return (w / np.sqrt(d2K0) / np.maximum(1.0, np.abs(rho3)))[:, None]
+
+            # Order 1: the quadratic through t = -h, 0 (the limit), h
+            h = width(UA._cdf_singular_width)
+            limit = rho3 / 6
+            if delta is not None and correction == 1:
+                limit = limit - delta / 2 / np.sqrt(d2K0)
+            limit = (1 / 2 + limit / np.sqrt(2 * np.pi))[:, None]
+            fm, fp = (lr(s * h) for s in (-1, 1))
+            quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
+            y = np.where(np.abs(T) < h, quad, lr(T))
+            if order == 2:
+                # the cubic through t = -2h, -h, h, 2h
+                h = width(UA._pe_singular_width)
+                nodes = np.array([-2.0, -1.0, 1.0, 2.0])
+                values = np.concatenate([term(s * h) for s in nodes], axis=1)
+                coef = np.polyfit(nodes, values.T, 3)
+                coef[:, ~np.all(np.isfinite(values), axis=1)] = np.nan
+                s = T / h
+                cubic = ((coef[0][:, None] * s + coef[1][:, None]) * s + coef[2][:, None]) * s
+                cubic = cubic + coef[3][:, None]
+                y = y - np.where(np.abs(T) < 2 * h, cubic, term(T))
+        return y
 
     @staticmethod
     def _out(y, wrapper, fillna):
