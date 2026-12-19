@@ -144,5 +144,6 @@ Theirs take 0.02-0.05 s per point throughout. The full tables are printed by the
   approximation, not the solver.
 - Numerical multivariate derivatives: 13-195 s per orthant point, and NaN at 6 of the 27
   orthant and conditional points. Supports the automatic differentiation item.
-- A second-order orthant probability (their order 2): 10-500 times more accurate at strong
-  dependence. Part of "higher-order expansions".
+- Done: a second-order orthant probability (their order 2), 10-500 times more accurate at
+  strong dependence: `cdf(backend="Kolassa", order=2)`, see
+  `docs/second_order_orthant_plan.md`.
