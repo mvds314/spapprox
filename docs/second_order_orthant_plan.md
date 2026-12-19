@@ -89,4 +89,14 @@ negated components, as our `Kolassa` backend already does for order 1.
   theirs; at correlation 0.8 the error drops from 2.6-4.8% to 0.05-0.08%, at 0.95 from 1.8-5.4%
   to 0.16-0.45%, at 0.2 from 15-19% to 1.8-2.2%.
 - Speed: 0.06-0.2 s per bivariate point, 6 s per trivariate point (theirs 0.03 s and 10 s).
-- Not done: lattice spans (`delta`) with order 2; orders above 2.
+- Lattice spans (`delta`) with order 2, added later: the lattice factor `g(s) = prod s_j /
+  rho_j(s_j)`, `rho_j(s) = 2 sinh(s delta_j / 2) / delta_j`, of Kolassa (2003) eq. (13) has no
+  pole, so `g(tau)` joins the prefactor and `g(tau + T u) / g(tau)` multiplies `exp(theta)` as
+  one more series in the whitened `u`. Its degree-`q` terms are `O(n^{-q/2})`, like
+  `theta_{q+2}`, so a product of `r` factors of `theta` of degree `k` with a lattice term of
+  degree `q` belongs to `m = k - 2r + q`, kept for `m <= 2M - 1`. Derived here, not from the
+  paper. Order 1 equals `_kolassa_orthant(..., delta)` to 1e-13. Against exact bivariate
+  Poisson orthant probabilities, order 2 errs by 1e-5 to 1.5e-3 where order 1 errs by 3e-4 to
+  5%, both tails and negative saddle point components; mixing a Poisson and a gamma component
+  gives 2e-6 to 5e-4 against 1e-3 to 1.4%. `tests/test_orthant_order2.py`.
+- Not done: orders above 2.
