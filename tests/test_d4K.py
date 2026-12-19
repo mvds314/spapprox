@@ -43,6 +43,7 @@ _ANALYTIC = {
     "poisson": (lambda: spa.poisson(3), np.linspace(-2, 2, 7)),
     "binomial": (lambda: spa.binomial(10, 0.3), np.linspace(-3, 3, 7)),
     "negative_binomial": (lambda: spa.negative_binomial(3, 0.4), np.linspace(-2, 0.45, 7)),
+    "geometric": (lambda: spa.geometric(0.4), np.linspace(-2, 0.45, 7)),
     "weighted_chi2": (
         lambda: spa.weighted_chi2([1, -0.5, 2], df=[1, 2, 1], nc=[0.5, 0, 1]),
         np.linspace(-0.9, 0.2, 7),
@@ -96,6 +97,7 @@ def test_analytic_d4K_matches_difference_of_d3K(name):
         (spa.binomial(10, 0.3), sps.binom(10, 0.3)),
         (spa.bernoulli(0.2), sps.bernoulli(0.2)),
         (spa.negative_binomial(3, 0.4), sps.nbinom(3, 0.4)),
+        (spa.geometric(0.4), sps.geom(0.4)),
         (spa.univariate_sample_mean(spa.gamma(2), 5), sps.gamma(10, scale=0.2)),
         (spa.generalized_normal(3, 1, 2), sps.gennorm(3, 1, 2)),
         (spa.generalized_normal(1.5), sps.gennorm(1.5)),
