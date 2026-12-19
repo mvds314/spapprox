@@ -18,7 +18,7 @@ As in Kuonen (Section 7.2.3), the coverage follows from p-values: the interval c
 value theta_0 if and only if F(z_0) lies between alpha and 1 - alpha, with F the bootstrap cdf
 of Z* and z_0 = (estimate - theta_0) / se. So each sample needs one cdf value, here by Temme's
 approximation, about 0.05 s. The ``"integrate"`` backend, the default for the Huber class, is
-more robust but takes about 10 s per sample. For the mean Temme is accurate; for proposal 2 its
+more robust but takes 1-2 s per sample. For the mean Temme is accurate; for proposal 2 its
 p-values differ from ``"integrate"`` by about 0.01, which lowers the coverage by 1-2 points, see
 below. For the skewed
 distributions theta_0 of proposal 2 is the value of its functional, found by numerical
