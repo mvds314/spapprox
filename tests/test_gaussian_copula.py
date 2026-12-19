@@ -275,3 +275,54 @@ def test_mixture_expected_shortfall_errors():
         mix.expected_shortfall(0.01, backend="Gordy", tail="lower")
     with pytest.raises(ValueError):
         MSA([spa.norm(loc=-1.0)], [1.0]).expected_shortfall(0.9, backend="Gordy")
+
+
+# batched cdf of the components
+
+
+def test_batched_derivatives_match_components():
+    v, p = np.arange(1.0, 9.0), np.full(8, 0.04)
+    mix = MSA.from_vasicek(v, p, 0.3, nodes=12)
+    T = np.array([[-3.0, -1e-3, 0.0, 0.4, 2.0]] * len(mix.components))
+    T[1, 2] = np.nan
+    got = mix._batch_derivatives(T)
+    for k, c in enumerate(mix.components):
+        for g, f in zip(got, (c.cgf.K, c.cgf.dK, c.cgf.d2K, c.cgf.d3K, c.cgf.d4K)):
+            ok = np.isfinite(T[k])
+            np.testing.assert_allclose(g[k][ok], f(T[k][ok]), rtol=1e-12, atol=1e-300)
+            assert np.all(np.isnan(g[k][~ok]))
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {},
+        {"order": 2},
+        {"delta": 1},
+        {"delta": 1, "order": 2},
+        {"delta": 1, "correction": 1, "order": 2},
+        {"backend": "BN"},
+    ],
+)
+def test_batched_cdf_matches_components(kw):
+    """All components in one go give what each component's cdf gives, the interpolation
+    around t = 0 included (points near the components' means)."""
+    v, p = np.arange(1.0, 9.0), np.full(8, 0.04)
+    mix = MSA.from_vasicek(v, p, 0.3, nodes=24)
+    means = np.array([float(c.cgf.dK0) for c in mix.components])
+    x = np.r_[0.0, 0.5, np.quantile(means, [0.2, 0.5, 0.8]), 3.0, 12.0, 30.0, 36.0]
+    got = mix.cdf(x, **kw)
+    batch = mix._batch_derivatives
+    del mix._batch_derivatives
+    ref = mix.cdf(x, **kw)
+    mix._batch_derivatives = batch
+    np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-15)
+
+
+def test_mixture_cdf_at_support_bound():
+    """At the lower bound of the support the continuous cdf is 0, not the component's value
+    at a failed saddle point (it was 737)."""
+    mix = MSA.from_vasicek(np.arange(1.0, 6.0), np.full(5, 0.05), 0.3, nodes=8)
+    assert mix.cdf(np.array([0.0]))[0] == 0.0
+    assert mix.cdf(np.array([15.0]))[0] == pytest.approx(1.0)
+    assert 0 < mix.cdf(np.array([0.0]), delta=1)[0] < 1  # P(no default)
