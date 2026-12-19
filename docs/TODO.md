@@ -1109,7 +1109,7 @@ These would go into cgfs.py
 - also see Butler 2007, page 90 for higher order expansions
 - [x] add multinomial bootstrap of the mean: `multivariate_empirical` with
       `multivariate_sample_mean`, the vector analogues of the univariate factories
-- [x] negative binomial distribution: `negative_binomial`
+- [x] negative binomial distribution: `negative_binomial`, and `geometric`
 - [x] inverse Gaussian distribution: `inverse_gaussian`, as `scipy.stats.invgauss`
 - see the exercise in Butler for the multivariate logistic distribution
 
@@ -1306,9 +1306,9 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
     - [ ] Temme for piecewise smooth `psi`: smooth its derivatives across kinks (e.g. secant
           gradients over a fraction of a standard deviation), so that the Huber class can use
           Temme (0.05 s) instead of `"integrate"` (10 s) without the coverage loss
-  - [ ] coupon collector's problem (chapter 4): saddle point approximation of the number of
-        draws needed, a sum of independent geometric variables. Small, possibly an example plus a
-        `geometric` factory
+  - [x] coupon collector's problem (chapter 4): saddle point approximation of the number of
+        draws needed, a sum of independent geometric variables: the `geometric` factory and
+        `examples/example_coupon_collector.py`
 - mixture models, `K(t) = log sum_i p_i exp(K_i(t))`: not expressible with the current algebra,
   needs a combinator in `cgf_base.py` next to `+` and `ldot`.
   Plan: `docs/mixture_compound_plan.md`. Cases:
