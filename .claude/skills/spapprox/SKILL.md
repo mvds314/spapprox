@@ -64,7 +64,8 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
 `discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
 `bernoulli_portfolio_tilted_mean`, `univariate_empirical`,
-`univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`. The (asymmetric) generalized normal has no closed-form cgf except for
+`univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`, and
+`von_mises_cumulants` (four cumulants of a statistic from data, the input of `truncated_cgf`). The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
 (the joint cgf of `Q_k = x^T A_k x + b_k^T x + c_k`, `x` normal; derivatives as traces, `O(n^3)`
@@ -168,6 +169,7 @@ domain through the matching `Domain` operation):
 | `spa.mixture(cgfs, weights)` | finite mixture, `log sum p_i exp(K_i)`; univariate only |
 | `spa.compound(count, severity)`, `spa.compound_poisson(mu, severity)` | random sum `K_N(K_Y(t))`; univariate only |
 | `spa.truncated_cgf(k1, k2, k3, k4)` | approximate cgf of any statistic from four cumulants (Easton-Ronchetti); damped (Wang 1992) with a warning if not convex |
+| `spa.von_mises_cumulants(statistic, x)` | those four cumulants from a sample, for `statistic(x, w)` smooth in the weights `w`; returns a tuple, not a cgf |
 | `spa.size_biased(cgf)` | density `x f(x) / mu`, cgf `K + log K' - log K'(0)`; for Gordy's ES |
 
 The numerical differentiation backend is chosen per object via
