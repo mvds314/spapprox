@@ -1,6 +1,6 @@
 # Plan: saddle point approximation from a statistic's first four cumulants
 
-Status: PR 1 (`truncated_cgf`) done, PR 2 (`von_mises_cumulants`) open.
+Status: PR 1 (`truncated_cgf`) and PR 2 (`von_mises_cumulants`) done.
 
 **Goal.** Take the mean, variance, skewness and kurtosis terms of any statistic, build an approximate cgf from them, and get `pdf`, `cdf` and `ppf` from the existing `UnivariateSaddlePointApprox`.
 
@@ -38,3 +38,9 @@ Status: PR 1 (`truncated_cgf`) done, PR 2 (`von_mises_cumulants`) open.
 - The smallest `b` that makes `K` convex is too small: `K''` almost touches 0 and the tail suffers (0.0008 for a true 0.0039 at x = 0.12 in Table 2). Wang's floor of 1/2 hides this, but needs `n`.
 - So `"auto"` asks for `K'' >= 0.4`. Over ten cases (means of beta and uniform variables, the correlation at rho = 0), the largest cdf error averages 0.009, against 0.018 for a bound of 0.05, 0.010 for 0.5, 0.016 for 0.8 and 0.014 for the normal approximation.
 - The figures for the damped case under "What a throwaway test showed" used the bound 0.05.
+
+**What PR 2 settled**
+- The variance also needs its `1/n^2` term, which uses the same derivatives. Without it the variance has a relative error of order `1/n`; with it, of order `1/n^2`.
+- The reference is the exact bootstrap: for a sample of three distinct values, each repeated `m` times, all outcomes can be listed. When `n` doubles, the errors of the four cumulants of a variance, a skewness and a correlation fall by about 4, 8, 8 and 16, as they should.
+- The cumulants are those of the bootstrap distribution, as the sample takes the place of the unknown distribution.
+- The cost is about `n^2 + 5n` evaluations of the statistic, nearly all for the full matrix of second derivatives in the variance.

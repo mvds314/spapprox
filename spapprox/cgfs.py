@@ -2639,11 +2639,148 @@ def _damping_bound(r3, r4, margin):
     return max(float(np.max(b)), 0.0)
 
 
+def von_mises_cumulants(statistic, x, step=0.01):
+    r"""
+    Approximate first four cumulants of a statistic, from a sample, for use in
+    :func:`truncated_cgf`. They follow from how the statistic reacts to small changes of the
+    weights of the observations, its von Mises expansion; nothing is simulated.
+
+    Let :math:`T(w)` be the statistic with weight :math:`w_i` on observation :math:`x_i`, and
+    :math:`g_i`, :math:`g_{ij}`, :math:`g_{ijk}` its derivatives at equal weights when weight
+    moves from all observations to the observations :math:`i`, :math:`j`, :math:`k`. With
+    :math:`E` the average over the sample, for every index independently,
+
+    .. math::
+        \kappa_1 &= T + \frac{E g_{ii}}{2n}, \\
+        \kappa_2 &= \frac{E g_i^2}{n}
+            + \frac{E g_ig_{ii} + E g_{ij}^2/2 + E g_ig_{ijj}}{n^2}, \\
+        \kappa_3 &= \frac{E g_i^3 + 3E g_ig_jg_{ij}}{n^2}, \\
+        \kappa_4 &= \frac{E g_i^4 - 3(E g_i^2)^2 + 12E g_i^2g_jg_{ij}
+            + 12E g_ig_jg_{ik}g_{jk} + 4E g_ig_jg_kg_{ijk}}{n^3},
+
+    with errors of order :math:`n^{-2}`, :math:`n^{-3}`, :math:`n^{-3}` and :math:`n^{-4}`.
+
+    The sample takes the place of the unknown distribution, so these are the cumulants of the
+    bootstrap distribution of the statistic: that of :math:`n` draws with replacement from
+    :math:`x`. As an estimate of the true distribution they share the errors of the bootstrap.
+
+    Parameters
+    ----------
+    statistic : callable
+        ``statistic(x, w)`` returns the statistic, a number, of the data ``x`` with weights ``w``:
+        an array of length :math:`n`, positive and summing to 1, with ``1 / n`` everywhere for the
+        statistic of the sample itself. It should be a smooth function of the weights, like means,
+        variances, correlations, regression coefficients, and M-estimates with a smooth
+        :math:`\psi`. Quantiles are not.
+    x : array-like
+        The sample, with the observations along the first axis. Pandas objects reach
+        ``statistic`` as they are, anything else as a numpy array.
+    step : float, optional
+        Relative change of the weights in the numerical derivatives, between 0 and 0.25. Default
+        0.01. Larger may help if ``statistic`` itself is computed with a limited accuracy, e.g.,
+        iteratively.
+
+    Returns
+    -------
+    tuple of float
+        ``(k1, k2, k3, k4)``, the arguments of :func:`truncated_cgf`. The correction in
+        :math:`\kappa_2` can make it negative for a small sample, which ``truncated_cgf`` refuses.
+
+    Notes
+    -----
+    The statistic is evaluated about :math:`n^2+5n` times.
+
+    Examples
+    --------
+    The variance of ten observations:
+
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> x = np.array([9.6, 10.4, 13.0, 15.0, 16.6, 17.2, 17.3, 21.8, 24.0, 33.8])
+    >>> k = spa.von_mises_cumulants(lambda x, w: w @ (x - w @ x) ** 2, x)
+    >>> round(float(k[0]), 3), round(float(0.9 * np.var(x)), 3)  # the bias is included
+    (41.879, 41.879)
+
+    See ``examples/example_von_mises_cumulants.py``.
+
+    References
+    ----------
+    [1] Easton, Ronchetti (1986) - General saddlepoint approximations with applications to L
+        statistics
+    [2] Wang (1992) - General saddlepoint approximations in the bootstrap. Statistics &
+        Probability Letters 13, 61-66
+    [3] Withers (1983) - Expansions for the distribution and quantiles of a regular functional
+        of the empirical distribution with applications to nonparametric confidence intervals.
+        Annals of Statistics 11, 577-587
+    """
+    if not hasattr(x, "iloc"):
+        x = np.asarray(x)
+    n = len(x) if np.ndim(x) > 0 else 0
+    if n < 2:
+        raise ValueError("x should have at least two observations")
+    if not 0 < step <= 0.25:
+        raise ValueError("step should be positive and at most 0.25")
+
+    def f(change):
+        value = np.asarray(statistic(x, 1 / n + change))
+        if value.size != 1 or not np.isfinite(value).all():
+            raise ValueError("statistic should return a finite number for all weights near 1 / n")
+        return float(value.reshape(()))
+
+    # Row i moves a fraction eps of the weight to observation i; weights stay positive for +-2 rows
+    eps = step / n
+    e = eps * (np.eye(n) - 1 / n)
+    f0 = f(np.zeros(n))
+    fp, fm = np.array([f(row) for row in e]), np.array([f(-row) for row in e])
+    g1 = (fp - fm) / (2 * eps)
+    g1 -= g1.mean()
+    g1_max = np.max(np.abs(g1))
+    if g1_max <= 10 * np.finfo(float).eps * max(np.max(np.abs(fp)), abs(f0)) / eps:
+        raise ValueError(
+            "statistic does not react to small changes of the weights: it should use them, and be "
+            "a smooth function of them"
+        )
+
+    # Second derivatives, from the second difference along e_i + e_j
+    second = fp + fm - 2 * f0
+    g2 = np.diag(second)
+    for i in range(n):
+        for j in range(i):
+            both = e[i] + e[j]
+            g2[i, j] = g2[j, i] = (f(both) + f(-both) - 2 * f0 - second[i] - second[j]) / 2
+    g2 /= eps**2
+
+    # Third derivatives, only along h = g1 / n: g_ijk g_i g_j g_k and g_ijj g_i
+    s = step / g1_max
+    h = s * g1 / n
+    fhp, fhm = f(h), f(-h)
+    g3_hhh = (f(2 * h) - 2 * fhp + 2 * fhm - f(-2 * h)) / (2 * s**3)
+    g3_hjj = np.mean(
+        [(f(h + r) + f(h - r) - 2 * fhp) - (f(r - h) + f(-r - h) - 2 * fhm) for r in e]
+    ) / (2 * s * eps**2)
+
+    g2_diag = np.diag(g2)
+    g2_h = g2 @ g1 / n
+    var = np.mean(g1**2)
+    k1 = f0 + np.mean(g2_diag) / (2 * n)
+    k2 = var / n + (np.mean(g1 * g2_diag) + np.mean(g2**2) / 2 + g3_hjj) / n**2
+    k3 = (np.mean(g1**3) + 3 * np.mean(g1 * g2_h)) / n**2
+    k4 = (
+        np.mean(g1**4)
+        - 3 * var**2
+        + 12 * np.mean(g1**2 * g2_h)
+        + 12 * np.mean(g2_h**2)
+        + 4 * g3_hhh
+    ) / n**3
+    return float(k1), float(k2), float(k3), float(k4)
+
+
 def truncated_cgf(k1, k2, k3=0, k4=0, damping="auto"):
     r"""
     Approximate cumulant generating function of a statistic from its first four cumulants
     (Easton and Ronchetti, 1986), for statistics without a tractable cgf, e.g., a correlation
-    coefficient. The cumulants may be approximations themselves.
+    coefficient. The cumulants may be approximations themselves, e.g., from a
+    sample with :func:`von_mises_cumulants`.
 
     For the standardized statistic, with :math:`r_3=\kappa_3/\kappa_2^{3/2}` the skewness and
     :math:`r_4=\kappa_4/\kappa_2^2` the excess kurtosis, the series of the cgf is cut off after

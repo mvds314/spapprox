@@ -245,6 +245,12 @@ derivatives are analytic, so nothing is differentiated numerically.
   (`_damping_bound`) and warns if `b > 0`; `0.5 / sqrt(n)` is Wang's (1992) choice; `None`
   restricts the domain to where `K` is convex (`_convexity_interval`). Own bracketed `dK_inv`, NaN
   outside the range of `K'`, as the generic solver hangs there.
+- `von_mises_cumulants(statistic, x, step=0.01)`: not a cgf but the tuple `(k1, k2, k3, k4)` for
+  `truncated_cgf`, the cumulants of the *bootstrap* distribution of `statistic(x, w)` with errors
+  `O(n^-2, n^-3, n^-3, n^-4)`. Numerical derivatives in the weights (kept positive, summing to
+  1): the full second-derivative matrix, so about `n^2 + 5n` evaluations, and third derivatives
+  only along the first one. Tests check the orders against the exactly enumerated bootstrap of a
+  sample of three distinct values.
 - `size_biased(cgf)` (`_size_biased`, `_size_biased_terms`): `K + log K' - log mu`, analytic
   `dK`..`d3K` from `K`..`d4K`, `d4K` numerical; the domain of `K`; raises for `dK0 <= 0`.
 - `discrete(values, probs)`: tilted moments like `univariate_empirical` (both call

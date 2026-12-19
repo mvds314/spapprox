@@ -108,6 +108,10 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   resampling, by combining `univariate_empirical` and `univariate_sample_mean`; for a vector
   mean, also conditionally on some of its components (Booth, Hall and Wood, 1992), with
   `multivariate_empirical` and `multivariate_sample_mean`.
+- **Any smooth statistic** (Easton and Ronchetti, 1986; Wang, 1992): `truncated_cgf` builds an
+  approximate cgf from the first four cumulants of a statistic, and `von_mises_cumulants`
+  estimates those from a sample without resampling, which gives an approximate bootstrap
+  distribution of, e.g., a correlation coefficient or a variance ratio.
 - **Monte Carlo conditional bootstrap** (`ConditionalBootstrap`, in `spapprox/bootstrap.py`):
   the kernel-smoothed conditional bootstrap of Booth, Hall and Wood (1992) for smooth functions
   of means, nonpivotal or pivotal (Studentized, error O(n^{-1}) instead of O(n^{-1/2})), with
@@ -242,6 +246,7 @@ needs `statsmodels`.
 | [`basic_example.py`](https://github.com/mvds314/spapprox/blob/main/examples/basic_example.py) | pdf and cdf of the normal and exponential distributions |
 | [`example_sum_random_variables.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_sum_random_variables.py) | sum of independent random variables |
 | [`example_correlation_coefficient.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_correlation_coefficient.py) | distribution of a correlation coefficient from its first four cumulants (`truncated_cgf`), against exact values |
+| [`example_von_mises_cumulants.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_von_mises_cumulants.py) | bootstrap distribution of a correlation coefficient without resampling (`von_mises_cumulants`), against a simulated bootstrap |
 | [`example_coupon_collector.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_coupon_collector.py) | coupon collector's problem: the number of draws needed to collect all coupons, a sum of geometric variables, against exact values |
 | [`example_parametric_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_parametric_bootstrap.py) | distribution of a sample mean |
 | [`example_nonparametric_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_nonparametric_bootstrap.py) | bootstrap of the mean without resampling |
