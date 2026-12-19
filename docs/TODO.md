@@ -1407,10 +1407,17 @@ where the approximation is undefined, now give NaN instead of garbage.
       6.6e-4 for `a -> 4 a`). An earlier note here deferred it because "normalizing achieves
       most of that already"; on `bivariate_gamma` the normalized order 1 is no better than the
       unnormalized one (6.1e-2 against 4.6e-2), so that does not hold in general
-- [ ] `conditional_pdf` normalization hangs (on main too) when the conditional support is
-      bounded, e.g. `X_1 | X_1 + X_2 = s` for independent gammas: the integrand decays only
-      as a power of `tau_i`, the steps go far out, and `_ConditionalProfile` takes ever longer
-      to solve there. The unnormalized density is fine (0.07 s for five points)
+- [x] `conditional_pdf` normalization hung when the conditional support is bounded, e.g.
+      `X_1 | X_1 + X_2 = s` for independent gammas: the integrand decays only as a power of
+      `tau_i`, the steps went far out, and `_ConditionalProfile` took ever longer to solve
+      there. Fixed in three parts. The loop stops once the Lugannani-Rice mass beyond the last
+      step is below `1e-8` of the integral, and adds it; the tail pieces are integrated in
+      `log|tau_i|`, with steps growing fourfold. The profile starts Newton on the tangent of the
+      last solution, continues from it rather than from zero, and accepts a gradient at the
+      rounding level of `K''` times `eps |tau|`. The second-order correction rounds badly far
+      out, where `K''` is nearly singular, so beyond eight steps it is held at its value there.
+      On `s Beta(a_1, a_2)` the normalized density is exact to `1e-5` (shapes 0.5) or `1e-8`,
+      in 2 to 8 s; the old unbounded cases are as accurate and a little faster
 - [x] second-order Lugannani-Rice cdf for the univariate approximation (Daniels, 1987):
       `cdf(order=2)`, with `pdf(order=2)`, `ppf(order=2)` and `partial_expectation(order=2)`, on
       the new `UnivariateCumulantGeneratingFunction.d4K`; see `docs/d4K_plan.md`. The relative
