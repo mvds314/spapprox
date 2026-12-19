@@ -1678,7 +1678,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             if delta is None:
                 t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
                 var = np.asanyarray(self.cgf.dK(t), dtype=float)
-                tail = 1 - np.asanyarray(sb.cdf(x=var, order=order), dtype=float)
+                tail = np.asanyarray(sb.cdf(x=var, order=order, tail="upper"), dtype=float)
                 y = mu * tail / (1 - q)
             else:
                 lattice = {"delta": delta, "correction": correction, "order": order}
@@ -1690,7 +1690,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 if np.any(inside):
                     xb = below[inside]
                     F[inside] = np.asanyarray(self.cdf(x=xb, **lattice), dtype=float)
-                    tail[inside] = 1 - np.asanyarray(sb.cdf(x=xb, **lattice), dtype=float)
+                    sf = sb.cdf(x=xb, tail="upper", **lattice)
+                    tail[inside] = np.asanyarray(sf, dtype=float)
                 F, tail = F.reshape(np.shape(var)), tail.reshape(np.shape(var))
                 y = (mu * tail - var * (q - F)) / (1 - q)
         return np.where(np.isnan(y), fillna, y)
@@ -1991,7 +1992,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     t0 = np.asarray(self._dK_inv(xs), dtype=float)
                 else:
                     t0 = np.atleast_1d(np.asarray(t, dtype=float))[inside]
-                tails[inside, -1] = 1 - np.asarray(self.cdf(t=t0, **lattice), dtype=float)
+                sf = self.cdf(t=t0, tail="upper", **lattice)
+                tails[inside, -1] = np.asarray(sf, dtype=float)
                 for j in range(mu.size):
                     approx = UnivariateSaddlePointApprox(_tilted_size_biased(self.cgf, tilted, j))
                     # The tilted support can start higher: at v_j for an obligor loss v_j D_j
@@ -1999,7 +2001,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     if np.any(ok):
                         tj = np.asarray(approx.cgf.dK_inv(xs[ok], t0=t0[ok]), dtype=float)
                         rows = np.flatnonzero(inside)[ok]
-                        tails[rows, j] = 1 - np.asarray(approx.cdf(t=tj, **lattice), dtype=float)
+                        sf = approx.cdf(t=tj, tail="upper", **lattice)
+                        tails[rows, j] = np.asarray(sf, dtype=float)
         return tails[:, -1], mu * tails[:, :-1]
 
     def support(self):
@@ -8548,7 +8551,8 @@ class MixtureSaddlePointApprox:
         The Lugannani-Rice cdfs of all components at their saddle points at once, shape
         ``(components, points)``, for a mixture whose components share their structure, from
         ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`).
-        It is what each component's ``cdf(t=...)`` computes, the interpolation around
+        It is what each component's ``cdf(t=...)`` computes (also with ``tail="upper"``), the
+        interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
         but for all components in one go. ``None`` for other options (e.g.,
@@ -8556,8 +8560,9 @@ class MixtureSaddlePointApprox:
         """
         if not hasattr(self, "_batch_derivatives") or kwargs.get("backend", "LR") != "LR":
             return None
-        if set(kwargs) - {"backend"} or order not in (1, 2):
+        if set(kwargs) - {"backend", "tail"} or order not in (1, 2):
             return None
+        tail = kwargs.get("tail", "lower")
         correction = _check_correction(correction, delta)
         T = np.asarray(saddle_points, dtype=float)
         lattice = (delta, correction)
@@ -8565,7 +8570,7 @@ class MixtureSaddlePointApprox:
 
         def lr(t):
             Kt, X, d2Kt, _, _ = derivatives(t)
-            return _lugannani_rice(X, t, Kt, d2Kt, *lattice)
+            return _lugannani_rice(X, t, Kt, d2Kt, *lattice, tail)
 
         def term(t):
             Kt, X, d2Kt, d3Kt, d4Kt = derivatives(t)
@@ -8585,6 +8590,8 @@ class MixtureSaddlePointApprox:
             if delta is not None and correction == 1:
                 limit = limit - delta / 2 / np.sqrt(d2K0)
             limit = (1 / 2 + limit / np.sqrt(2 * np.pi))[:, None]
+            if tail == "upper":
+                limit = 1 - limit
             fm, fp = (lr(s * h) for s in (-1, 1))
             quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
             y = np.where(np.abs(T) < h, quad, lr(T))
@@ -8598,7 +8605,8 @@ class MixtureSaddlePointApprox:
                 s = T / h
                 cubic = ((coef[0][:, None] * s + coef[1][:, None]) * s + coef[2][:, None]) * s
                 cubic = cubic + coef[3][:, None]
-                y = y - np.where(np.abs(T) < 2 * h, cubic, term(T))
+                sign = 1 if tail == "lower" else -1
+                y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
         return y
 
     @staticmethod
@@ -8626,9 +8634,14 @@ class MixtureSaddlePointApprox:
         y = self._mix(x, "pdf", 0.0, 0.0, normalize_pdf=normalize_pdf, **solver_kwargs)
         return self._out(y, wrapper, fillna)
 
-    def cdf(self, x, fillna=np.nan, **kwargs):
+    def cdf(self, x, fillna=np.nan, tail="lower", **kwargs):
         r"""
-        :math:`\sum_ip_i\hat F_i(x)+\sum_jq_j1_{a_j\le x}`.
+        :math:`\sum_ip_i\hat F_i(x)+\sum_jq_j1_{a_j\le x}`, or for ``tail="upper"`` the
+        survival function :math:`\sum_ip_i\hat S_i(x)+\sum_jq_j1_{a_j>x}`, with
+        :math:`\hat S_i` the components' upper tails, see
+        :meth:`UnivariateSaddlePointApprox.cdf`. Computed directly, without subtracting from
+        one, it keeps its relative accuracy far in the upper tail, where one minus the cdf is
+        lost to rounding below about 1e-16.
 
         Parameters
         ----------
@@ -8636,14 +8649,21 @@ class MixtureSaddlePointApprox:
             Points at which to evaluate.
         fillna : float, optional
             The value to replace NaNs with.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`P(X\leq x)`, or ``"upper"`` for :math:`P(X>x)`.
         **kwargs
-            Passed on to the components' ``cdf``, e.g., ``backend`` or ``delta``.
+            Passed on to the components' ``cdf``, e.g., ``backend``, ``order`` or ``delta``.
         """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
         wrapper = PandasWrapper(x)
         x = np.asarray(x, dtype=float)
-        y = self._mix(x, "cdf", 0.0, 1.0, **kwargs)
+        if tail == "lower":
+            y = self._mix(x, "cdf", 0.0, 1.0, **kwargs)
+        else:
+            y = self._mix(x, "cdf", 1.0, 0.0, tail="upper", **kwargs)
         for a, q in self.atoms.items():
-            y = y + q * (x >= a)
+            y = y + q * ((x >= a) if tail == "lower" else (x < a))
         return self._out(y, wrapper, fillna)
 
     @property
@@ -8877,7 +8897,7 @@ class MixtureSaddlePointApprox:
         if delta is None:
             v = np.asarray(self.ppf(q, order=order, **kwargs), dtype=float)
             F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
-            upper = mu * (1 - np.asarray(sb.cdf(v, order=order, **kwargs), dtype=float))
+            upper = mu * np.asarray(sb.cdf(v, order=order, tail="upper", **kwargs), dtype=float)
             return (upper + v * (F - q)) / (1 - q)
         lattice = {"delta": delta, "correction": correction, "order": order, **kwargs}
         v = np.asarray(self.ppf(q, **lattice), dtype=float)
@@ -8887,8 +8907,8 @@ class MixtureSaddlePointApprox:
         F, tail = np.zeros(below.shape), np.ones(below.shape)
         if np.any(inside):
             F[inside] = np.asarray(self.cdf(below[inside], **lattice), dtype=float).reshape(-1)
-            sb_cdf = np.asarray(sb.cdf(below[inside], **lattice), dtype=float).reshape(-1)
-            tail[inside] = 1 - sb_cdf
+            sb_sf = sb.cdf(below[inside], tail="upper", **lattice)
+            tail[inside] = np.asarray(sb_sf, dtype=float).reshape(-1)
         F, tail = F.reshape(v.shape), tail.reshape(v.shape)
         return (mu * tail - v * (q - F)) / (1 - q)
 
