@@ -1244,3 +1244,58 @@ def test_dK_inv_bernoulli_sum_is_quiet():
         warnings.simplefilter("error")
         t = cgf.dK_inv(4.0)
     assert np.isclose(cgf.dK(t), 4.0)
+
+
+# The safeguarded Newton iteration of dK_inv
+
+
+def _gamma_sum_marginal():
+    """A marginal of a sum of gammas through ldot: no analytic dK_inv, a linear domain and a
+    convex K' that blows up at t = 1/2, where plain Newton from 0 steps out of the domain."""
+    from spapprox import MultivariateCumulantGeneratingFunction, chi2
+
+    cgf = MultivariateCumulantGeneratingFunction.from_univariate(
+        *[chi2(df=m) for m in (4.0, 4.0, 1.0)]
+    ).ldot([[1.0, 0, 1], [0, 1, 1]])
+    return cgf[0]
+
+
+def test_dK_inv_newton_near_domain_bound():
+    c = _gamma_sum_marginal()
+    x = np.array([0.01, 1.0, 5.0, 20.5, 35.9, 500.0])
+    t = np.asarray(c.dK_inv(x))
+    np.testing.assert_allclose(t, 0.5 - 2.5 / x, rtol=1e-10)  # K' = 5 / (1 - 2 t)
+    for xx in x[[0, 3, 5]]:  # the scalar path as well
+        assert c.dK_inv(xx) == pytest.approx(0.5 - 2.5 / xx, rel=1e-10)
+    # Newton alone solves these: no fallback needed
+    np.testing.assert_allclose(c._dK_inv_newton(x), t, rtol=1e-12)
+
+
+def test_dK_inv_newton_t0_outside_domain_and_fallback():
+    c = _gamma_sum_marginal()
+    # a start outside the domain is pulled back towards 0
+    assert c.dK_inv(20.5, t0=3.0) == pytest.approx(0.5 - 2.5 / 20.5, rel=1e-10)
+    # where Newton gives up, the general root finders take over: same root
+    assert c.dK_inv(20.5, _safeguard=False) == pytest.approx(0.5 - 2.5 / 20.5, rel=1e-8)
+    assert np.isnan(c._dK_inv_newton(np.nan))
+
+
+def test_dK_inv_newton_matches_root_finders():
+    """For a numerically differentiated cgf, the same roots as the general solvers."""
+    cgf = UnivariateCumulantGeneratingFunction(
+        lambda t: -3.0 * np.log(1 - t) + 0.5 * t**2, domain=Domain(l=1)
+    )
+    x = np.array([-2.0, 0.5, 3.0, 10.0, 60.0])
+    np.testing.assert_allclose(
+        cgf.dK_inv(x), cgf.dK_inv(x, _safeguard=False), rtol=1e-7, atol=1e-9
+    )
+
+
+def test_dK_inv_newton_pole_inside_domain():
+    """K' with a pole inside the declared domain: a tiny Newton step at the pole is no root."""
+    cgf = UnivariateCumulantGeneratingFunction(
+        lambda t: -np.log(1 - t / 0.3), dK=lambda t: 1 / (0.3 - t),
+        d2K=lambda t: 1 / (0.3 - t) ** 2, domain=Domain(l=1),
+    )
+    assert cgf.dK_inv(10.0) == pytest.approx(0.2, rel=1e-10)
+    assert np.isnan(cgf._dK_inv_newton(10.0)) or cgf._dK_inv_newton(10.0) == pytest.approx(0.2)
