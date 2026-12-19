@@ -268,3 +268,132 @@ def _kolassa_orthant(K, k2, k3, tau, tx, delta=None):
     fac, a = _lattice_factors(tau, delta)
     linear = sum(a[j] * (D[(j,)] + tau[j] * D[()]) for j in range(d))
     return np.prod(fac) * (D[()] - linear - cubic / 6)
+
+
+def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96):
+    r"""
+    The saddlepoint expansion of order ``order`` of :math:`P(\mathbf{X}\geq\mathbf{x})` of
+    Broda and Kan, Theorem 1, for a saddlepoint :math:`\hat\tau\geq0` in one or two (or
+    three) dimensions. Order 1 is Kolassa (2003), :func:`_kolassa_orthant`; order 2 has
+    relative error :math:`O(n^{-2})`.
+
+    With :math:`S=K''(\hat\tau)=LL^\top` and :math:`T=L^{-\top}`, the whitened tilted
+    variable has the cumulant generating function
+    :math:`\tfrac12|u|^2+\theta(u)`, with :math:`\theta=\sum_{k\geq3}\theta_k` and
+    :math:`\theta_k(u)=K^{(k)}(\hat\tau)[Tu,\ldots,Tu]/k!`. Expand
+    :math:`e^{\theta}=1+\sum_{r\geq1}\theta^r/r!`, whose coefficient of the monomial
+    :math:`u^{\mathbf n}` in the :math:`r`-th power we call :math:`a_r[\mathbf n]`. Then
+
+    .. math::
+        P(\mathbf{X}\geq\mathbf{x}) \approx \frac{e^{K(\hat\tau)-\hat\tau\cdot\mathbf x}}
+        {(2\pi)^{d/2}\sqrt{\det S}}\Big[J(\mathbf 0) + \sum_{m=1}^{2M-1}\sum_{r=1}^{m}
+        \sum_{|\mathbf n|=m+2r} a_r[\mathbf n]\,J(\mathbf n)\Big],
+
+    .. math::
+        J(\mathbf n) = \int_{\mathbf w\geq0}\prod_j\mathrm{He}_{n_j}\big((L^{-1}\mathbf w)_j
+        \big)\,e^{-\hat\tau\cdot\mathbf w-\mathbf w^\top S^{-1}\mathbf w/2}\,d\mathbf w,
+
+    with the probabilists' Hermite polynomials. This is their orthant integral
+    :math:`I(\mathbf n)` with :math:`\mathbf z=S\hat\tau+\mathbf w`: the factor
+    :math:`e^{\hat\tau^\top S\hat\tau/2}` of the prefactor cancels against the normal
+    density at :math:`S\hat\tau`, so nothing overflows far in the tail. :math:`J` is
+    computed by tensor Gauss-Legendre quadrature on :math:`[0, W_j]`, with :math:`W_j` where
+    either :math:`e^{-\hat\tau_jw_j}` or :math:`e^{-\lambda_{\min}|\mathbf w|^2/2}` has
+    fallen below :math:`e^{-50}`; both bound the integrand.
+
+    Order :math:`M` needs the derivatives of :math:`K` up to order :math:`2M+1`.
+
+    Parameters
+    ----------
+    K : float
+        :math:`K(\hat\tau)`.
+    tensors : list of array_like
+        The derivative tensors :math:`K''(\hat\tau), K'''(\hat\tau), \ldots`, up to order
+        :math:`2M+1`.
+    tau : array_like
+        The saddlepoint, all components non-negative.
+    tx : float
+        :math:`\hat\tau\cdot\mathbf{x}`.
+    order : int, optional
+        The order :math:`M`, 1 or 2.
+    nodes : int, optional
+        Gauss-Legendre nodes per dimension.
+
+    References
+    ----------
+    [1] Broda, Kan - Uniform saddlepoint expansions for multivariate tail probabilities,
+        Theorem 1. See also their package saddlepoint-expansions (MIT license).
+
+    [2] Kolassa (2003) - Multivariate saddlepoint tail probability approximations
+    """
+    tau = np.asarray(tau, dtype=float)
+    d = len(tau)
+    if d > 3:
+        raise NotImplementedError("order 2 is implemented in up to three dimensions")
+    S = np.asarray(tensors[0], dtype=float).reshape(d, d)
+    p = 2 * order - 1
+    if len(tensors) < p + 1:
+        raise ValueError(f"order {order} needs the derivatives of K up to order {p + 2}")
+    L = np.linalg.cholesky(S)
+    Linv = np.linalg.inv(L)
+    T = Linv.T
+    # theta: the whitened Taylor coefficients of degree 3..p+2, as {exponents: coefficient}
+    theta = {}
+    for k in range(3, p + 3):
+        Tk = np.asarray(tensors[k - 2], dtype=float).reshape((d,) * k)
+        for _ in range(k):  # contract every index with T
+            Tk = np.tensordot(Tk, T, axes=([0], [0]))
+        for n in _exponents(d, k):
+            idx = sum(([j] * nj for j, nj in enumerate(n)), [])
+            theta[n] = Tk[tuple(idx)] / np.prod([math.factorial(nj) for nj in n])
+    # a_r = theta^r / r!, truncated at degree 3p
+    a = {1: theta}
+    for r in range(2, p + 1):
+        prod = {}
+        for n1, c1 in theta.items():
+            for n2, c2 in a[r - 1].items():
+                n = tuple(i + j for i, j in zip(n1, n2))
+                if sum(n) <= 3 * p:
+                    prod[n] = prod.get(n, 0.0) + c1 * c2 / r
+        a[r] = prod
+    # The orthant integrals J(n), |n| <= 3p
+    Q = np.linalg.inv(S)
+    lam = max(np.linalg.eigvalsh(Q).min(), 1e-300)
+    with np.errstate(divide="ignore"):
+        W = np.minimum(np.where(tau > 0, 50 / tau, np.inf), np.sqrt(100 / lam))
+    g, wg = np.polynomial.legendre.leggauss(nodes)
+    grids = [(g + 1) / 2 * Wj for Wj in W]
+    weights = [wg / 2 * Wj for Wj in W]
+    w = np.stack(np.meshgrid(*grids, indexing="ij"), axis=-1).reshape(-1, d)
+    weight = np.prod(np.stack(np.meshgrid(*weights, indexing="ij"), axis=-1), axis=-1)
+    weight = weight.reshape(-1) * np.exp(-w @ tau - np.einsum("ni,ij,nj->n", w, Q, w) / 2)
+    V = w @ Linv.T
+    H = [_hermite(V[:, j], 3 * p) for j in range(d)]
+
+    def J(n):
+        return np.sum(weight * np.prod([H[j][nj] for j, nj in enumerate(n)], axis=0))
+
+    total = J((0,) * d)
+    for m in range(1, p + 1):
+        for r in range(1, m + 1):
+            k = m + 2 * r
+            for n, c in a[r].items():
+                if sum(n) == k:
+                    total += c * J(n)
+    log_prefactor = K - tx - d / 2 * math.log(2 * math.pi) - np.log(np.diag(L)).sum()
+    return math.exp(log_prefactor) * total
+
+
+def _exponents(d, k):
+    """All exponent tuples of length ``d`` with sum ``k``."""
+    if d == 1:
+        return [(k,)]
+    return [(i,) + rest for i in range(k + 1) for rest in _exponents(d - 1, k - i)]
+
+
+def _hermite(v, n):
+    """The probabilists' Hermite polynomials He_0..He_n at ``v``."""
+    H = [np.ones_like(v), v]
+    for m in range(2, n + 1):
+        H.append(v * H[m - 1] - (m - 1) * H[m - 2])
+    return H[: n + 1]
