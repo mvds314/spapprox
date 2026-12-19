@@ -106,7 +106,10 @@ uses `from_vasicek`.
   included (the quadratic of order 1, and the cubic through `t = +-h, +-2h` of the
   second-order term, one `polyfit` for all components). Bitwise the same values as the
   components' own `cdf`. The batched saddle point solver now iterates only on the entries
-  that have not converged. TIMINGS
+  that have not converged. On 100 obligors and 392 two-factor nodes: a `cdf` at 12 points
+  0.74 s to 0.24 s, the lattice cdf of order 2 1.0 s to 0.32 s, a lattice `ppf` at two levels
+  19 s to 3.2 s, the lattice Gordy ES 14 s to 4.8 s (its size-biased mixture has no batched
+  cdf yet).
 - Bug found on the way: since the supports became exact, the continuous mixture cdf exactly
   at a support bound fell to the component's own solver, which found no root there and
   returned garbage (737 for `cdf(0.0)` of a Vasicek mixture). Points at a bound now take the
