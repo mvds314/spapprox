@@ -167,7 +167,7 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 
 | Univariate | Multivariate | Transformations |
 |---|---|---|
-| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
+| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `truncated_cgf` (from the first four cumulants of a statistic), `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
 
 Any other cgf can be supplied directly with `UnivariateCumulantGeneratingFunction` or
 `MultivariateCumulantGeneratingFunction`. Derivatives you do not supply are computed
@@ -241,6 +241,7 @@ needs `statsmodels`.
 |---|---|
 | [`basic_example.py`](https://github.com/mvds314/spapprox/blob/main/examples/basic_example.py) | pdf and cdf of the normal and exponential distributions |
 | [`example_sum_random_variables.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_sum_random_variables.py) | sum of independent random variables |
+| [`example_correlation_coefficient.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_correlation_coefficient.py) | distribution of a correlation coefficient from its first four cumulants (`truncated_cgf`), against exact values |
 | [`example_coupon_collector.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_coupon_collector.py) | coupon collector's problem: the number of draws needed to collect all coupons, a sum of geometric variables, against exact values |
 | [`example_parametric_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_parametric_bootstrap.py) | distribution of a sample mean |
 | [`example_nonparametric_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_nonparametric_bootstrap.py) | bootstrap of the mean without resampling |
@@ -327,6 +328,9 @@ with its index.
   Press.
 - Daniels, H. E. (1983). Saddlepoint approximations for estimating equations. *Biometrika*,
   70, 89-96.
+- Easton, G. S. and Ronchetti, E. (1986). General saddlepoint approximations with
+  applications to L statistics. *Journal of the American Statistical Association*, 81,
+  420-430.
 - Fasiolo, M., Wood, S. N., Hartig, F. and Bravington, M. V. (2018). An extended empirical
   saddlepoint approximation for intractable likelihoods. *Electronic Journal of Statistics*,
   12(1), 1544-1578.

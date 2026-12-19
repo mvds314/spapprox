@@ -1,5 +1,7 @@
 # Plan: saddle point approximation from a statistic's first four cumulants
 
+Status: PR 1 (`truncated_cgf`) done, PR 2 (`von_mises_cumulants`) open.
+
 **Goal.** Take the mean, variance, skewness and kurtosis terms of any statistic, build an approximate cgf from them, and get `pdf`, `cdf` and `ppf` from the existing `UnivariateSaddlePointApprox`.
 
 **The formula.** For the standardized statistic, `K(t) = t^2/2 + r3 t^3/6 + r4 t^4/24`, with `r3 = k3/k2^1.5` and `r4 = k4/k2^2`. `loc` and `scale` carry `k1` and `k2`, as everywhere else in the package.
@@ -26,8 +28,13 @@
 
 **Not planned.** Vector statistics, and repairing a `cdf` that leaves the statistic's own bounds (a correlation beyond 1). The docs will advise transforming first, e.g. Fisher's z.
 
-**Please decide**
-- Is `damping="auto"` with a warning the right default? I recommend it over a restricted domain, which silently loses the tails.
-- Two PRs, or PR 1 only for now? I recommend two: PR 1 is useful alone to anyone who has the cumulants.
+**Decided.** `damping="auto"` with a warning is the default, as a restricted domain silently loses the tails. Two PRs.
 
-**Sources, and one gap.** I found the abstracts of [Easton and Ronchetti (1986)](https://search.usi.ch/publications/2061/general-saddlepoint-approximations-with-applications-to-l-statistics) and [Wang (1992)](https://ideas.repec.org/a/eee/stapro/v13y1992i1p61-66.html), not the full texts. The damping factor is Wang's fix as I remember it. If you have the PDFs, I'll check the formula before coding; otherwise the docstring will describe it as ours.
+**Sources.** [Easton and Ronchetti (1986)](https://search.usi.ch/publications/2061/general-saddlepoint-approximations-with-applications-to-l-statistics), read only through Wang; [Wang (1992)](https://ideas.repec.org/a/eee/stapro/v13y1992i1p61-66.html), read in full.
+
+**What Wang (1992) settled**
+- The damping is their equation (13). Their constant is `sqrt(n) b` in our standardized scale. They take the larger of 1/2 and the smallest value that makes `K` convex.
+- `damping=0.5 / sqrt(n)` reproduces all ten values of the "Modified ER" column of their Table 2, and `damping=None` the "ER" column. Both are tests.
+- The smallest `b` that makes `K` convex is too small: `K''` almost touches 0 and the tail suffers (0.0008 for a true 0.0039 at x = 0.12 in Table 2). Wang's floor of 1/2 hides this, but needs `n`.
+- So `"auto"` asks for `K'' >= 0.4`. Over ten cases (means of beta and uniform variables, the correlation at rho = 0), the largest cdf error averages 0.009, against 0.018 for a bound of 0.05, 0.010 for 0.5, 0.016 for 0.8 and 0.014 for the normal approximation.
+- The figures for the damped case under "What a throwaway test showed" used the bound 0.05.
