@@ -45,6 +45,7 @@ from .cgfs import (
     truncated_cgf,
     univariate_empirical,
     univariate_sample_mean,
+    von_mises_cumulants,
     weighted_chi2,
 )
 from .domain import Domain
@@ -126,6 +127,7 @@ __all__ = [
     "truncated_cgf",
     "univariate_empirical",
     "univariate_sample_mean",
+    "von_mises_cumulants",
     "weighted_chi2",
     "UnivariateCumulantGeneratingFunction",
     "UnivariateSaddlePointApprox",
