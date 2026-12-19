@@ -270,7 +270,96 @@ def _kolassa_orthant(K, k2, k3, tau, tx, delta=None):
     return np.prod(fac) * (D[()] - linear - cubic / 6)
 
 
-def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96):
+def _lattice_ratios(tau, delta):
+    r"""
+    For the lattice amplitude :math:`g(s)=s/\rho(s)` of Kolassa (2003) eq. (13), with
+    :math:`\rho(s)=2\sinh(s\delta/2)/\delta`, per component: :math:`\log g(\hat\tau)` and the
+    normalized Taylor coefficients :math:`b_k=g^{(k)}(\hat\tau)/(k!\,g(\hat\tau))`,
+    :math:`k=1,2,3`, shape ``(d, 3)``. With :math:`z=\hat\tau\delta/2` and
+    :math:`f(z)=z/\sinh z`, :math:`g^{(k)}/g=(\delta/2)^kf^{(k)}/f`, where
+    :math:`f'/f=1/z-\coth z`, :math:`f''/f=\coth^2z+\operatorname{csch}^2z-2\coth z/z` and
+    :math:`f'''/f=3(\coth^2z+\operatorname{csch}^2z)/z-\coth z(\coth^2z
+    +5\operatorname{csch}^2z)`, with series for small :math:`z`. A continuous component,
+    :math:`\delta=0`, has :math:`\log g=0` and :math:`b=0`.
+    """
+    tau = np.asarray(tau, dtype=float)
+    delta = np.asarray(delta, dtype=float)
+    z = tau * delta / 2
+    small = z < 0.1
+    zs = np.where(small, 1.0, z)
+    with np.errstate(over="ignore"):
+        ct = 1 / np.tanh(zs)
+        c2 = 1 / np.sinh(zs) ** 2
+    w = z * z
+    # Series for z < 0.1 (truncation error below 1e-12 relative); the closed forms cancel
+    # there, as 1/z^k
+    r1 = np.where(
+        small,
+        z * np.polyval([-2 / 93555, 1 / 4725, -2 / 945, 1 / 45, -1 / 3], w),
+        1 / zs - ct,
+    )
+    r2 = np.where(
+        small,
+        np.polyval([11056 / 212837625, -8 / 18711, 16 / 4725, -8 / 315, 8 / 45, -1 / 3], w),
+        ct**2 + c2 - 2 * ct / zs,
+    )
+    r3 = np.where(
+        small,
+        z * np.polyval([177874 / 212837625, -289 / 51975, 158 / 4725, -53 / 315, 7 / 15], w),
+        3 * (ct**2 + c2) / zs - ct * (ct**2 + 5 * c2),
+    )
+    # log f = -log(sinh(z) / z); for large z, log sinh z = z + log1p(-exp(-2z)) - log 2
+    zm = np.minimum(zs, 20.0)
+    log_f = np.where(
+        small,
+        w * np.polyval([-1 / 467775, 1 / 37800, -1 / 2835, 1 / 180, -1 / 6], w),
+        np.where(
+            zs < 20,
+            -np.log1p((np.sinh(zm) - zm) / zm),
+            np.log(zs) - zs - np.log1p(-np.exp(-2 * zs)) + math.log(2),
+        ),
+    )
+    h = delta / 2
+    b = np.stack([h * r1, h**2 * r2 / 2, h**3 * r3 / 6], axis=-1)
+    return log_f, b
+
+
+def _poly_mul(p1, p2, max_degree):
+    """The product of two polynomials ``{exponents: coefficient}``, truncated in degree."""
+    out = {}
+    for n1, c1 in p1.items():
+        for n2, c2 in p2.items():
+            n = tuple(i + j for i, j in zip(n1, n2))
+            if sum(n) <= max_degree:
+                out[n] = out.get(n, 0.0) + c1 * c2
+    return out
+
+
+def _lattice_series(b, T, degree):
+    r"""
+    The polynomial :math:`\prod_j\big(1+\sum_kb_{jk}v_j^k\big)`, :math:`\mathbf v=T\mathbf u`,
+    in :math:`\mathbf u` up to ``degree``, as ``{exponents: coefficient}``: the lattice
+    amplitude :math:`g(\hat\tau+T\mathbf u)/g(\hat\tau)` in whitened coordinates, see
+    :func:`_orthant_expansion`.
+    """
+    d = T.shape[0]
+    zero = (0,) * d
+    unit = [tuple(int(i == j) for i in range(d)) for j in range(d)]
+    out = {zero: 1.0}
+    for j in range(d):
+        if not np.any(b[j]):
+            continue
+        v = {unit[i]: T[j, i] for i in range(d) if T[j, i] != 0}
+        factor, power = {zero: 1.0}, {zero: 1.0}
+        for k in range(1, degree + 1):
+            power = _poly_mul(power, v, degree)
+            for n, c in power.items():
+                factor[n] = factor.get(n, 0.0) + b[j, k - 1] * c
+        out = _poly_mul(out, factor, degree)
+    return out
+
+
+def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96, delta=None):
     r"""
     The saddlepoint expansion of order ``order`` of :math:`P(\mathbf{X}\geq\mathbf{x})` of
     Broda and Kan, Theorem 1, for a saddlepoint :math:`\hat\tau\geq0` in one or two (or
@@ -303,6 +392,19 @@ def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96):
 
     Order :math:`M` needs the derivatives of :math:`K` up to order :math:`2M+1`.
 
+    For components on lattices with spans :math:`\delta_j`, at the continuity corrected
+    point, the inversion integrand gains the factor
+    :math:`g(\mathbf s)=\prod_js_j/\rho_j(s_j)`, with
+    :math:`\rho_j(s)=2\sinh(s\delta_j/2)/\delta_j`, Kolassa (2003) eq. (13). It has no pole,
+    so it enters as one more series: :math:`g(\hat\tau)` multiplies the prefactor and
+    :math:`e^\theta` becomes :math:`e^\theta g(\hat\tau+T\mathbf u)/g(\hat\tau)`, see
+    :func:`_lattice_series`. Its terms of degree :math:`q` are of order :math:`n^{-q/2}`, as
+    is :math:`\theta_{q+2}`, so a product of :math:`r` factors of :math:`\theta` of total
+    degree :math:`k` times a lattice term of degree :math:`q` belongs to :math:`m=k-2r+q`.
+    At order 1 this is eq. (13), :func:`_kolassa_orthant` with ``delta``. The second-order
+    lattice terms are derived here, not taken from the literature; the tests check them
+    against exact lattice probabilities.
+
     Parameters
     ----------
     K : float
@@ -318,6 +420,8 @@ def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96):
         The order :math:`M`, 1 or 2.
     nodes : int, optional
         Gauss-Legendre nodes per dimension.
+    delta : array_like, optional
+        Lattice spans, 0 for continuous components. ``None`` means all continuous.
 
     References
     ----------
@@ -356,6 +460,19 @@ def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96):
                 if sum(n) <= 3 * p:
                     prod[n] = prod.get(n, 0.0) + c1 * c2 / r
         a[r] = prod
+    # The coefficients: products a_r of theta times lattice terms, of order m <= p
+    log_lattice, lattice = 0.0, {(0,) * d: 1.0}
+    if delta is not None and np.any(delta):
+        log_f, b = _lattice_ratios(tau, np.broadcast_to(np.asarray(delta, float), tau.shape))
+        log_lattice, lattice = float(np.sum(log_f)), _lattice_series(b, T, p)
+    a[0] = {(0,) * d: 1.0}
+    coef = {}
+    for r in range(p + 1):
+        for n1, c1 in a[r].items():
+            for n2, c2 in lattice.items():
+                if sum(n1) - 2 * r + sum(n2) <= p:
+                    n = tuple(i + j for i, j in zip(n1, n2))
+                    coef[n] = coef.get(n, 0.0) + c1 * c2
     # The orthant integrals J(n), |n| <= 3p
     Q = np.linalg.inv(S)
     lam = max(np.linalg.eigvalsh(Q).min(), 1e-300)
@@ -373,14 +490,9 @@ def _orthant_expansion(K, tensors, tau, tx, order=2, nodes=96):
     def J(n):
         return np.sum(weight * np.prod([H[j][nj] for j, nj in enumerate(n)], axis=0))
 
-    total = J((0,) * d)
-    for m in range(1, p + 1):
-        for r in range(1, m + 1):
-            k = m + 2 * r
-            for n, c in a[r].items():
-                if sum(n) == k:
-                    total += c * J(n)
+    total = sum(c * J(n) for n, c in coef.items())
     log_prefactor = K - tx - d / 2 * math.log(2 * math.pi) - np.log(np.diag(L)).sum()
+    log_prefactor += log_lattice
     return math.exp(log_prefactor) * total
 
 
