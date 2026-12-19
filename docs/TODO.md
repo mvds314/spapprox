@@ -1530,7 +1530,10 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
         `cdf(backend="Kolassa", order=2)`, up to three dimensions, equal to theirs to 1e-10,
         see `docs/second_order_orthant_plan.md`. Not done: with lattice spans
   - [ ] the second-order univariate cdf with numerical derivatives breaks down far in the
-        lower tail (22% at 1e-12 for a gamma), from the numerical `d4K`
+        lower tail (22% at 1e-12 for a gamma), from the numerical `d4K`. Only for a cgf
+        given as `K` alone: the numerical derivatives of `K` lose their digits at large
+        `|t|`. The saddle point itself is fine there (to 1e-9 for a `K`-only gamma). Every
+        shipped cgf has exact derivatives up to `d4K`, so it does not arise for them
 - [ ] features they have and we lack: higher-order expansions, ratios and Studentized means
       (`ratio_density`, `studentized_tailprob`; ratios done, the studentized bootstrap mean
       done: `StudentizedMeanSaddlePointApprox`), Wishart cgfs (quadratic forms in normal
@@ -1538,7 +1541,16 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
 - [ ] consider automatic differentiation instead of (or alongside) numdifftools/findiff for
       cgfs without analytic derivatives. The comparison above shows where it would pay: the
       multivariate cdfs with numerical derivatives (13-195 s per point, some NaN) and the
-      numerical `d4K` far in a tail
+      numerical `d4K` far in a tail. Low priority: those numbers come from cgfs given as `K`
+      alone, which the benchmark builds on purpose. Every shipped cgf, and every cgf built
+      from them by `+`, scaling, `from_univariate`, `ldot` or a marginal, has exact
+      derivatives up to `d4K`, so AD would only help users who write their own `K`. It would
+      mean a JAX dependency and rewriting each `K` in `jax.numpy`
+- [ ] an exact `d4K` for `size_biased` and `equilibrium`, which now take it from their exact
+      `d3K` by a five-point difference (within 1e-10, four `d3K` calls). An exact one needs
+      `d5K` of the underlying cgf, which no factory has. Not worth adding on its own; add
+      `d5K` (and `d6K`) to the factories together with higher-order expansions, which need
+      them anyway
 - [x] features we have and they lack, worth highlighting in the README: estimating equations
       and resampling (bootstraps, jackknife, permutation tests), the empirical cgf, cgf operators
       and `Domain` algebra, pandas round-trip
