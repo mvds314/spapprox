@@ -172,6 +172,20 @@ class _Tweedie:
         return np.sum(self.pn * m * sps.gamma.sf(v, self.n * self.a + 1, scale=self.scale))
 
 
+@pytest.mark.parametrize(
+    "kw, rtol", [({}, 2e-3), ({"order": 2}, 5e-5), ({"backend": "BN"}, 2e-3)]
+)
+def test_gamma_mixture_upper_tail(kw, rtol):
+    """The upper tail directly, down to 1e-40, where one minus the cdf is 0."""
+    approx = spa.MixtureSaddlePointApprox([spa.gamma(a=2), spa.gamma(a=20)], [0.3, 0.7])
+    x = np.array([-1.0, 0.0, 5, 30, 60, 100, 150])
+    exact = 0.3 * sps.gamma.sf(x, 2) + 0.7 * sps.gamma.sf(x, 20)
+    assert exact[-1] < 1e-40
+    upper = approx.cdf(x, tail="upper", **kw)
+    np.testing.assert_allclose(upper, exact, rtol=rtol)
+    np.testing.assert_allclose(approx.cdf(x, **kw) + upper, 1, atol=1e-12)
+
+
 def test_compound_atom():
     mu, a, scale = 1.0, 2.0, 3.0
     exact = _Tweedie(mu, a, scale)
@@ -210,6 +224,8 @@ def test_atoms_and_partial_expectation():
     approx = spa.MixtureSaddlePointApprox([spa.norm()], [0.75], atoms={2.0: 0.25})
     x = np.array([1.0, 2.0, 3.0])
     np.testing.assert_allclose(approx.cdf(x), 0.75 * sps.norm.cdf(x) + 0.25 * (x >= 2))
+    upper = 0.75 * sps.norm.sf(x) + 0.25 * (x < 2)
+    np.testing.assert_allclose(approx.cdf(x, tail="upper"), upper, rtol=1e-12)
     lower = 0.75 * -sps.norm.pdf(x) + 0.25 * 2 * (x >= 2)
     np.testing.assert_allclose(approx.partial_expectation(x), lower, atol=1e-10)
     upper = 0.75 * sps.norm.pdf(x) + 0.25 * 2 * (x < 2)
@@ -240,3 +256,5 @@ def test_mixture_approx_invalid():
         spa.MixtureSaddlePointApprox([lambda t: t], [1.0])
     with pytest.raises(ValueError):
         spa.MixtureSaddlePointApprox([spa.norm()], [1.0]).ppf(1.0)
+    with pytest.raises(ValueError):
+        spa.MixtureSaddlePointApprox([spa.norm()], [1.0]).cdf(0.0, tail="middle")

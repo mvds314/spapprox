@@ -1515,8 +1515,12 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
         below about 1e-16, where theirs stays accurate to 1e-40; also for `ppf`. Done:
         `cdf(x, tail="upper")` computes `Phi(-w) - phi(w) (1/w - 1/u)` (BN, order 2, lattice
         alike), and `ppf(q, tail="upper")` solves `log P(X > x) = log q`. Order 2 is within
-        0.06% of a gamma's tail at 1e-100. `tests/test_upper_tail.py`. Not done: the upper
-        tail of `MixtureSaddlePointApprox.cdf`
+        0.06% of a gamma's tail at 1e-100. `tests/test_upper_tail.py`. Also for a mixture:
+        `MixtureSaddlePointApprox.cdf(x, tail="upper")` mixes the components' upper tails
+        (the batched cdf of `from_gaussian_copula` included); for a homogeneous Vasicek
+        portfolio order 2 is within 5e-4 of the exact tail at 1e-49. The Gordy expected
+        shortfall (univariate and mixture) now takes the size-biased tail directly. Not done:
+        `MixtureSaddlePointApprox.ppf(tail="upper")`
   - [x] the `KL` bivariate backend takes 1.2 s per point in the tails of the common component
         model, against 0.03 s for `Kolassa`, and is less accurate there at low correlation.
         The time went into the marginal saddle points: the univariate `dK_inv` started plain

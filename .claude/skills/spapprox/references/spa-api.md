@@ -628,6 +628,10 @@ is meant for further algebra (sums, means, compound sums).
   component is not evaluated (cdf 0 or 1, pdf 0). This matters: a numerical `dK_inv` takes
   ~0.4 s per point at the edge of the support. An estimate that does not contain the mean is
   discarded.
+- `cdf(x, tail="upper")` mixes the components' upper tails (`1.0` below and `0.0` above a
+  component's support, atoms `q_j 1{x < a_j}`), so it keeps its relative accuracy below 1e-16;
+  `_batched_cdf` handles `tail` too. The Gordy ES and ES contributions take their size-biased
+  tails this way, not as `1 - cdf`.
 - `ppf` widens a bracket from the mean in steps of the standard deviation, then `brentq`;
   inside an atom's jump it returns the atom.
 - `expected_shortfall(q, tail, backend, order, delta, correction)` uses Acerbi-Tasche,
