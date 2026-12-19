@@ -352,3 +352,58 @@ def test_vasicek_upper_tail(kw, rtol):
     lower = mix.cdf(x, delta=1, **kw)
     upper = mix.cdf(x, tail="upper", delta=1, **kw)
     np.testing.assert_allclose(lower + upper, 1, atol=1e-12)
+
+
+# batched Gordy contributions
+
+
+@pytest.fixture(scope="module")
+def small_copula():
+    i = np.arange(8)
+    v = (i % 5 + 1).astype(float)
+    p = 0.005 + 0.01 * (i % 4)
+    W = np.zeros((8, 2))
+    W[:4, 0], W[4:, 1] = 0.5, 0.6
+    return MSA.from_gaussian_copula(v, p, W, factor_corr=[[1, 0.4], [0.4, 1]], nodes=6)
+
+
+@pytest.mark.parametrize(
+    "kw, rtol",
+    [
+        ({"delta": 1}, 1e-9),
+        ({"delta": 1, "correction": 1}, 1e-9),
+        ({"delta": 1, "order": 2}, 1e-6),  # the batch has the exact fourth derivative
+        ({}, 1e-9),
+    ],
+)
+def test_batched_gordy_contributions_match_components(small_copula, kw, rtol):
+    """All components and obligors in one go give what each component's own path gives
+    (passing tilted_mean forces that path); points at an exposure included, where the
+    numerical support bound of the tilted cgf used to be rounded up and the tail set to 1."""
+    mix = small_copula
+    x = np.array([2.5, 3.0, 5.0, 7.5, 12.0]) if not kw else np.array([1.0, 3.0, 5.0, 8, 12])
+    batched = mix.es_contributions(x, backend="Gordy", **kw)
+    own = mix.es_contributions(x, backend="Gordy", tilted_mean=mix.tilted_mean, **kw)
+    np.testing.assert_allclose(batched, own, rtol=rtol)
+
+
+def test_batched_gordy_coherent_contributions(small_copula):
+    mix = small_copula
+    kw = {"q": [0.99, 0.999], "delta": 1, "backend": "Gordy"}
+    np.testing.assert_allclose(
+        mix.es_contributions(**kw),
+        mix.es_contributions(tilted_mean=mix.tilted_mean, **kw),
+        rtol=1e-9,
+    )
+
+
+def test_bernoulli_saddle_points_in_chunks():
+    """The batched solver gives the same result in several chunks as in one."""
+    from spapprox.cgfs import _bernoulli_portfolio_saddle_points
+
+    v = np.arange(1.0, 6.0)
+    pd = np.random.default_rng(0).uniform(0.01, 0.2, size=(30, 5))
+    x = np.array([0.5, 2.0, 6.0])
+    one = _bernoulli_portfolio_saddle_points(v, pd, x)
+    many = _bernoulli_portfolio_saddle_points(v, pd, x, chunk=40)
+    np.testing.assert_array_equal(one, many)

@@ -1445,7 +1445,15 @@ where the approximation is undefined, now give NaN instead of garbage.
         (shared exposures), and `MixtureSaddlePointApprox.expected_shortfall(delta=...)`
         (`backend="Gordy"`), see the end of `docs/gaussian_copula_plan.md`. Then also the
         components' `cdf` in one go (`MixtureSaddlePointApprox._batched_cdf`), see there.
-        Left: `partial_expectation` and the contributions, still one component at a time
+        Then the Gordy ES contributions (`_batched_gordy_parts`): under obligor `i`'s
+        size-biased measure the portfolio is again a Bernoulli portfolio, with `p_i = 1`, so
+        all (node, obligor) pairs go through the batched solver and cdf. 100 obligors on
+        144 nodes: 3.4 s instead of 206 s. Fixed on the way: the batched solver failed with
+        more than one chunk, and the per-component Gordy path set a tail to 1 at a point on
+        an exposure (the numerical support bound came out as 5.000000000000001 for 5).
+        Left, one component at a time but under a second for 144 nodes and 100 obligors:
+        `partial_expectation` (0.4-0.6 s), `var_contributions` (0.1-0.2 s), the Martin
+        `es_contributions` (0.25-0.5 s)
   - [x] `dK_inv` of a sum of Bernoulli cgfs emits hundreds of overflow and "Derivative was
         zero" warnings while it searches; quiet them as `util.root_with_fallback` does
   - [x] Daniels' second-order lattice cdf: `cdf(order=2, delta=...)`, both corrections; see

@@ -2414,13 +2414,13 @@ def _bernoulli_portfolio_saddle_points(
     rows = max(1, chunk // max(1, x.size * v.size))
     for start in range(0, pd.shape[0], rows):
         sl = slice(start, start + rows)
-        rows = logit[sl]
-        xs = np.broadcast_to(x, (rows.shape[0], x.size))
+        block_logit = logit[sl]
+        xs = np.broadcast_to(x, (block_logit.shape[0], x.size))
         span = np.broadcast_to((hi[sl] - lo[sl])[:, None], xs.shape)
         inside = (lo[sl, None] < xs) & (xs < hi[sl, None])
         # Only the entries inside the supports are solved, and of those only the unconverged
         rr, cc = np.nonzero(inside)
-        lg, xa = rows[rr], x[cc]
+        lg, xa = block_logit[rr], x[cc]
         xtol = tol * np.maximum(1.0, span[rr, cc])
         t = np.zeros(rr.shape)
         a, b = np.full(rr.shape, -np.inf), np.full(rr.shape, np.inf)
