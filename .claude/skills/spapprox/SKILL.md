@@ -239,7 +239,8 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
 - `UnivariateSaddlePointApproxMean(cgf, sample_size)` -- sample mean; thin
   subclass wiring in `univariate_sample_mean`.
 - `MultivariateSaddlePointApprox(cgf)` -- `pdf`, marginals (`spa[i]`,
-  `spa[[i, j]]`), and `cdf(backend="Kolassa")` for any dimension (Kolassa
+  `spa[[i, j]]`), and `cdf(backend="Kolassa")` for any dimension (`order=2`: Broda-Kan
+  second-order expansion, up to three dimensions, `mvn._orthant_expansion`) (Kolassa
   (2003), built on the normal orthant helpers in `mvn.py`) or `cdf(backend="KL")` (Kolassa
   & Li (2010), any dimension, engine in `kl.py`), and `conditional_cdf` /
   `conditional_pdf` for `X_i | X_J = x_J`, `var_contributions` for the VaR

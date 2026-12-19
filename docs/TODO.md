@@ -1525,8 +1525,10 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
         halves steps leaving the domain, now runs first: 10-70 ms per marginal saddle point
         instead of 0.5-1.2 s, `KL` 0.1-0.2 s per point instead of 1.2-6.8 s. The accuracy at
         low correlation is the approximation itself (same values)
-  - [ ] a second-order orthant probability: their order 2 is 10-500 times more accurate at
-        correlation 0.8 and 0.95 (see "features they have and we lack" below)
+  - [x] a second-order orthant probability: their order 2 is 10-500 times more accurate at
+        correlation 0.8 and 0.95 (see "features they have and we lack" below). Done:
+        `cdf(backend="Kolassa", order=2)`, up to three dimensions, equal to theirs to 1e-10,
+        see `docs/second_order_orthant_plan.md`. Not done: with lattice spans
   - [ ] the second-order univariate cdf with numerical derivatives breaks down far in the
         lower tail (22% at 1e-12 for a gamma), from the numerical `d4K`
 - [ ] features they have and we lack: higher-order expansions, ratios and Studentized means
