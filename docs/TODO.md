@@ -1516,8 +1516,14 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
         alike), and `ppf(q, tail="upper")` solves `log P(X > x) = log q`. Order 2 is within
         0.06% of a gamma's tail at 1e-100. `tests/test_upper_tail.py`. Not done: the upper
         tail of `MixtureSaddlePointApprox.cdf`
-  - [ ] the `KL` bivariate backend takes 1.2 s per point in the tails of the common component
-        model, against 0.03 s for `Kolassa`, and is less accurate there at low correlation
+  - [x] the `KL` bivariate backend takes 1.2 s per point in the tails of the common component
+        model, against 0.03 s for `Kolassa`, and is less accurate there at low correlation.
+        The time went into the marginal saddle points: the univariate `dK_inv` started plain
+        Newton at 0, whose first step leaves the domain of a gamma or chi-square sum, and
+        then wasted 50 NaN iterations per method. `_dK_inv_newton`, a bracketed Newton that
+        halves steps leaving the domain, now runs first: 10-70 ms per marginal saddle point
+        instead of 0.5-1.2 s, `KL` 0.1-0.2 s per point instead of 1.2-6.8 s. The accuracy at
+        low correlation is the approximation itself (same values)
   - [ ] a second-order orthant probability: their order 2 is 10-500 times more accurate at
         correlation 0.8 and 0.95 (see "features they have and we lack" below)
   - [ ] the second-order univariate cdf with numerical derivatives breaks down far in the

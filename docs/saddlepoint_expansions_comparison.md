@@ -137,8 +137,11 @@ Theirs take 0.02-0.05 s per point throughout. The full tables are printed by the
 - Done: an upper tail for the univariate cdf, `cdf(x, tail="upper")`, computed as
   `Phi(-w) - phi(w) (1/w - 1/u)` (and the lattice and order 2 analogues) instead of `1 - cdf`,
   and `ppf(q, tail="upper")` for small upper probabilities.
-- The `KL` backend: 1.2 s per point in the tails of this model, where `Kolassa` takes 0.03 s,
-  and less accurate at low correlation (5-10% against 1-5%). Find where the time goes.
+- Done: the `KL` backend took 1.2 s per point in the tails of this model, where `Kolassa`
+  takes 0.03 s. The time went into the marginal saddle points, where `dK_inv` started plain
+  Newton outside the domain; with the safeguarded Newton of `_dK_inv_newton` it takes
+  0.1-0.2 s. It is still less accurate at low correlation (5-10% against 1-5%): that is the
+  approximation, not the solver.
 - Numerical multivariate derivatives: 13-195 s per orthant point, and NaN at 6 of the 27
   orthant and conditional points. Supports the automatic differentiation item.
 - A second-order orthant probability (their order 2): 10-500 times more accurate at strong

@@ -662,10 +662,23 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         loc = self.loc if loc is None else loc
         scale = self.scale if scale is None else scale
         x = np.asanyarray((x - loc) / scale)
+        safeguard = kwargs.pop("_safeguard", True)
         if self._dK_inv is not None:
             with warnings.catch_warnings():
                 warnings.filterwarnings(action="ignore", message="All-NaN slice encountered")
                 y = self._dK_inv(x)
+        elif safeguard and "method" not in kwargs and "bracket" not in kwargs:
+            # A safeguarded Newton iteration first; what it leaves unsolved goes to the
+            # general root finders below
+            y = self._dK_inv_newton(x, t0)
+            missing = np.isnan(y) & np.isfinite(x)
+            if np.any(missing):
+                t0m = None if t0 is None else np.broadcast_to(t0, x.shape)[missing]
+                y = np.array(y, dtype=float)
+                y[missing] = self.dK_inv(
+                    x[missing], t0=t0m, loc=0, scale=1, fillna=np.nan, _safeguard=False, **kwargs
+                )
+                y = y.reshape(x.shape)
         else:
             if x.ndim == 0:  # Then it is a scalar "array"
                 x = x.tolist()
@@ -780,6 +793,80 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     )
         cond = self.domain.is_in_domain(y)
         return np.where(cond, y / scale, fillna)
+
+    def _dK_inv_newton(self, x, t0=None, max_iter=100):
+        r"""
+        Solve :math:`K_Z'(t)=x` for the standardized variable by Newton's method, safeguarded
+        by a bracket: :math:`K'` increases, so the sign of the residual moves one end of the
+        bracket. A point where :math:`K'` is NaN lies outside the domain, beyond the root, and
+        becomes an end of the bracket too; the iterate then halves its distance to the last
+        good point. A Newton step that leaves the bracket bisects it, or, while the bracket is
+        open on one side, steps :math:`\max(1,|t|)` towards that side.
+
+        Plain Newton from :math:`t=0` fails for any :math:`K'` that is convex and blows up at
+        a domain bound, such as a gamma or chi-square sum: its first step lands beyond the
+        bound and every later iterate is NaN. Vectorized over ``x``; NaN where it does not
+        converge.
+        """
+        x = np.asanyarray(x, dtype=float)
+        shape = x.shape
+        x = x.reshape(-1)
+        t = np.zeros(x.shape) if t0 is None else np.broadcast_to(np.asarray(t0, float), shape)
+        t = np.nan_to_num(np.array(t, dtype=float).reshape(-1))
+        a, b = np.full(x.shape, -np.inf), np.full(x.shape, np.inf)
+        good = np.full(x.shape, np.nan)  # the last point where K' was finite
+        out = np.full(x.shape, np.nan)
+        todo = np.flatnonzero(np.isfinite(x))
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for _ in range(max_iter):
+                if todo.size == 0:
+                    break
+                tt, xx = t[todo], x[todo]
+                f = np.asarray(self.dK(tt, loc=0, scale=1), dtype=float).reshape(-1) - xx
+                # Outside the domain: the root lies between this point and the last good
+                # one, which this point bounds; halve the distance to the last good point.
+                # Without one yet (t0 outside the domain), halve the distance to 0
+                nan = np.isnan(f)
+                retry = nan.copy()
+                if np.any(nan):
+                    k = todo[nan]
+                    anchor = np.where(np.isnan(good[k]), 0.0, good[k])
+                    above = t[k] > anchor
+                    b[k] = np.where(above, np.minimum(b[k], t[k]), b[k])
+                    a[k] = np.where(above, a[k], np.maximum(a[k], t[k]))
+                    retry[nan] = t[k] != anchor  # K' is NaN at t = 0 itself: give up
+                    t[k] = (anchor + t[k]) / 2
+                ok = ~nan
+                k = todo[ok]
+                if k.size == 0:
+                    todo = todo[retry]
+                    continue
+                tk, fk = t[k], f[ok]
+                good[k] = tk
+                d = np.asarray(self.d2K(tk, loc=0, scale=1), dtype=float).reshape(-1)
+                step = fk / d
+                # Converged: a tiny residual, or a tiny step with a small residual (near a
+                # pole of K' the step is tiny while the residual is huge)
+                close = np.abs(fk) <= 1e-6 * (1 + np.abs(x[k]))
+                conv = (np.abs(fk) <= 1e-12 * (1 + np.abs(x[k]))) | (
+                    close & np.isfinite(step) & (np.abs(step) <= 1e-14 * (1 + np.abs(tk)))
+                )
+                out[k[conv]] = tk[conv]
+                a[k] = np.where(fk < 0, np.maximum(a[k], tk), a[k])
+                b[k] = np.where(fk > 0, np.minimum(b[k], tk), b[k])
+                tn = tk - step
+                ak, bk = a[k], b[k]
+                bad = ~(np.isfinite(tn) & (tn > ak) & (tn < bk))
+                both = np.isfinite(ak) & np.isfinite(bk)
+                side = tk + np.where(fk < 0, 1.0, -1.0) * np.maximum(1.0, np.abs(tk))
+                tn = np.where(bad, np.where(both, (ak + bk) / 2, side), tn)
+                # A bracket narrower than rounding: done if the residual is small, else give up
+                narrow = both & (bk - ak <= 4 * np.finfo(float).eps * np.maximum(1.0, np.abs(tk)))
+                out[k[narrow & close & ~conv]] = tk[narrow & close & ~conv]
+                t[k] = tn
+                todo = np.concatenate([todo[retry], k[~(conv | narrow)]])
+        return out.reshape(shape)
 
     @type_wrapper(xloc=1)
     def d2K(self, t, fillna=np.nan, loc=None, scale=None):
