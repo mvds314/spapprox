@@ -243,7 +243,7 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   second-order expansion, up to three dimensions, `mvn._orthant_expansion`) (Kolassa
   (2003), built on the normal orthant helpers in `mvn.py`) or `cdf(backend="KL")` (Kolassa
   & Li (2010), any dimension, engine in `kl.py`), and `conditional_cdf` /
-  `conditional_pdf` for `X_i | X_J = x_J`, `var_contributions` for the VaR
+  `conditional_pdf` (`order=2`: `1 + O_joint - O_J`) for `X_i | X_J = x_J`, `var_contributions` for the VaR
   contributions `E[X_i | w^T X = x]` and `es_contributions` for the ES contributions
   `E[X_i | w^T X >= x]`, first or second order.
 - `BivariateSaddlePointApprox(cgf)` -- adds the bivariate cdf backends `"KL"`
