@@ -3105,3 +3105,51 @@ def negative_binomial(r=1, p=0.5):
         d4K=lambda t, r=r: r * z(t) * (1 + z(t)) * (1 + 6 * z(t) * (1 + z(t))),
         domain=Domain(l=-np.log(q)),
     )
+
+
+def geometric(p=0.5):
+    r"""
+    Geometric distribution of the number of trials up to and including the first success, with
+    success probability :math:`p`, as ``scipy.stats.geom(p)``. The support is 1, 2, ...
+
+    With :math:`q=1-p`, the cgf is exact and in closed form,
+
+    .. math::
+        K(t) = \log p + t - \log(1-qe^t), \qquad t < -\log q.
+
+    It is one plus the number of failures before the first success, ``negative_binomial(1, p)``,
+    so use the latter for the geometric distribution that starts at 0. There are no ``loc`` and
+    ``scale`` parameters. The distribution is a lattice distribution with span 1; use the
+    continuity-corrected cdf of the approximation classes for tail probabilities.
+
+    Parameters
+    ----------
+    p : float, optional
+        Success probability, strictly between 0 and 1. Default is 0.5. For ``p = 1`` the
+        variable is the constant 1, which can be added to a cgf as a number.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> float(spa.geometric(0.25).dK0)
+    4.0
+
+    The number of rolls of a die until all six faces have appeared (the first roll always shows
+    a new face):
+
+    >>> rolls = 1 + sum(spa.geometric(k / 6) for k in range(1, 6))
+    >>> round(float(rolls.dK0), 4)
+    14.7
+
+    See ``examples/example_coupon_collector.py``.
+
+    References
+    ----------
+    [1] Butler (2007) - Saddlepoint Approximations with Applications, Exercise 1.1
+    """
+    return negative_binomial(r=1, p=p) + 1

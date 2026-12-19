@@ -29,6 +29,7 @@ from spapprox import (
     exponential,
     gamma,
     generalized_normal,
+    geometric,
     laplace,
     multivariate_norm,
     negative_binomial,
@@ -1121,6 +1122,7 @@ def test_dK_inv_at_initial_bracket_end():
         ),
         pytest.param(generalized_normal(beta=4), sps.gennorm(4), [-1, 4], id="beta=4"),
         pytest.param(negative_binomial(r=3, p=0.4), sps.nbinom(3, 0.4), [-1, 0.1, 0.4], id="nb"),
+        pytest.param(geometric(p=0.2), sps.geom(0.2), [-1, 0.1, 0.2], id="geometric"),
     ],
 )
 def test_additional_distributions(cgf, dist, ts):
@@ -1311,3 +1313,30 @@ def test_dK_inv_newton_relative_tolerance_far_lower_tail():
     t = cgf.dK_inv(x)
     np.testing.assert_allclose(t, 1 - 1 / x, rtol=1e-10)  # K' = 1 / (1 - t)
     np.testing.assert_allclose(cgf.dK(t), x, rtol=1e-10)
+
+
+@pytest.mark.parametrize("p", [0, 1, -0.2, 1.5])
+def test_geometric_invalid_p(p):
+    with pytest.raises(ValueError):
+        geometric(p)
+
+
+def test_coupon_collector():
+    """The number of draws to collect n coupons is one plus a sum of independent geometrics."""
+    n = 20
+    cgf = 1 + sum(geometric(k / n) for k in range(1, n))
+    k = np.arange(1, n + 1)
+    assert np.isclose(cgf.dK0, np.sum(n / k))
+    assert np.isclose(cgf.d2K0, np.sum(n * (n - k) / k**2))
+    # Exact cdf from the Markov chain of the number of distinct coupons
+    state, cdf = np.eye(n + 1)[0], [0.0]
+    new = 1 - np.arange(n + 1) / n
+    for _ in range(300):
+        state = state * (1 - new) + np.append(0, (state * new)[:-1])
+        cdf.append(state[-1])
+    cdf = np.array(cdf)
+    x = np.array([35, 50, 70, 100, 150, 200])
+    approx = UnivariateSaddlePointApprox(cgf)
+    assert np.allclose(approx.cdf(x=x, delta=1, order=2), cdf[x], atol=1e-3)
+    sf = approx.cdf(x=x, delta=1, order=2, tail="upper")
+    assert np.allclose(sf, 1 - cdf[x], rtol=2e-2)
