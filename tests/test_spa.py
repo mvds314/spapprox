@@ -400,6 +400,24 @@ def test_conditional_pdf_normalized(a, x2):
         assert np.abs(pdf(x) - exact).max() < 0.6 * np.abs(unnormalized - exact).max()
 
 
+@pytest.mark.parametrize("order", [1, 2])
+def test_conditional_pdf_normalized_bounded_support(order):
+    """
+    X1 | X1 + X2 = s for independent gammas is s Beta(a1, a2), on [0, s]. The integrand of the
+    normalization decays only like a power of tau_1, which used to hang. The normalized
+    approximation of the beta density is exact (Daniels, 1980), and the second-order correction
+    is constant here; far out, where it rounds badly, it is held at its value at eight steps.
+    """
+    a1, a2, s = 2.0, 3.0, 4.0
+    cgf = MultivariateCumulantGeneratingFunction.from_univariate(gamma(a=a1), gamma(a=a2))
+    spa = BivariateSaddlePointApprox(cgf.ldot([[1, 0], [1, 1]]))
+    x = s * np.array([0.05, 0.2, 0.5, 0.8, 0.95])
+    exact = sps.beta(a1, a2, scale=s).pdf(x)
+    assert np.allclose(spa.conditional_pdf(x, [s], i=0, order=order), exact, rtol=1e-6)
+    unnormalized = spa.conditional_pdf(x, [s], i=0, order=order, normalize_pdf=False)
+    assert np.abs(unnormalized / exact - 1).max() > 1e-3
+
+
 @pytest.mark.parametrize(
     "a, normalize_pdf, ratio",
     [
