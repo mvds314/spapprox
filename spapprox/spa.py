@@ -2469,20 +2469,23 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         tau0[J] = tJ
         return tau0
 
-    def _conditional_terms(self, xfull, i, J, tau0, **solver_kwargs):
+    def _conditional_terms(self, xfull, i, J, tau0, return_tau=False, **solver_kwargs):
         r"""
         Return :math:`(\hat w, \hat\tau_i, \hat\sigma)` with
         :math:`\hat\sigma=\sqrt{\det K''(\hat\tau)/\det K_{JJ}''(\tau_0)}`, so that
         :math:`\hat u=\hat\tau_i\hat\sigma`, at ``xfull``, with :math:`\tau_0` the
-        denominator saddlepoint.
+        denominator saddlepoint. With ``return_tau``, the joint saddle point
+        :math:`\hat\tau` as a fourth value.
         """
         tau = np.asarray(self.cgf.dK_inv(xfull, **solver_kwargs), dtype=float)
         with np.errstate(all="ignore"):
             res = np.asarray(self.cgf.dK(tau), dtype=float) - xfull
         # Outside the support, the solver may return a point that is no solution
         if not np.all(np.abs(res) <= 1e-6 * (1 + np.abs(xfull))):
-            return np.nan, np.nan, np.nan
-        return self._conditional_terms_at(tau, xfull, i, J, tau0)
+            terms = (np.nan, np.nan, np.nan)
+        else:
+            terms = self._conditional_terms_at(tau, xfull, i, J, tau0)
+        return terms + (tau,) if return_tau else terms
 
     # Below this smallest eigenvalue of d2K(0)^-1 d2K(tau), the saddlepoint tau is taken to
     # have diverged: x lies on the boundary of the convex hull of the support, where dK is
@@ -2524,6 +2527,23 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         rho13 = np.einsum("ijk,lmn,ij,kl,mn->", T3, T3, Hi, Hi, Hi)
         rho23 = np.einsum("ijk,lmn,il,jm,kn->", T3, T3, Hi, Hi, Hi)
         return rho4, rho13, rho23
+
+    def _conditional_density_correction(self, tau, J, tau0):
+        r"""
+        The factor :math:`1+\hat O-\tilde O` of the second-order :meth:`conditional_pdf`, with
+        :math:`O=\rho_4/8-\rho_{13}/8-\rho_{23}/12` of the joint cgf at ``tau`` and of the
+        marginal of :math:`X_J` at ``tau0`` (cached per ``tau0``).
+        """
+        key = (tuple(J), tuple(np.asarray(tau0, dtype=float)))
+        cache = self.__dict__.setdefault("_conditional_marginal_correction_cache", {})
+        if key not in cache:
+            r4, r13, r23 = self._conditional_invariants(tau0, J)
+            cache[key] = r4 / 8 - r13 / 8 - r23 / 12
+        try:
+            r4, r13, r23 = self._conditional_invariants(tau)
+        except np.linalg.LinAlgError:
+            return np.nan
+        return 1 + (r4 / 8 - r13 / 8 - r23 / 12) - cache[key]
 
     def _conditional_second_order(self, xfull, i, J, tau0, delta=None, **solver_kwargs):
         r"""
@@ -2851,7 +2871,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         return point(xi)
 
     def conditional_pdf(
-        self, x, given, i=None, normalize_pdf=True, fillna=np.nan, **solver_kwargs
+        self, x, given, i=None, normalize_pdf=True, fillna=np.nan, order=1, **solver_kwargs
     ):
         r"""
         Saddle point approximation of the conditional probability density function of
@@ -2876,6 +2896,21 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         :math:`K_{ii}''-K_{iJ}''K_{JJ}''^{-1}K_{Ji}''`, so that no saddle point equations
         have to be solved.
 
+        With ``order=2``, the second-order density, [1] (4.8) and (3.37),
+
+        .. math::
+            \hat f_2(x\mid x_J) = \hat f(x\mid x_J)\big(1+\hat O-\tilde O\big),
+            \qquad O = \frac{\rho_4}{8}-\frac{\rho_{13}}{8}-\frac{\rho_{23}}{12},
+
+        with :math:`\hat O` the correction of the joint density at :math:`\hat\tau`, see
+        :meth:`pdf`, and :math:`\tilde O` that of the marginal density of :math:`X_J` at
+        :math:`\tau_0`: the ratio of the second-order joint and marginal densities, to
+        :math:`O(n^{-2})`. The same bracket appears in the second-order :meth:`conditional_cdf`
+        of Kolassa (1996). Normalizing removes much of the first-order error already, as
+        :math:`\tilde O` is constant in :math:`x`; what is left is the variation of
+        :math:`\hat O` with :math:`x`. It uses
+        :meth:`~spapprox.MultivariateCumulantGeneratingFunction.d4K`.
+
         Parameters
         ----------
         x, given, i, fillna :
@@ -2883,16 +2918,22 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         normalize_pdf : bool, optional
             Whether to normalize the density for every value of :math:`x_J`. Default is
             ``True``.
+        order : int, optional
+            1 (default), or 2 for the second-order density above.
 
         References
         ----------
-        [1] Butler (2007) - Saddlepoint approximations with applications, Section 4.1
+        [1] Butler (2007) - Saddlepoint approximations with applications, Sections 3.2 and 4.1
+
+        [2] Kolassa (1996) - Higher-order approximations to conditional distribution
+            functions. The Annals of Statistics.
         """
+        _check_order(order)
         if isinstance(given, Mapping):
             approx, i, given = self._resolve_given(given, i)
             if approx is not self:
                 return approx.conditional_pdf(
-                    x, given, i, normalize_pdf, fillna, **solver_kwargs
+                    x, given, i, normalize_pdf, fillna, order, **solver_kwargs
                 )
         i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
@@ -2907,10 +2948,14 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             tau0 = self._conditional_denominator_saddle(i, J, xJ, **solver_kwargs)
             xfull = np.empty(self.dim)
             xfull[i], xfull[J] = xi, xJ
-            w, _, sigma = self._conditional_terms(xfull, i, J, tau0, **solver_kwargs)
+            w, _, sigma, tau = self._conditional_terms(
+                xfull, i, J, tau0, return_tau=True, **solver_kwargs
+            )
             y[k] = sps.norm.pdf(w) / sigma
+            if order == 2 and np.isfinite(y[k]):
+                y[k] *= self._conditional_density_correction(tau, J, tau0)
             if normalize_pdf and np.isfinite(y[k]):
-                y[k] /= self._conditional_pdf_normalization(i, J, xJ, tau0)
+                y[k] /= self._conditional_pdf_normalization(i, J, xJ, tau0, order=order)
         y = np.where(np.isnan(y), fillna, y).reshape(x.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
@@ -3357,15 +3402,15 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             derivative(self.cgf.d3K, 3),
         ]
 
-    def _conditional_pdf_normalization(self, i, J, xJ, tau0, max_steps=60):
+    def _conditional_pdf_normalization(self, i, J, xJ, tau0, max_steps=60, order=1):
         r"""
-        Integral over :math:`x` of the unnormalized :meth:`conditional_pdf` at ``xJ``, see
-        there. The integral is split at points :math:`\tau_i` stepping away from zero, in
+        Integral over :math:`x` of the unnormalized :meth:`conditional_pdf` at ``xJ``, of order
+        ``order``, see there. The integral is split at points :math:`\tau_i` stepping away from zero, in
         units of the conditional standard deviation of the saddle point, first linearly and
         then geometrically, until the integrand is negligible or the boundary of the domain is
         reached, which is then located by bisection.
         """
-        key = (i, tuple(np.asarray(xJ, dtype=float)))
+        key = (i, tuple(np.asarray(xJ, dtype=float)), order)
         if not hasattr(self, "_conditional_pdf_normalization_cache"):
             self._conditional_pdf_normalization_cache = {}
         if key in self._conditional_pdf_normalization_cache:
@@ -3381,6 +3426,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             H = np.asarray(self.cgf.d2K(tau))
             schur = H[i, i] - H[i, J] @ np.linalg.solve(H[np.ix_(J, J)], H[J, i])
             val = sps.norm.pdf(w) / sigma * schur
+            if order == 2 and np.isfinite(val):
+                val *= self._conditional_density_correction(tau, J, tau0)
             return val if np.isfinite(val) else np.nan
 
         H0 = np.asarray(self.cgf.d2K(tau0))

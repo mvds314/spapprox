@@ -1400,14 +1400,17 @@ where the approximation is undefined, now give NaN instead of garbage.
       the rounded r/n = 0.5394 and s/n = 0.3443, from which the double saddle point gives 0.00810.
       The paper's normal term is reproduced exactly from those rounded values (0.008485 from the
       data)
-- [ ] second-order correction of the (conditional) density, the `O(1/n)` term
-      `(rho_4 / 8 - 5 rho_3^2 / 24)` and the correction terms of the double saddle point (3.15). The ingredients
-      `MultivariateCumulantGeneratingFunction.d4K` and `_conditional_invariants` exist for the
-      Kolassa (1996) conditional cdf. The joint second-order density now exists
-      (`MultivariateSaddlePointApprox._second_order_correction`); the conditional one is the
-      ratio of the joint and the marginal correction, `1 + O_joint - O_marginal`.
-      It would improve the unnormalized density, but normalizing achieves most of that already
-      (Table 2: relative error 6.5% to 3.7% for r = 24), so it is deferred
+- [x] second-order correction of the conditional density: `conditional_pdf(order=2)`,
+      `f(x | x_J) (1 + O_joint(tau) - O_J(tau_0))`, `O = rho_4 / 8 - rho_13 / 8 - rho_23 / 12`,
+      the bracket of the Kolassa conditional cdf. Normalized or not. On `bivariate_gamma` it is
+      4 to 50 times more accurate than order 1, and the error falls like `n^-2` (8.8e-3 to
+      6.6e-4 for `a -> 4 a`). An earlier note here deferred it because "normalizing achieves
+      most of that already"; on `bivariate_gamma` the normalized order 1 is no better than the
+      unnormalized one (6.1e-2 against 4.6e-2), so that does not hold in general
+- [ ] `conditional_pdf` normalization hangs (on main too) when the conditional support is
+      bounded, e.g. `X_1 | X_1 + X_2 = s` for independent gammas: the integrand decays only
+      as a power of `tau_i`, the steps go far out, and `_ConditionalProfile` takes ever longer
+      to solve there. The unnormalized density is fine (0.07 s for five points)
 - [x] second-order Lugannani-Rice cdf for the univariate approximation (Daniels, 1987):
       `cdf(order=2)`, with `pdf(order=2)`, `ppf(order=2)` and `partial_expectation(order=2)`, on
       the new `UnivariateCumulantGeneratingFunction.d4K`; see `docs/d4K_plan.md`. The relative
