@@ -1685,7 +1685,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 var = np.asanyarray(self.ppf(q, t0=t0, ttol=ttol, **lattice, **kwargs))
                 below = np.atleast_1d(var - delta)
                 # Below the support P(X < v) = 0 and P(X~ >= v) = 1; the cdfs may fail there
-                inside = below >= self.support()[0]
+                inside = below >= _lower_bound_with_slack(self.support()[0])
                 F, tail = np.zeros(below.shape), np.ones(below.shape)
                 if np.any(inside):
                     xb = below[inside]
@@ -1980,7 +1980,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             shift = delta if correction == 1 else delta / 2
         below = x - delta if delta is not None else x
         # Below the support all tail probabilities are 1; the cdfs may fail there
-        inside = below >= self.support()[0] if delta is not None else np.ones(x.shape, bool)
+        lo = _lower_bound_with_slack(self.support()[0])
+        inside = below >= lo if delta is not None else np.ones(x.shape, bool)
         mu = np.asarray(tilted[0](np.zeros(1)), dtype=float)[0]
         tails = np.ones((x.size, mu.size + 1))
         if np.any(inside):
@@ -1997,7 +1998,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 for j in range(mu.size):
                     approx = UnivariateSaddlePointApprox(_tilted_size_biased(self.cgf, tilted, j))
                     # The tilted support can start higher: at v_j for an obligor loss v_j D_j
-                    ok = below[inside] >= approx.support()[0]
+                    ok = below[inside] >= _lower_bound_with_slack(approx.support()[0])
                     if np.any(ok):
                         tj = np.asarray(approx.cgf.dK_inv(xs[ok], t0=t0[ok]), dtype=float)
                         rows = np.flatnonzero(inside)[ok]
@@ -5222,6 +5223,13 @@ def _check_pe_options(backend, order):
         raise ValueError("order=2 requires backend='Martin'")
 
 
+def _lower_bound_with_slack(lo, rtol=1e-9):
+    """A numerically estimated lower bound of a support, lowered by a relative ``rtol``: the
+    estimate can land just above the true bound (5.000000000000001 for 5), which would put a
+    point at the bound outside the support."""
+    return lo - rtol * max(1.0, abs(lo)) if np.isfinite(lo) else lo
+
+
 def _saddle_point_offset(tail, delta, correction):
     """Shift of the point at which the tail expectations of :meth:`es_contributions` solve the
     saddle point equation: the continuity correction of a lattice."""
@@ -8434,6 +8442,7 @@ class MixtureSaddlePointApprox:
         mix = cls([bernoulli_portfolio(v, pk) for pk in pz], weights)
         mix.tilted_mean = [bernoulli_portfolio_tilted_mean(v, pk) for pk in pz]
         mix.factor_nodes, mix.conditional_pd = x, pz
+        mix._bernoulli_exposures = v
         # All components share their exposures: solve their saddle points in one go
         mix._batch_saddle_points = functools.partial(_bernoulli_portfolio_saddle_points, v, pz)
         mix._seed_supports(_bernoulli_portfolio_support(v, pz))
@@ -8546,7 +8555,9 @@ class MixtureSaddlePointApprox:
             total += p * val
         return total.reshape(x.shape)
 
-    def _batched_cdf(self, saddle_points, order=1, delta=None, correction=None, **kwargs):
+    def _batched_cdf(
+        self, saddle_points, order=1, delta=None, correction=None, derivatives=None, **kwargs
+    ):
         r"""
         The Lugannani-Rice cdfs of all components at their saddle points at once, shape
         ``(components, points)``, for a mixture whose components share their structure, from
@@ -8556,9 +8567,13 @@ class MixtureSaddlePointApprox:
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
         but for all components in one go. ``None`` for other options (e.g.,
-        ``backend="BN"``) or without ``_batch_derivatives``.
+        ``backend="BN"``) or without ``_batch_derivatives``. ``derivatives`` replaces
+        ``_batch_derivatives``, for other cgfs of the same structure, see
+        :meth:`_batched_gordy_parts`.
         """
-        if not hasattr(self, "_batch_derivatives") or kwargs.get("backend", "LR") != "LR":
+        if derivatives is None:
+            derivatives = getattr(self, "_batch_derivatives", None)
+        if derivatives is None or kwargs.get("backend", "LR") != "LR":
             return None
         if set(kwargs) - {"backend", "tail"} or order not in (1, 2):
             return None
@@ -8566,7 +8581,6 @@ class MixtureSaddlePointApprox:
         correction = _check_correction(correction, delta)
         T = np.asarray(saddle_points, dtype=float)
         lattice = (delta, correction)
-        derivatives = self._batch_derivatives
 
         def lr(t):
             Kt, X, d2Kt, _, _ = derivatives(t)
@@ -8997,6 +9011,58 @@ class MixtureSaddlePointApprox:
             ts.append(t)
         return ts
 
+    def _batched_gordy_parts(self, xs, order, delta, correction, max_entries=4_000_000):
+        r"""
+        The parts of :meth:`es_contributions` with ``backend="Gordy"`` for all components at
+        once, for the Bernoulli portfolios of :meth:`from_gaussian_copula`: the tail
+        probabilities :math:`P_k(L\geq x)`, shape ``(components, points)``, the tail
+        expectations :math:`\mathbb{E}_k[v_iD_i1_{L\geq x}]=v_ip_{ki}\tilde P_{ki}(L\geq x)`,
+        shape ``(components, points, obligors)``, and where all of these came out, shape
+        ``(components, points)`` (elsewhere the caller takes the component's own path).
+        ``None`` for other mixtures.
+
+        Under the measure tilted by :math:`v_iD_i`, obligor :math:`i` defaults for sure and the
+        others as before, so :math:`\tilde P_{ki}` is the tail of the Bernoulli portfolio
+        with :math:`p_{ki}` set to 1. All these portfolios share their exposures, so their
+        saddle points and Lugannani-Rice tails come from the batched solver and
+        :meth:`_batched_cdf`, in blocks of at most ``max_entries`` default probabilities.
+        This is what the components' ``_es_contributions_gordy`` computes, one solve per
+        component and obligor, except that the fourth derivative is exact here (for
+        ``order=2``).
+        """
+        v = getattr(self, "_bernoulli_exposures", None)
+        if v is None:
+            return None
+        pz = self.conditional_pd
+        nk, n = pz.shape
+        lattice = {"order": order, "tail": "upper"}
+        if delta is not None:
+            lattice.update(delta=delta, correction=correction)
+        below = xs - delta if delta is not None else xs
+        shift = 0.0 if delta is None else (delta if correction == 1 else delta / 2)
+        points = below + shift
+
+        def tails(pd):  # P(L >= x) of the portfolios with default probabilities pd
+            lo = _bernoulli_portfolio_support(v, pd)[0]
+            with np.errstate(all="ignore"):
+                T = _bernoulli_portfolio_saddle_points(v, pd, points)
+                derivatives = functools.partial(_bernoulli_portfolio_derivatives, v, pd)
+                y = self._batched_cdf(T, derivatives=derivatives, **lattice)
+            # Below the support the tail is 1; points the solver left unsolved stay NaN
+            return np.where(below[None, :] < lo[:, None], 1.0, y)
+
+        p = tails(pz)
+        num = np.empty((nk, xs.size, n))
+        block = max(1, max_entries // max(1, nk * n))
+        for start in range(0, n, block):
+            obligors = np.arange(start, min(n, start + block))
+            pd = np.repeat(pz[None], obligors.size, axis=0)
+            pd[np.arange(obligors.size), :, obligors] = 1.0
+            sb = tails(pd.reshape(-1, n)).reshape(obligors.size, nk, xs.size)
+            num[:, :, obligors] = np.moveaxis(sb, 0, -1)
+        num *= (v * pz)[:, None, :]
+        return p, num, np.isfinite(p) & np.all(np.isfinite(num), axis=-1)
+
     def _check_contribution_inputs(self, tilted_mean, needed):
         """Validate the per-component tilted means of the contributions; no atoms allowed."""
         if self.atoms:
@@ -9188,8 +9254,13 @@ class MixtureSaddlePointApprox:
         xs = np.atleast_1d(np.asarray(x, dtype=float))
         offset = _saddle_point_offset(tail, delta, correction)
         saddle_points = self._component_saddle_points(xs + offset, **solver_kwargs)
+        batched = None
+        if backend == "Gordy" and tilted_mean is None and not solver_kwargs:
+            batched = self._batched_gordy_parts(xs, order, delta, correction)
         parts, masses = [], []
-        for w, c, tm, tk in zip(self.weights, self.components, tilted, saddle_points):
+        for k, (w, c, tm, tk) in enumerate(
+            zip(self.weights, self.components, tilted, saddle_points)
+        ):
             lo, hi = self._support(c)
             mu = np.asarray(tm[0](np.zeros(1)), dtype=float)[0]
             below = (xs <= lo) if delta is not None else (xs < lo)
@@ -9199,13 +9270,19 @@ class MixtureSaddlePointApprox:
             all_in = below if tail == "upper" else above
             p = all_in.astype(float)
             part = all_in[:, None] * mu[None, :]
-            if np.any(inside):
+            rest = inside
+            if batched is not None:
+                # The batched values where they came out, the component's own path elsewhere
+                good = inside & batched[2][k]
+                p[good], part[good] = batched[0][k][good], batched[1][k][good]
+                rest = inside & ~good
+            if np.any(rest):
                 args = (tm, tail, order, backend, delta, correction)
-                tin = tk[inside]
+                tin = tk[rest]
                 tin = None if np.any(np.isnan(tin)) else tin  # e.g. a shifted point outside
-                _, pk, nk = c._tail_parts(xs[inside], tin, *args, **solver_kwargs)
-                p[inside] = np.asarray(pk, dtype=float).reshape(-1)
-                part[inside] = nk
+                _, pk, nk = c._tail_parts(xs[rest], tin, *args, **solver_kwargs)
+                p[rest] = np.asarray(pk, dtype=float).reshape(-1)
+                part[rest] = nk
             parts.append(w * part)
             masses.append(w * p)
         den = np.sum(masses, axis=0)
