@@ -1,6 +1,6 @@
 ---
 name: spapprox
-description: Complete map of the spapprox codebase -- a Python library for saddle point approximation of distributions from cumulant generating functions (CGFs). Use this skill whenever working in the spapprox repository or whenever the user mentions saddle point approximations, cumulant generating functions, CGFs, K(t)/dK/d2K/d3K derivatives, Lugannani-Rice or Barndorff-Nielsen cdf approximations, the SaddlePointApprox classes, transform-domain bootstrapping, or asks where something lives / how something works in this package -- even if they only name a single file like cgf_base.py, spa.py, diff.py, or domain.py.
+description: Complete map of the spapprox codebase -- a Python library for saddle point approximation of distributions from cumulant generating functions (CGFs). Use this skill whenever working in the spapprox repository or whenever the user mentions saddle point approximations, cumulant generating functions, CGFs, K(t)/dK/d2K/d3K derivatives, Lugannani-Rice or Barndorff-Nielsen cdf approximations, the SaddlePointApprox classes, transform-domain bootstrapping, or asks where something lives / how something works in this package -- even if they only name a single file like cgf_base.py, spa/univariate.py, diff.py, or domain.py.
 ---
 
 # spapprox
@@ -44,7 +44,15 @@ spapprox/
 +-- domain.py     (587 loc)   Domain: where K is finite
 +-- cgf_base.py  (1919 loc)   CGF base + Univariate/Multivariate classes  <- the heart
 +-- cgfs.py       (830 loc)   concrete distribution factories
-+-- spa.py       (4504 loc)   the saddle point approximation classes
++-- spa/                      the saddle point approximation classes, one module per topic
+|   +-- base.py          (257 loc)   SaddlePointApprox (ABC), helpers shared by the modules
+|   +-- univariate.py   (2062 loc)   univariate and sample mean
+|   +-- multivariate.py (3442 loc)   multivariate, bivariate, conditional, lattice
+|   +-- bootstrap.py    (1878 loc)   estimating equations, studentized mean and Huber
+|   +-- ratio.py         (815 loc)   ratios, marginal after a nonlinear transformation
+|   +-- mixture.py      (1655 loc)   mixtures with atoms, univariate and multivariate
+|   +-- empirical.py     (660 loc)   extended empirical density estimate
+|   `-- ruin.py          (541 loc)   ruin probabilities
 +-- bootstrap.py  (487 loc)   Monte Carlo conditional bootstrap, Booth, Hall & Wood (1992)
 `-- __init__.py               public API re-exports
 tests/            test_cgfs, test_mvar_cgfs, test_diff, test_domain, test_spa
@@ -230,7 +238,13 @@ on the *true* `theta_2`, see `examples/example_bootstrap_conditional_coverage.py
 plug-in `h` (~0.13) gives ~8% left misses there vs BHW's 5-6%; `h = 0.5` reproduces BHW via the
 smoothing bias (2.14), so the paper's numbers include a favourable bias, not a bug here.
 
-### `spa.py` -- the approximations
+### `spa/` -- the approximations
+
+`spapprox.spa` re-exports every public class, so import from there; private helpers must be
+imported from their own module. Within the package, imports run one way: `base -> univariate ->
+multivariate -> bootstrap / ratio / mixture / ruin` (`empirical` needs only `base`). The last
+five do not import each other. A helper that two of them need goes in `base.py`.
+`spa/bootstrap.py` is not the Monte Carlo `spapprox/bootstrap.py`.
 
 - `UnivariateSaddlePointApprox(cgf)` -- `pdf`, `cdf`, `ppf`, and for risk measures
   `partial_expectation` (`E[X 1{X <= x}]` or the upper tail; Martin (2006) or Butler-Wood
@@ -363,7 +377,7 @@ by default must work without the other two:
 |---|---|---|---|
 | `findiff>=0.11` | `_has_findiff` | `diff.py` | fast finite differences |
 | `numdifftools` | `has_numdifftools` | `cgf_base.py` | default numdiff backend |
-| `fastnorm` | `_has_fastnorm` | `spa.py` | fast bivariate normal cdf |
+| `fastnorm` | `_has_fastnorm` | `spa/multivariate.py` | fast bivariate normal cdf |
 
 Tests gate on these with
 `pytest.mark.skipif(not has_findiff, reason="No findiff")`, frequently combined

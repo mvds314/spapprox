@@ -15,7 +15,7 @@ differentiation/domain internals.
 
 Short version: `util / diff / domain -> cgf_base -> cgfs -> spa`. Build a CGF
 (`cgfs.py` factories), do algebra on it (`+` sums independent variables), hand it
-to an approximation class (`spa.py`).
+to an approximation class (the `spa/` package).
 
 ## Workflow
 
@@ -60,7 +60,7 @@ Optional dependencies, all probed with `try/import` at module load:
 |---|---|---|---|
 | `findiff>=0.11` | `_has_findiff` | `diff.py` | fast finite differences (uses the `Diff` API; `FinDiff` is deprecated) |
 | `numdifftools` | `has_numdifftools` | `cgf_base.py` | default numerical differentiation backend |
-| `fastnorm` | `_has_fastnorm` | `spa.py` | faster bivariate normal cdf |
+| `fastnorm` | `_has_fastnorm` | `spa/multivariate.py` | faster bivariate normal cdf |
 
 CI (`.github/workflows/python-app.yml`; runs `pytest -m "not slow"` on Python 3.11-3.14 and `ruff check .` on
 pushes to `main`/`dev` and PRs to `main`) installs **only** `numdifftools`

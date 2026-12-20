@@ -35,7 +35,7 @@ from spapprox import (
 )
 from spapprox.domain import Domain
 from spapprox.mvn import _lattice_factors, _mvn_logtail, _mvn_tail_derivatives
-from spapprox.spa import _bvn_tail_derivatives
+from spapprox.spa.multivariate import _bvn_tail_derivatives
 
 
 @pytest.mark.parametrize(
