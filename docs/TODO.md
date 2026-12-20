@@ -1329,7 +1329,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `MultivariateMixtureSaddlePointApprox` and its `from_compound`, see
         `docs/multivariate_mixture_atoms_plan.md`
   - [ ] VaR and ES contributions per coordinate for `MultivariateMixtureSaddlePointApprox`,
-        and conditional distributions
+        see `docs/multivariate_mixture_contributions_plan.md`
+  - [ ] conditional distributions for `MultivariateMixtureSaddlePointApprox`
   - [ ] follow-ups: a more accurate finite-horizon ruin
         probability, especially with diffusion (see `docs/ruin_finite_horizon_plan.md`) ("Later" in `docs/ruin_probability_plan.md`).
         Done: the outlier bootstrap mixture (above),
