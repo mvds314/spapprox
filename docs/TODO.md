@@ -1318,8 +1318,12 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `lambda (M_Y(t) - 1)`, for aggregate losses in insurance and operational risk:
         `spa.compound`, `spa.compound_poisson`, and `MixtureSaddlePointApprox.from_compound`
         for the atom at zero
-  - [ ] follow-ups: multivariate mixtures and compound sums (vector severity, plan:
-        `docs/multivariate_mixture_compound_plan.md`); a more accurate finite-horizon ruin
+  - [x] multivariate mixtures and compound sums (vector severity, or a vector count with one
+        severity per component): `spa.mixture` and `spa.compound` with multivariate arguments,
+        see `docs/multivariate_mixture_compound_plan.md`
+  - [ ] splitting off the atoms of a multivariate compound sum, and a multivariate
+        `MixtureSaddlePointApprox` (mixing joint approximations)
+  - [ ] follow-ups: a more accurate finite-horizon ruin
         probability, especially with diffusion (see `docs/ruin_finite_horizon_plan.md`) ("Later" in `docs/ruin_probability_plan.md`).
         Done: the outlier bootstrap mixture (above),
         `MixtureSaddlePointApprox.from_bootstrap_outlier`; ruin probabilities,
