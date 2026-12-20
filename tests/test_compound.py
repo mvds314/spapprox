@@ -176,3 +176,19 @@ def test_invalid():
         spa.compound(-1 * spa.negative_binomial(r=2, p=0.4), y)  # domain bounded below
     with pytest.raises(TypeError):
         spa.compound(spa.poisson(3), [y])  # a list needs a multivariate count
+
+
+@pytest.mark.parametrize("count", [spa.negative_binomial(r=2, p=0.6), 2 * spa.poisson(0.8)])
+def test_given_positive_far_left_tail(count):
+    """
+    Where E[e^{uN}; N > 0] is lost to rounding, N | N > 0 is its smallest value: the cgf stays
+    finite, and the support of the compound sum starts at 0.
+    """
+    k = 1 if count.dK0 < 1.5 else 2
+    cgf = spa.compound(count, spa.gamma(a=3), given_positive=True)
+    t = np.array([-1e2, -1e4, -1e6])
+    np.testing.assert_allclose(cgf.dK(t), 3 * k / (1 - t), rtol=1e-4)
+    assert np.all(np.isfinite(cgf.K(t))) and np.all(cgf.d2K(t) > 0)
+    approx = spa.MixtureSaddlePointApprox.from_compound(count, spa.gamma(a=3))
+    p0 = float(np.exp(count.K(-700.0)))
+    np.testing.assert_allclose(approx.cdf([0.0, 1e-9]), p0, rtol=1e-6)

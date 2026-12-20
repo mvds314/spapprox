@@ -282,6 +282,10 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   distribution of the mean of a sample with one outlier, one component per resample count `r`
   of the outlier (Kuonen, section 5.2). Components are not evaluated outside their support, estimated as `K'` at the
   ends of the domain. Only `x`, no `t`. Not a `SaddlePointApprox` subclass.
+- `MultivariateMixtureSaddlePointApprox(components, weights, atoms=None, fixed=None)` -- the
+  same for random vectors, where a component can have fixed coordinates. `from_compound(count,
+  severity)` splits a vector of compound sums by the set of lines with claims. `cdf`, `pdf`,
+  `mean`, `cov`; `approx[i]` and `ldot(w)` give a `MixtureSaddlePointApprox`.
 - `ExtendedEmpiricalSaddlePointApprox(x, gamma=None, rng=None, num_draws=4000)` -- density
   estimate from a sample `(n,)` or `(n, d)`, Fasiolo et al. (2018): the empirical cgf blended
   with a normal one by a weight that depends on the point, so it exists outside the data.

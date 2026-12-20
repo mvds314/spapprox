@@ -113,4 +113,4 @@ VaR contributions per line (`var_contributions`), against a Monte Carlo referenc
   `MixtureSaddlePointApprox` (univariate). Leave it to examples with enough claims that the
   atoms are negligible, and say so in the docstring.
 - A multivariate `MixtureSaddlePointApprox` (mixing joint approximations) is a separate
-  item.
+  item. Both are done now, see `docs/multivariate_mixture_atoms_plan.md`.

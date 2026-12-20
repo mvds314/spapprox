@@ -1756,9 +1756,10 @@ def compound(count, severity, given_positive=False, p0=None):
 
     Their domain :math:`\{t:K_Y(t)<c\}` for a bounded count is convex but not given by linear
     inequalities. So the declared domain is the severities' domain, and the cgf evaluates to
-    NaN where :math:`K_Y(t)` leaves the domain of the count. Atoms are not split off for a
-    vector count, where every :math:`S_j` has its own atom :math:`P(N_j=0)` at 0: use it
-    when those probabilities are negligible.
+    NaN where :math:`K_Y(t)` leaves the domain of the count. For a vector count every
+    :math:`S_j` has its own atom :math:`P(N_j=0)` at 0. When those probabilities are not
+    negligible, use :meth:`spapprox.MultivariateMixtureSaddlePointApprox.from_compound`, which
+    splits them off.
 
     Parameters
     ----------
