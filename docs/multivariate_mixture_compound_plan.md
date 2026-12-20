@@ -1,6 +1,24 @@
 # Plan: multivariate mixtures and compound sums
 
-Status: plan. Follow-up of `docs/mixture_compound_plan.md`, which did the univariate case.
+Status: done. Follow-up of `docs/mixture_compound_plan.md`, which did the univariate case.
+`spa.mixture`, `spa.compound` and `spa.compound_poisson` with multivariate arguments;
+`tests/test_mvar_mixture_compound.py`; `examples/example_lines_of_business.py`. Branch
+`feature/mvar-mixture-compound`.
+
+Findings while implementing:
+
+- `given_positive` also works for a vector severity (case 2): it only changes the count.
+- `_sym_outer` takes `(tensor, rank)` pairs, so that the leading axes can be batch dimensions,
+  and is built on `_sym(T, ranks)`, which case 3 uses directly for its diagonal terms.
+- The domain of case 2 with a bounded count matters for the bivariate `KL` cdf: the order
+  `F_21` needs `K(0, t_2)`, which can be infinite at a saddle point where `K` is finite, and the
+  average over the two orders was then NaN. Now the order that exists is used alone, as the
+  engine for any dimension (`kl.py`) already did. For a negative binomial count with bivariate
+  gamma claims it is within 3% of simulation (mostly within 0.5%). The `Wang` backend still
+  gives NaN there.
+- The example needs no Monte Carlo reference: with gamma severities of equal scale, the joint
+  cdf, the total and the VaR and ES contributions are exact sums over the counts. At second
+  order the saddle point values agree to 5 digits for about 16 and 12 claims per line.
 
 Goal: `spa.mixture` and `spa.compound` for random vectors, so that, e.g., several lines of
 business with dependent claim counts give a joint loss distribution with marginals, joint

@@ -1674,16 +1674,22 @@ def mixture(cgfs, weights):
     the sum or mean of i.i.d. mixture variables, a regime model aggregated over periods, a
     compound sum with mixture severities.
 
+    The components can also be random vectors of the same dimension, e.g., a regime model for a
+    vector of returns: a multivariate mixture, whose components are dependent through the
+    regime even if they are independent within each.
+
     Parameters
     ----------
-    cgfs : sequence of UnivariateCumulantGeneratingFunction
-        The cgfs :math:`K_i` of the components.
+    cgfs : sequence of UnivariateCumulantGeneratingFunction or \
+            MultivariateCumulantGeneratingFunction
+        The cgfs :math:`K_i` of the components, all univariate or all multivariate with the
+        same dimension.
     weights : array_like
         The mixing probabilities :math:`p_i`, positive and summing to one.
 
     Returns
     -------
-    UnivariateCumulantGeneratingFunction
+    UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
         The cgf of the mixture.
 
     Examples
@@ -1695,6 +1701,14 @@ def mixture(cgfs, weights):
     >>> round(float(cgf.d2K0), 6)
     2.6
     >>> mean20 = spa.univariate_sample_mean(cgf, 20)
+
+    Two assets, independent in both regimes, with a negative mean in the second:
+
+    >>> calm = spa.multivariate_norm(loc=[1.0, 1.0], scale=[1.0, 1.0])
+    >>> crisis = spa.multivariate_norm(loc=[-4.0, -4.0], scale=[3.0, 3.0])
+    >>> cgf = spa.mixture([calm, crisis], [0.8, 0.2])
+    >>> cgf.cov.round(6).tolist()
+    [[6.6, 4.0], [4.0, 6.6]]
 
     References
     ----------
@@ -1727,24 +1741,47 @@ def compound(count, severity, given_positive=False, p0=None):
     :math:`K_{N|N>0}(u)=\log\big((e^{K_N(u)}-p_0)/(1-p_0)\big)`, and
     :math:`P(S\le x)=p_0+(1-p_0)P(S\le x\mid N>0)` for :math:`x\ge 0`.
 
+    Two multivariate versions, with the same analytic derivatives as tensors:
+
+    * A univariate count and a *vector severity*: each claim :math:`Y_k\in\mathbb{R}^d` hits
+      several lines of business at once, and :math:`K_S(t)=K_N(K_Y(t))` with
+      :math:`t\in\mathbb{R}^d`.
+    * A *vector count* and a list of :math:`d` univariate severities:
+      :math:`S_j=\sum_{k\le N_j}Y_{jk}`, all claims independent, with dependent counts, and
+
+      .. math::
+          K_S(t) = K_N(K_{Y_1}(t_1),\ldots,K_{Y_d}(t_d)).
+
+      With :func:`bivariate_poisson` this is the common shock model of insurance.
+
+    Their domain :math:`\{t:K_Y(t)<c\}` for a bounded count is convex but not given by linear
+    inequalities. So the declared domain is the severities' domain, and the cgf evaluates to
+    NaN where :math:`K_Y(t)` leaves the domain of the count. Atoms are not split off for a
+    vector count, where every :math:`S_j` has its own atom :math:`P(N_j=0)` at 0: use it
+    when those probabilities are negligible.
+
     Parameters
     ----------
-    count : UnivariateCumulantGeneratingFunction
+    count : UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
         The cgf :math:`K_N` of the count, a variable with values in :math:`\{0,1,2,\ldots\}`,
         e.g., :func:`poisson`, :func:`negative_binomial` or :func:`binomial`. A shifted or
         scaled count, such as ``poisson(3) + 1``, is fine as long as its values stay whole
-        numbers; that is not checked.
-    severity : UnivariateCumulantGeneratingFunction
-        The cgf :math:`K_Y` of a single term.
+        numbers; that is not checked. Or the cgf of a vector of counts, e.g.,
+        :func:`bivariate_poisson` or :func:`multinomial`.
+    severity : UnivariateCumulantGeneratingFunction, \
+            MultivariateCumulantGeneratingFunction or list
+        The cgf :math:`K_Y` of a single term, a random variable or vector. For a vector count,
+        a list with one univariate cgf per component of the count.
     given_positive : bool, optional
-        Return the cgf of :math:`S\mid N>0` instead of :math:`S`. Default is ``False``.
+        Return the cgf of :math:`S\mid N>0` instead of :math:`S`. Default is ``False``. Only
+        for a univariate count.
     p0 : float, optional
         :math:`P(N=0)`, only with ``given_positive``. By default
         :math:`\lim_{u\to-\infty}e^{K_N(u)}`, evaluated at :math:`u=-700`.
 
     Returns
     -------
-    UnivariateCumulantGeneratingFunction
+    UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
         The cgf of :math:`S`, or of :math:`S\mid N>0`.
 
     Examples
@@ -1757,6 +1794,19 @@ def compound(count, severity, given_positive=False, p0=None):
     6.0
     >>> round(float(cgf.domain.l), 6)  # K_Y(t) < -log(0.6), i.e., t < p / scale
     0.2
+
+    Two lines of business with on average 2 common claims, 8 of the first line only and 5 of
+    the second line only:
+
+    >>> cgf = spa.compound(
+    ...     spa.bivariate_poisson(mu=[2, 8, 5]), [spa.gamma(a=2), spa.exponential(scale=3)]
+    ... )
+    >>> cgf.dK0.round(6).tolist()  # E[N_j] E[Y_j]
+    [20.0, 21.0]
+    >>> cgf.cov.round(6).tolist()  # covariance 2 * 2 * 3
+    [[60.0, 12.0], [12.0, 126.0]]
+
+    See ``examples/example_compound_poisson.py`` and ``examples/example_lines_of_business.py``.
 
     References
     ----------
@@ -1781,14 +1831,14 @@ def compound_poisson(mu, severity, given_positive=False):
     ----------
     mu : float
         Mean number of terms, positive.
-    severity : UnivariateCumulantGeneratingFunction
-        The cgf :math:`K_Y` of a single term.
+    severity : UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
+        The cgf :math:`K_Y` of a single term, a random variable or vector.
     given_positive : bool, optional
         Return the cgf of :math:`S\mid N>0` instead of :math:`S`, see :func:`compound`.
 
     Returns
     -------
-    UnivariateCumulantGeneratingFunction
+    UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
         The cgf of :math:`S`, or of :math:`S\mid N>0`.
 
     Examples

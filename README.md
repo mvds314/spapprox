@@ -132,7 +132,10 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 - **Mixtures and compound sums:** `mixture` gives the cgf of a finite mixture,
   `log sum p_i exp(K_i(t))`, and `compound` / `compound_poisson` the cgf of a random sum
   `Y_1 + ... + Y_N`, `K_N(K_Y(t))`, e.g., aggregate losses in insurance and operational risk.
-  Both feed into further algebra, such as the mean of i.i.d. regime draws.
+  Both feed into further algebra, such as the mean of i.i.d. regime draws, and both take random
+  vectors: a regime model for several returns, claims that hit several lines of business at
+  once, or dependent claim counts per line (the common shock model), with the joint cdf and the
+  VaR and expected shortfall contributions per line.
   `MixtureSaddlePointApprox` mixes the approximations of components and point masses: exact
   for normal components, it keeps every mode of a multimodal mixture, and
   `MixtureSaddlePointApprox.from_compound` splits off the atom `P(S = 0) = P(N = 0)` of a
@@ -269,6 +272,7 @@ needs `statsmodels`.
 | [`example_credit_portfolio_es.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_credit_portfolio_es.py) | VaR and expected shortfall of a credit portfolio in the Vasicek one-factor model, conditional on the factor, with Gordy's expected shortfall (Kwok and Zheng, 2018, Tables 5.1 and 5.2) |
 | [`example_creditrisk_plus.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_creditrisk_plus.py) | loss distribution, VaR and expected shortfall of a CreditRisk+ portfolio, against an exact FFT, including the coherent lattice expected shortfall |
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
+| [`example_lines_of_business.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_lines_of_business.py) | two lines of business with common claims: joint cdf, VaR, expected shortfall and the contribution of each line, against exact values |
 | [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
 | [`example_ruin_finite_horizon.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_finite_horizon.py) | ruin before a time horizon, with and without diffusion, against exact values and Monte Carlo |
 | [`example_mixture.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_mixture.py) | a two-regime mixture: one day by mixing component approximations, the mean of 20 days with the mixture cgf |

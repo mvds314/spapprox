@@ -175,4 +175,4 @@ def test_invalid():
     with pytest.raises(NotImplementedError):
         spa.compound(-1 * spa.negative_binomial(r=2, p=0.4), y)  # domain bounded below
     with pytest.raises(TypeError):
-        spa.compound(spa.poisson(3), spa.multivariate_norm(dim=2))
+        spa.compound(spa.poisson(3), [y])  # a list needs a multivariate count
