@@ -5116,6 +5116,11 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         which is continuous, and does not depend on the order of the variables. The
         accuracy is the same as for either order.
 
+        :math:`F_{12}` evaluates :math:`K` at :math:`(t_1,0)` and :math:`F_{21}` at
+        :math:`(0,t_2)`, where :math:`K` can be infinite although it is finite at :math:`t`,
+        e.g., for a compound sum with a negative binomial count. Then the other order is used
+        alone; if neither exists the result is NaN.
+
         The formulas are singular when a component of :math:`\hat\tau` is zero, and
         :math:`I^{\{2\}}` is singular when :math:`\tilde\tau_2=0`. Close to these
         singularities, the formulas suffer from catastrophic cancellation, as in
@@ -5136,14 +5141,20 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         """
         z2 = np.square(t) * np.diag(self.cgf.d2K0)
         w = z2[1] / z2.sum() if z2.sum() > 0 else 0.5
-        retval = 0.0
+        vals, weights = [], []
         if w > 0:
-            retval += w * self._kl_cdf_ordered(x, t, **solver_kwargs)
+            vals.append(self._kl_cdf_ordered(x, t, **solver_kwargs))
+            weights.append(w)
         if w < 1:
-            retval += (1 - w) * self._kl_swapped()._kl_cdf_ordered(
-                x[::-1], t[::-1], **solver_kwargs
-            )
-        return retval
+            vals.append(self._kl_swapped()._kl_cdf_ordered(x[::-1], t[::-1], **solver_kwargs))
+            weights.append(1 - w)
+        # An order that needs K outside its domain is NaN: leave it out
+        ok = ~np.isnan(vals)
+        if not ok.any():
+            return np.nan
+        return sum(v * wt for v, wt, o in zip(vals, weights, ok) if o) / (
+            1.0 if ok.all() else sum(wt for wt, o in zip(weights, ok) if o)
+        )
 
     def _kl_swapped(self):
         """The approximation with the two variables in reverse order."""

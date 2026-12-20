@@ -88,7 +88,7 @@ def test_invalid_components():
     with pytest.raises(ValueError):
         spa.mixture([], [])
     with pytest.raises(TypeError):
-        spa.mixture([spa.multivariate_norm(dim=2)], [1.0])
+        spa.mixture([spa.multivariate_norm(dim=2), spa.norm()], [0.5, 0.5])
 
 
 def test_mean_of_normal_mixtures():

@@ -166,8 +166,8 @@ domain through the matching `Domain` operation):
 | `mcgf.ldot(A)` | $AX$; matrix -> multivariate, **vector -> univariate** |
 | `mcgf.stack(other)` / `from_cgfs(...)` | join into a bigger random vector |
 | `MultivariateCumulantGeneratingFunction.from_univariate(*cgfs)` | stack *independent* univariates |
-| `spa.mixture(cgfs, weights)` | finite mixture, `log sum p_i exp(K_i)`; univariate only |
-| `spa.compound(count, severity)`, `spa.compound_poisson(mu, severity)` | random sum `K_N(K_Y(t))`; univariate only |
+| `spa.mixture(cgfs, weights)` | finite mixture, `log sum p_i exp(K_i)`; components all univariate or all multivariate (same `dim`) |
+| `spa.compound(count, severity)`, `spa.compound_poisson(mu, severity)` | random sum `K_N(K_Y(t))`; severity univariate or multivariate, or a multivariate count with a list of univariate severities |
 | `spa.truncated_cgf(k1, k2, k3, k4)` | approximate cgf of any statistic from four cumulants (Easton-Ronchetti); damped (Wang 1992) with a warning if not convex |
 | `spa.von_mises_cumulants(statistic, x)` | those four cumulants from a sample, for `statistic(x, w)` smooth in the weights `w`; returns a tuple, not a cgf |
 | `spa.size_biased(cgf)` | density `x f(x) / mu`, cgf `K + log K' - log K'(0)`; for Gordy's ES |
