@@ -41,6 +41,8 @@ References
 [3] Kolassa (2006) - Series Approximation Methods in Statistics, Chapter 6
 """
 
+import functools
+import itertools
 import warnings
 from abc import ABC, abstractmethod
 
@@ -1383,6 +1385,119 @@ def _mixture_terms(cgfs, logp, t, order):
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def _block_orders(ranks):
+    """
+    The distinct ways to divide the indices ``0, ..., sum(ranks) - 1`` over blocks of the given
+    sizes, with blocks of equal size interchangeable. Each is a tuple of indices, the blocks
+    one after the other.
+    """
+    splits = np.cumsum((0, *ranks))
+    out = set()
+    for perm in itertools.permutations(range(sum(ranks))):
+        blocks = [tuple(sorted(perm[i:j])) for i, j in zip(splits[:-1], splits[1:])]
+        by_size = {r: iter(sorted(b for b in blocks if len(b) == r)) for r in ranks}
+        out.add(tuple(i for r in ranks for i in next(by_size[r])))
+    return sorted(out)
+
+
+def _sym(T, ranks):
+    r"""
+    Sum of a tensor over the distinct index permutations that make it symmetric. The last
+    ``sum(ranks)`` axes of ``T`` are divided into consecutive blocks of sizes ``ranks``; ``T``
+    should be symmetric within each block and under the exchange of blocks of equal size.
+    Leading axes are batch dimensions.
+    """
+    m = sum(ranks)
+    n = T.ndim - m
+    return sum(
+        np.transpose(T, (*range(n), *(n + np.argsort(order)))) for order in _block_orders(ranks)
+    )
+
+
+def _sym_outer(*tensors):
+    r"""
+    Symmetrized outer product: the sum of :math:`A\otimes B\otimes\cdots` over the distinct
+    index permutations, e.g.
+    :math:`\mathrm{sym}(a\otimes B)_{jkl}=a_jB_{kl}+a_kB_{jl}+a_lB_{jk}`.
+
+    Each argument is a pair ``(tensor, rank)``; the last ``rank`` axes are the tensor's
+    indices and the axes before them batch dimensions. The tensors should be symmetric, and
+    those of equal rank the same.
+    """
+    letters = iter("abcdefgh")
+    subs = ["".join(next(letters) for _ in range(r)) for _, r in tensors]
+    T = np.einsum(
+        ",".join("..." + sub for sub in subs) + "->..." + "".join(subs), *[T for T, _ in tensors]
+    )
+    return _sym(T, tuple(r for _, r in tensors))
+
+
+def _tensor_at(f, t, rank):
+    """
+    The derivative tensor ``f(t)`` as a float array of shape ``t.shape[:-1] + (dim,) * rank``.
+    """
+    return np.asarray(f(t), dtype=float).reshape(t.shape[:-1] + t.shape[-1:] * rank)
+
+
+def _mvar_mixture_terms(cgfs, logp, t, order):
+    r"""
+    The mixture cgf of random vectors and its derivative tensors up to ``order`` (at most 4),
+    the tensor form of :func:`_mixture_terms`. With the tilted weights :math:`w_i` and
+    :math:`d_i=K_i'-K'`,
+
+    .. math::
+        K' &= \sum_iw_iK_i', \\
+        K'' &= \sum_iw_i(K_i''+d_i\otimes d_i), \\
+        K''' &= \sum_iw_i(K_i'''+\mathrm{sym}(K_i''\otimes d_i)+d_i^{\otimes3}), \\
+        K'''' &= \sum_iw_i(K_i''''+\mathrm{sym}(K_i'''\otimes d_i)
+        +\mathrm{sym}(K_i''\otimes K_i'')+\mathrm{sym}(K_i''\otimes d_i\otimes d_i)
+        +d_i^{\otimes4})-\mathrm{sym}(K''\otimes K''),
+
+    see :func:`_sym_outer` for :math:`\mathrm{sym}`.
+    """
+    t = np.asarray(t, dtype=float)
+
+    def stack(name, rank):
+        return np.stack([_tensor_at(getattr(c, name), t, rank) for c in cgfs])
+
+    def average(T, rank):
+        return np.sum(w.reshape(w.shape + (1,) * rank) * T, axis=0)
+
+    a = logp.reshape((-1,) + (1,) * (t.ndim - 1)) + stack("K", 0)
+    K = logsumexp(a, axis=0)
+    out = [K]
+    if order == 0:
+        return out
+    w = np.exp(a - K)
+    d1 = stack("dK", 1)
+    k1 = average(d1, 1)
+    out.append(k1)
+    if order == 1:
+        return out
+    d = (d1 - k1, 1)
+    d2 = (stack("d2K", 2), 2)
+    k2 = average(d2[0] + _sym_outer(d, d), 2)
+    out.append(k2)
+    if order == 2:
+        return out
+    d3 = (stack("d3K", 3), 3)
+    out.append(average(d3[0] + _sym_outer(d2, d) + _sym_outer(d, d, d), 3))
+    if order == 3:
+        return out
+    d4 = stack("d4K", 4)
+    k4 = average(
+        d4
+        + _sym_outer(d3, d)
+        + _sym_outer(d2, d2)
+        + _sym_outer(d2, d, d)
+        + _sym_outer(d, d, d, d),
+        4,
+    )
+    out.append(k4 - _sym_outer((k2, 2), (k2, 2)))
+    return out
+
+
 def _mixture(cgfs, weights):
     r"""
     Cumulant generating function of a finite mixture, see :func:`spapprox.mixture`.
@@ -1390,8 +1505,15 @@ def _mixture(cgfs, weights):
     cgfs = list(cgfs)
     if len(cgfs) == 0:
         raise ValueError("A mixture needs at least one component")
-    if not all(isinstance(c, UnivariateCumulantGeneratingFunction) for c in cgfs):
-        raise TypeError("Mixture components should be UnivariateCumulantGeneratingFunction")
+    multivariate = all(isinstance(c, MultivariateCumulantGeneratingFunction) for c in cgfs)
+    if multivariate:
+        if len({c.dim for c in cgfs}) > 1:
+            raise TypeError("Mixture components should have the same dimension")
+    elif not all(isinstance(c, UnivariateCumulantGeneratingFunction) for c in cgfs):
+        raise TypeError(
+            "Mixture components should be all UnivariateCumulantGeneratingFunction or all "
+            "MultivariateCumulantGeneratingFunction"
+        )
     weights = np.asarray(weights, dtype=float)
     if weights.shape != (len(cgfs),):
         raise ValueError("There should be one weight per component")
@@ -1403,12 +1525,32 @@ def _mixture(cgfs, weights):
     domain = _domain_in_t_units(cgfs[0])
     for c in cgfs[1:]:
         domain = domain.intersect(_domain_in_t_units(c))
+    if multivariate:
+        return _mvar_from_terms(
+            lambda t, order: _mvar_mixture_terms(cgfs, logp, t, order), cgfs[0].dim, domain
+        )
     return UnivariateCumulantGeneratingFunction(
         lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 0)[0],
         dK=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 1)[1],
         d2K=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 2)[2],
         d3K=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 3)[3],
         d4K=lambda t, cgfs=cgfs, logp=logp: _mixture_terms(cgfs, logp, t, 4)[4],
+        domain=domain,
+    )
+
+
+def _mvar_from_terms(terms, dim, domain):
+    """
+    Multivariate cgf from ``terms(t, order)``, which returns the list ``[K, K', ...]`` of
+    derivative tensors up to ``order``.
+    """
+    return MultivariateCumulantGeneratingFunction(
+        lambda t: terms(t, 0)[0],
+        dim=dim,
+        dK=lambda t: terms(t, 1)[1],
+        d2K=lambda t: terms(t, 2)[2],
+        d3K=lambda t: terms(t, 3)[3],
+        d4K=lambda t: terms(t, 4)[4],
         domain=domain,
     )
 
@@ -1599,14 +1741,166 @@ def _compound_terms(count, severity, t, order):
     return out
 
 
+def _vector_severity_terms(count, severity, t, order):
+    r"""
+    The compound cgf :math:`K_N(K_Y(t))` of a univariate count and a vector severity, and its
+    derivative tensors up to ``order`` (at most 4), the tensor form of
+    :func:`_compound_terms`. With :math:`n_k=K_N^{(k)}(K_Y(t))` and :math:`g,G,T,Q` the first
+    to fourth derivative tensors of :math:`K_Y` at :math:`t`,
+
+    .. math::
+        K' &= n_1g, \\
+        K'' &= n_2\,g\otimes g+n_1G, \\
+        K''' &= n_3\,g^{\otimes3}+n_2\,\mathrm{sym}(g\otimes G)+n_1T, \\
+        K'''' &= n_4\,g^{\otimes4}+n_3\,\mathrm{sym}(g\otimes g\otimes G)
+        +n_2\left(\mathrm{sym}(G\otimes G)+\mathrm{sym}(g\otimes T)\right)+n_1Q,
+
+    see :func:`_sym_outer` for :math:`\mathrm{sym}`.
+    """
+    t = np.asarray(t, dtype=float)
+    u = _tensor_at(severity.K, t, 0)
+    out = [np.asarray(count.K(u), dtype=float)]
+
+    def n(name, rank):  # K_N^(k)(u), to be multiplied with a tensor of the given rank
+        val = np.asarray(getattr(count, name)(u), dtype=float)
+        return val.reshape(u.shape + (1,) * rank)
+
+    if order == 0:
+        return out
+    g = (_tensor_at(severity.dK, t, 1), 1)
+    out.append(n("dK", 1) * g[0])
+    if order == 1:
+        return out
+    G = (_tensor_at(severity.d2K, t, 2), 2)
+    out.append(n("d2K", 2) * _sym_outer(g, g) + n("dK", 2) * G[0])
+    if order == 2:
+        return out
+    T = (_tensor_at(severity.d3K, t, 3), 3)
+    out.append(
+        n("d3K", 3) * _sym_outer(g, g, g) + n("d2K", 3) * _sym_outer(g, G) + n("dK", 3) * T[0]
+    )
+    if order == 3:
+        return out
+    Q = _tensor_at(severity.d4K, t, 4)
+    out.append(
+        n("d4K", 4) * _sym_outer(g, g, g, g)
+        + n("d3K", 4) * _sym_outer(g, g, G)
+        + n("d2K", 4) * (_sym_outer(G, G) + _sym_outer(g, T))
+        + n("dK", 4) * Q
+    )
+    return out
+
+
+def _vector_count_terms(count, severities, t, order):
+    r"""
+    The compound cgf :math:`K_N(u)`, :math:`u_j=K_{Y_j}(t_j)`, of a vector count and one
+    severity per component, and its derivative tensors up to ``order`` (at most 4).
+
+    Write :math:`a_j,b_j,c_j,e_j` for the first to fourth derivatives of :math:`K_{Y_j}` at
+    :math:`t_j` and :math:`N_{jk\cdots}` for the derivative tensors of :math:`K_N` at
+    :math:`u`. As :math:`u_j` only depends on :math:`t_j`, Faa di Bruno's formula gives
+
+    .. math::
+        K'_j &= N_ja_j, \\
+        K''_{jk} &= N_{jk}a_ja_k+\delta_{jk}N_jb_j, \\
+        K'''_{jkl} &= N_{jkl}a_ja_ka_l+\mathrm{sym}(\delta_{jk}N_{jl}b_ja_l)
+        +\delta_{jkl}N_jc_j, \\
+        K''''_{jklm} &= N_{jklm}a_ja_ka_la_m+\mathrm{sym}(\delta_{jk}N_{jlm}b_ja_la_m)
+        +\mathrm{sym}(\delta_{jk}\delta_{lm}N_{jl}b_jb_l)
+        +\mathrm{sym}(\delta_{jkl}N_{jm}c_ja_m)+\delta_{jklm}N_je_j,
+
+    with 3 terms in the first :math:`\mathrm{sym}`, and 6, 3 and 4 in those of the fourth
+    derivative, see :func:`_sym`.
+    """
+    t = np.asarray(t, dtype=float)
+
+    def per_line(name):
+        return np.stack(
+            [
+                np.asarray(getattr(y, name)(t[..., j]), dtype=float).reshape(t.shape[:-1])
+                for j, y in enumerate(severities)
+            ],
+            axis=-1,
+        )
+
+    u = per_line("K")
+    out = [_tensor_at(count.K, u, 0)]
+    if order == 0:
+        return out
+    eye = np.eye(t.shape[-1])
+    a = per_line("dK")
+    N1 = _tensor_at(count.dK, u, 1)
+    out.append(N1 * a)
+    if order == 1:
+        return out
+    b = per_line("d2K")
+    N2 = _tensor_at(count.d2K, u, 2)
+    out.append(
+        np.einsum("...jk,...j,...k->...jk", N2, a, a) + np.einsum("...j,jk->...jk", N1 * b, eye)
+    )
+    if order == 2:
+        return out
+    c = per_line("d3K")
+    N3 = _tensor_at(count.d3K, u, 3)
+    out.append(
+        np.einsum("...jkl,...j,...k,...l->...jkl", N3, a, a, a)
+        + _sym(np.einsum("...jl,...j,...l,jk->...jkl", N2, b, a, eye), (2, 1))
+        + np.einsum("...j,jk,jl->...jkl", N1 * c, eye, eye)
+    )
+    if order == 3:
+        return out
+    e = per_line("d4K")
+    N4 = _tensor_at(count.d4K, u, 4)
+    out.append(
+        np.einsum("...jklm,...j,...k,...l,...m->...jklm", N4, a, a, a, a)
+        + _sym(np.einsum("...jlm,...j,...l,...m,jk->...jklm", N3, b, a, a, eye), (2, 1, 1))
+        + _sym(np.einsum("...jl,...j,...l,jk,lm->...jklm", N2, b, b, eye, eye), (2, 2))
+        + _sym(np.einsum("...jm,...j,...m,jk,jl->...jklm", N2, c, a, eye, eye), (3, 1))
+        + np.einsum("...j,jk,jl,jm->...jklm", N1 * e, eye, eye, eye)
+    )
+    return out
+
+
+def _vector_count_compound(count, severities):
+    r"""
+    Cumulant generating function of :math:`S_j=\sum_{k\le N_j}Y_{jk}` for a vector count, see
+    :func:`spapprox.compound`. The declared domain is the product of the severities' domains;
+    the cgf is NaN where :math:`u(t)` leaves the count's domain.
+    """
+    if not isinstance(severities, (list, tuple)) or not all(
+        isinstance(y, UnivariateCumulantGeneratingFunction) for y in severities
+    ):
+        raise TypeError(
+            "With a multivariate count, the severity should be a list of "
+            "UnivariateCumulantGeneratingFunction, one per component"
+        )
+    if len(severities) != count.dim:
+        raise ValueError(
+            f"The count has {count.dim} components, but there are {len(severities)} severities"
+        )
+    severities = list(severities)
+    return _mvar_from_terms(
+        lambda t, order: _vector_count_terms(count, severities, t, order),
+        count.dim,
+        Domain.from_domains(*[_domain_in_t_units(y) for y in severities]),
+    )
+
+
 def _compound(count, severity, given_positive=False, p0=None):
     r"""
     Cumulant generating function of the random sum :math:`S=Y_1+\cdots+Y_N`, see
     :func:`spapprox.compound`.
     """
-    for name, c in (("count", count), ("severity", severity)):
-        if not isinstance(c, UnivariateCumulantGeneratingFunction):
-            raise TypeError(f"The {name} should be a UnivariateCumulantGeneratingFunction")
+    if isinstance(count, MultivariateCumulantGeneratingFunction):
+        if given_positive or p0 is not None:
+            raise NotImplementedError("given_positive and p0 need a univariate count")
+        return _vector_count_compound(count, severity)
+    if not isinstance(count, UnivariateCumulantGeneratingFunction):
+        raise TypeError("The count should be a cumulant generating function")
+    if not isinstance(
+        severity, (UnivariateCumulantGeneratingFunction, MultivariateCumulantGeneratingFunction)
+    ):
+        raise TypeError("With a univariate count, the severity should be a single cgf")
     if given_positive:
         p0 = _count_p0(count) if p0 is None else float(p0)
         if not 0 < p0 < 1:
@@ -1614,6 +1908,15 @@ def _compound(count, severity, given_positive=False, p0=None):
         count = _zero_truncated(count, p0)
     elif p0 is not None:
         raise ValueError("p0 is only used with given_positive=True")
+    if isinstance(severity, MultivariateCumulantGeneratingFunction):
+        # The set K_Y(t) < c is convex but not linear, so Domain cannot hold it: declare the
+        # severity's domain, and the count returns NaN beyond c
+        _count_domain_upper(count)  # raises for a count that is bounded below
+        return _mvar_from_terms(
+            lambda t, order: _vector_severity_terms(count, severity, t, order),
+            severity.dim,
+            _domain_in_t_units(severity),
+        )
     domain = _compound_domain(count, severity)
     return UnivariateCumulantGeneratingFunction(
         lambda t, n=count, y=severity: _compound_terms(n, y, t, 0)[0],
