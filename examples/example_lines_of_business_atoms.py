@@ -75,6 +75,43 @@ for name, approx in [("line 1", split[0]), ("line 2", split[1]), ("total", total
         f"{approx.expected_shortfall(0.99):9.3f}"
     )
 
+# How much each line adds to the tail of the total: the VaR contributions E[S_j | L = VaR] and
+# the ES contributions E[S_j | L >= VaR]. They add up to the VaR and the ES. Given the counts,
+# line j has a share a_j n_j / (a_1 n_1 + a_2 n_2) of the total, so the exact values are sums
+# over the counts too.
+def exact_contributions(x):
+    shares = np.stack(np.broadcast_arrays(a[0] * m[:, None], a[1] * m[None, :]), -1)
+    var, es = np.zeros(2), np.zeros(2)
+    f_sum, p_sum = 0.0, 0.0
+    for c in m:  # common events
+        k = shares + a * c  # the claims of a line: its own and the common ones
+        S = k.sum(-1)
+        w = pmf[0][c] * np.outer(pmf[1], pmf[2])
+        w = np.where(S > 0, w, 0)
+        S = np.maximum(S, 1e-300)
+        f = w * sps.gamma.pdf(x, S, scale=scale)
+        f_sum += f.sum()
+        var += x * np.einsum("ij,ijk->k", f, k / S[..., None])
+        p_sum += np.sum(w * sps.gamma.sf(x, S, scale=scale))
+        es += scale * np.einsum("ij,ijk->k", w * sps.gamma.sf(x, S + 1, scale=scale), k)
+    return var / f_sum, es / p_sum
+
+
+print("\nContributions of the lines at the 99% VaR of the total")
+v = float(total.ppf(0.99, order=2))
+var_exact, es_exact = exact_contributions(v)
+print(f"{'':>13} {'line 1':>8} {'line 2':>8} {'sum':>8}")
+rows = [
+    ("VaR exact", var_exact),
+    ("VaR order 1", split.var_contributions(v)),
+    ("VaR order 2", split.var_contributions(v, order=2)),
+    ("ES exact", es_exact),
+    ("ES order 1", split.es_contributions(v)),
+    ("ES order 2", split.es_contributions(v, order=2)),
+]
+for name, c in rows:
+    print(f"{name:>13} {c[0]:8.3f} {c[1]:8.3f} {c.sum():8.3f}")
+
 # Along the diagonal: the plain approximation misses the jump at the origin
 fig, ax = plt.subplots(figsize=(6, 4))
 s = np.linspace(0.02, 4, 14)

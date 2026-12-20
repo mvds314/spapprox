@@ -623,7 +623,7 @@ class MixtureSaddlePointApprox:
         r"""
         Inverse of :meth:`cdf`, by Brent's method on a bracket that is widened from the mean
         in steps of the standard deviation. Inside the jump of an atom the quantile is the
-        atom.
+        atom, exactly.
 
         With ``delta``, the smallest lattice point :math:`v` with :math:`F(v)\geq q` under the
         lattice :meth:`cdf`, as :meth:`UnivariateSaddlePointApprox.ppf` does. The lattice is
@@ -673,7 +673,11 @@ class MixtureSaddlePointApprox:
                     fb = F(b)
             if not (np.isfinite(fa) and np.isfinite(fb) and fa < qq <= fb):
                 continue
-            if fb == qq:
+            # Inside the jump of an atom the quantile is the atom itself
+            jump = [v for v, m in self.atoms.items() if a < v <= b and F(v) - m < qq <= F(v)]
+            if jump:
+                y[k] = jump[0]
+            elif fb == qq:
                 y[k] = b
             else:
                 y[k] = spo.brentq(lambda x: F(x) - qq, a, b, xtol=xtol)
@@ -986,15 +990,31 @@ class MixtureSaddlePointApprox:
         num *= (v * pz)[:, None, :]
         return p, num, np.isfinite(p) & np.all(np.isfinite(num), axis=-1)
 
-    def _check_contribution_inputs(self, tilted_mean, needed):
-        """Validate the per-component tilted means of the contributions; no atoms allowed."""
-        if self.atoms:
-            raise ValueError("Contributions need a mixture without atoms")
+    def _check_contribution_inputs(self, tilted_mean, needed, atom_means=None):
+        """
+        Validate the per-component tilted means of the contributions, and the means at the
+        atoms; return both, the latter as a dict of 1-d arrays.
+        """
         if tilted_mean is None:
             tilted_mean = getattr(self, "tilted_mean", None)
         if tilted_mean is None or len(tilted_mean) != len(self.components):
             raise ValueError("tilted_mean should hold one sequence per component")
-        return [_check_tilted_mean(tm, needed) for tm in tilted_mean]
+        tilted = [_check_tilted_mean(tm, needed) for tm in tilted_mean]
+        if not self.atoms:
+            return tilted, {}
+        if atom_means is None:
+            raise ValueError("Contributions in a mixture with atoms need atom_means")
+        means = {float(a): np.asarray(m, dtype=float).reshape(-1) for a, m in atom_means.items()}
+        if set(means) != set(self.atoms):
+            raise ValueError("atom_means should have one mean per atom, keyed by the atom")
+        if len({m.size for m in means.values()}) != 1:
+            raise ValueError("The atom means should all have the same length")
+        return tilted, means
+
+    def _at_atom(self, xs, a, delta=None):
+        """Whether the points ``xs`` are the atom ``a``, up to rounding (and a quantile search)."""
+        scale = max(1.0, abs(a)) if delta is None else delta
+        return np.abs(xs - a) <= 1e-9 * scale
 
     def var_contributions(
         self,
@@ -1004,6 +1024,7 @@ class MixtureSaddlePointApprox:
         normalize_pdf=False,
         delta=None,
         fillna=np.nan,
+        atom_means=None,
         **solver_kwargs,
     ):
         r"""
@@ -1024,6 +1045,12 @@ class MixtureSaddlePointApprox:
         loss, and the contributions average numerator and density over the factor (Huang et
         al., 2007). See ``examples/example_credit_portfolio_es.py``.
 
+        Atoms need their means :math:`m_a=\mathbb{E}[Y\mid X=a]` (``atom_means``). For a
+        continuous :math:`X` the point mass outweighs the densities, so at an atom the
+        contribution is :math:`m_a`, and elsewhere the atoms play no part. For a lattice
+        :math:`X` (``delta``) the atom adds :math:`q_a m_a` to the numerator and its mass
+        :math:`q_a` to the probability :math:`P(X=a)` in the denominator.
+
         Parameters
         ----------
         x : array_like
@@ -1043,6 +1070,9 @@ class MixtureSaddlePointApprox:
             Span of a lattice :math:`X`: the densities become probabilities.
         fillna : float, optional
             The value to replace NaNs with.
+        atom_means : dict, optional
+            ``{a: E[Y | X = a]}``, one array of length :math:`m` per atom; needed if the
+            mixture has atoms.
         **solver_kwargs
             Passed on to the components' saddle point solvers.
 
@@ -1060,13 +1090,20 @@ class MixtureSaddlePointApprox:
         [2] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
         """
         _check_order(order)
-        tilted = self._check_contribution_inputs(tilted_mean, order + 1)
+        tilted, means = self._check_contribution_inputs(tilted_mean, order + 1, atom_means)
         xs = np.atleast_1d(np.asarray(x, dtype=float))
-        c = self._var_contributions(xs, tilted, order, normalize_pdf, delta, **solver_kwargs)
+        c = self._var_contributions(
+            xs, tilted, order, normalize_pdf, delta, means, **solver_kwargs
+        )
         return _contributions_output(c, x, fillna)
 
-    def _var_contributions(self, xs, tilted, order, normalize_pdf, delta, **solver_kwargs):
+    def _var_contributions(
+        self, xs, tilted, order, normalize_pdf, delta, atom_means=None, **solver_kwargs
+    ):
         """:meth:`var_contributions` at the 1-d ``xs``, shape ``(n, m)``; inputs validated."""
+        atom_means = {} if atom_means is None else atom_means
+        at = {a: self._at_atom(xs, a, delta) for a in atom_means}
+        hit = np.any(list(at.values()), axis=0) if at else np.zeros(xs.shape, bool)
         num, den = 0.0, np.zeros(xs.shape)
         saddle_points = self._component_saddle_points(xs, **solver_kwargs)
         for w, c, tm, tk in zip(self.weights, self.components, tilted, saddle_points):
@@ -1083,7 +1120,15 @@ class MixtureSaddlePointApprox:
             num = num + part
             den[inside] += w * f
         if np.isscalar(num):
-            raise ValueError("x lies outside the support of every component")
+            if not np.any(hit):
+                raise ValueError("x lies outside the support of every component")
+            num = np.zeros((xs.size, next(iter(atom_means.values())).size))
+        if delta is None:
+            # A point mass outweighs the densities
+            num[hit], den[hit] = 0.0, 0.0
+        for a, m in atom_means.items():
+            num = num + self.atoms[a] * at[a][:, None] * m[None, :]
+            den = den + self.atoms[a] * at[a]
         with np.errstate(divide="ignore", invalid="ignore"):
             return num / den[:, None]
 
@@ -1098,6 +1143,7 @@ class MixtureSaddlePointApprox:
         correction=None,
         q=None,
         fillna=np.nan,
+        atom_means=None,
         **solver_kwargs,
     ):
         r"""
@@ -1118,6 +1164,10 @@ class MixtureSaddlePointApprox:
         If the tilted means of each component add up to its :math:`K'`, the contributions add
         up to :math:`\mathbb{E}[X\mid X\geq x]` with the Martin backend.
 
+        An atom :math:`a` in the tail adds its mass :math:`q_a` to the denominator and
+        :math:`q_am_a` to the numerator, with :math:`m_a=\mathbb{E}[Y\mid X=a]` from
+        ``atom_means``.
+
         Parameters
         ----------
         x : array_like, optional (either x or q must be provided)
@@ -1133,9 +1183,14 @@ class MixtureSaddlePointApprox:
             splits the atom at :math:`v`, see
             :meth:`UnivariateSaddlePointApprox.es_contributions`:
             :math:`(\mathbb{E}[Y_j1_{X\geq v}]-\mathbb{E}[Y_j\mid X=v](q-P(X<v)))/(1-q)`, with
-            the mixture VaR contributions of :meth:`var_contributions`.
+            the mixture VaR contributions of :meth:`var_contributions`. The same holds for a
+            continuous :math:`X` whose value at risk is an atom; then the contributions add up
+            to :meth:`expected_shortfall`.
         fillna : float, optional
             The value to replace NaNs with.
+        atom_means : dict, optional
+            ``{a: E[Y | X = a]}``, see :meth:`var_contributions`; needed if the mixture has
+            atoms.
         **solver_kwargs
             Passed on to the components' saddle point solvers.
 
@@ -1165,8 +1220,8 @@ class MixtureSaddlePointApprox:
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         correction = _check_correction(correction, delta)
-        tilted = self._check_contribution_inputs(
-            tilted_mean, 3 if backend == "Gordy" else order + 1
+        tilted, means = self._check_contribution_inputs(
+            tilted_mean, 3 if backend == "Gordy" else order + 1, atom_means
         )
         given = x
         if q is not None:
@@ -1208,6 +1263,12 @@ class MixtureSaddlePointApprox:
                 part[rest] = nk
             parts.append(w * part)
             masses.append(w * p)
+        for a, m in means.items():
+            # The closed tail: X >= x, or X <= x
+            closed = (xs <= a) if tail == "upper" else (xs >= a)
+            closed = closed | self._at_atom(xs, a, delta)
+            masses.append(self.atoms[a] * closed)
+            parts.append(self.atoms[a] * closed[:, None] * m[None, :])
         den = np.sum(masses, axis=0)
         num = 0.0
         for part, mass in zip(parts, masses):
@@ -1216,16 +1277,23 @@ class MixtureSaddlePointApprox:
             negligible = (mass <= 1e-14 * den)[:, None] & np.isnan(part)
             num = num + np.where(negligible, 0.0, part)
         with np.errstate(divide="ignore", invalid="ignore"):
-            if q is None or delta is None:
-                c = num / den[:, None]
-            else:
-                # The coherent contributions: split the atom at the value at risk
-                g = self._var_contributions(xs, tilted, order, False, delta, **solver_kwargs)
-                lv, P = levels[:, None], den[:, None]
+            c = num / den[:, None]
+            # The coherent contributions: split the atom at the value at risk, of a lattice or
+            # of the atoms of a continuous X
+            split = np.zeros(xs.shape, bool)
+            if q is not None:
+                split[:] = delta is not None
+                for a in means:
+                    split |= self._at_atom(xs, a, delta)
+            if np.any(split):
+                g = self._var_contributions(
+                    xs[split], tilted, order, False, delta, means, **solver_kwargs
+                )
+                lv, P = levels[split][:, None], den[split][:, None]
                 if tail == "upper":
-                    c = (num - g * (lv - (1 - P))) / (1 - lv)
+                    c[split] = (num[split] - g * (lv - (1 - P))) / (1 - lv)
                 else:
-                    c = (num - g * (P - lv)) / lv
+                    c[split] = (num[split] - g * (P - lv)) / lv
         return _contributions_output(c, given, fillna)
 
 
@@ -1633,16 +1701,36 @@ class MultivariateMixtureSaddlePointApprox:
         w = np.asarray(w, dtype=float)
         if w.shape != (self._dim,):
             raise ValueError(f"w should be a vector of length {self._dim}")
-        atoms, components, weights = {}, [], []
-        for a, q in self.atoms.items():
-            v = float(w @ np.array(a))
+        approx, _, _ = self._portfolio(w)
+        return approx
+
+    def _portfolio(self, w):
+        r"""
+        The portfolio :math:`L=w^\top X` as in :meth:`ldot`, with what its contributions need:
+        the tilted means :math:`g_k(s)=\mathbb{E}_k[Xe^{sL}]/\mathbb{E}_k[e^{sL}]` of every
+        component and their first two derivatives, see :meth:`_component_tilted_mean`, and the
+        means :math:`\mathbb{E}[X\mid L=a]` at the atoms :math:`a` of :math:`L`. An atom of
+        :math:`L` collects the atoms of :math:`X` and the components on which :math:`L` is
+        constant, all at the same value.
+        """
+        atoms, means, components, weights, tilted = {}, {}, [], [], []
+
+        def add_atom(v, q, m):
             atoms[v] = atoms.get(v, 0.0) + q
+            means[v] = means.get(v, 0.0) + q * m
+
+        for a, q in self.atoms.items():
+            add_atom(float(w @ np.array(a)), q, np.array(a))
         for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
             v = float(sum(w[i] * vi for i, vi in f.items()))
-            wf = w[self._free(k)]
+            free = self._free(k)
+            wf = w[free]
             used = np.flatnonzero(wf)
             if used.size == 0:
-                atoms[v] = atoms.get(v, 0.0) + p
+                m = np.zeros(self._dim)
+                m[list(f)] = list(f.values())
+                m[free] = c.cgf.dK0
+                add_atom(v, p, m)
                 continue
             if c.dim == 1:
                 cgf = float(wf[0]) * c.cgf
@@ -1652,4 +1740,242 @@ class MultivariateMixtureSaddlePointApprox:
                 cgf = c.cgf.ldot(wf)
             components.append(cgf + v if v != 0 else cgf)
             weights.append(p)
-        return MixtureSaddlePointApprox(components, weights, atoms=atoms)
+            tilted.append(self._component_tilted_mean(k, wf))
+        approx = MixtureSaddlePointApprox(components, weights, atoms=atoms)
+        return approx, tilted, {v: m / atoms[v] for v, m in means.items()}
+
+    def _component_tilted_mean(self, k, wf):
+        r"""
+        The tilted means :math:`g(s)=\mathbb{E}_k[Xe^{sL}]/\mathbb{E}_k[e^{sL}]` of all
+        coordinates in component ``k``, and their first two derivatives in :math:`s`, as
+        callables returning shape ``s.shape + (dim,)``. For the free coordinates they are
+        :math:`K'(sw)`, :math:`K''(sw)w` and :math:`K'''(sw)[w,w]` with the weights ``wf`` of
+        the free coordinates, from the component's full cgf, so that a coordinate with weight
+        zero gets its contribution too; a fixed coordinate has its value, constant in
+        :math:`s`.
+        """
+        c, f, free = self.components[k], self.fixed[k], self._free(k)
+        if c.dim == 1:
+            a = float(wf[0])
+            derivatives = [
+                lambda s, h=h, r=r: (a**r * np.asarray(h(a * s), dtype=float))[..., None]
+                for r, h in enumerate((c.cgf.dK, c.cgf.d2K, c.cgf.d3K))
+            ]
+        else:
+            derivatives = c._tilted_mean(np.asarray(wf, dtype=float))
+
+        def full(h, r):
+            def g(s):
+                s = np.asarray(s, dtype=float)
+                out = np.zeros(s.shape + (self._dim,))
+                out[..., free] = h(s)
+                if r == 0:
+                    out[..., list(f)] = list(f.values())
+                return out
+
+            return g
+
+        return [full(h, r) for r, h in enumerate(derivatives)]
+
+    def _check_weights(self, weights):
+        w = np.ones(self._dim) if weights is None else np.asarray(weights, dtype=float)
+        if w.shape != (self._dim,):
+            raise ValueError(f"weights should be a vector of length {self._dim}")
+        return w
+
+    def _cached_portfolio(self, w):
+        """:meth:`_portfolio`, cached per weight vector: its components cache their supports."""
+        cache = self.__dict__.setdefault("_portfolio_cache", {})
+        key = tuple(w)
+        if key not in cache:
+            cache[key] = self._portfolio(w)
+        return cache[key]
+
+    def var_contributions(
+        self,
+        x,
+        weights=None,
+        order=1,
+        normalize_pdf=False,
+        delta=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the VaR contributions :math:`\mathbb{E}[X_i\mid L=x]`
+        of the coordinates of :math:`X` to the portfolio :math:`L=w^\top X`, e.g., of the
+        lines of business to the total loss.
+
+        :math:`L` is the mixture :meth:`ldot` of the portfolios of the components, and
+        :meth:`MixtureSaddlePointApprox.var_contributions` averages the contributions of the
+        components, each from :meth:`MultivariateSaddlePointApprox.var_contributions`, with
+        their densities:
+
+        .. math::
+            \mathbb{E}[X_i\mid L=x]
+            = \frac{\sum_kp_k\hat f_k(x)\hat c_{ik}(x)}{\sum_kp_k\hat f_k(x)}.
+
+        A fixed coordinate contributes its value. At an atom :math:`a` of :math:`L` the
+        contribution is the mean of :math:`X` there, :math:`\mathbb{E}[X\mid L=a]`: of the
+        atoms of :math:`X` with :math:`w^\top x=a`, and of the components on which :math:`L` is
+        constant. E.g., with :meth:`from_compound`, at a total loss of zero all lines
+        contribute zero. For a lattice :math:`L` (``delta``) atoms and components add up.
+
+        Both orders satisfy the Euler allocation, :math:`\sum_iw_i\mathbb{E}[X_i\mid L=x]=x`.
+
+        Parameters
+        ----------
+        x : array_like
+            Values of :math:`L`, e.g., its value at risk.
+        weights : array_like, optional
+            The portfolio weights :math:`w`, a vector of length :attr:`dim`. Default all ones,
+            the sum of the coordinates. A coordinate with weight zero gets its contribution too.
+        order : int, optional
+            1 (default) or 2, see :meth:`MultivariateSaddlePointApprox.var_contributions`.
+            Order 2 needs the third derivative tensor of the components.
+        normalize_pdf : bool, optional
+            Normalize the component densities, see
+            :meth:`MixtureSaddlePointApprox.var_contributions`. Default ``False``.
+        delta : float, optional
+            Span of a lattice :math:`L`: the densities become probabilities.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' saddle point solvers.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(dim,)`` for a scalar ``x``, ``(n, dim)`` for ``n`` points, a DataFrame
+            with the index of ``x`` if that is a pandas Series.
+
+        Examples
+        --------
+        Two lines of business, with their atoms at zero:
+
+        >>> import spapprox as spa
+        >>> approx = spa.MultivariateMixtureSaddlePointApprox.from_compound(
+        ...     spa.bivariate_poisson(mu=[0.5, 1, 0.7]), [spa.gamma(a=2), spa.gamma(a=1.5)]
+        ... )
+        >>> c = approx.var_contributions(10.0, order=2)
+        >>> round(float(c.sum()), 10)  # Euler: they add up to the total loss
+        10.0
+
+        See ``examples/example_lines_of_business_atoms.py``.
+
+        References
+        ----------
+        [1] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
+
+        [2] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.3.
+        """
+        approx, tilted, means = self._cached_portfolio(self._check_weights(weights))
+        return approx.var_contributions(
+            x,
+            tilted_mean=tilted,
+            order=order,
+            normalize_pdf=normalize_pdf,
+            delta=delta,
+            fillna=fillna,
+            atom_means=means,
+            **solver_kwargs,
+        )
+
+    def es_contributions(
+        self,
+        x=None,
+        weights=None,
+        tail="upper",
+        order=1,
+        backend="Martin",
+        delta=None,
+        correction=None,
+        q=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall contributions
+        :math:`\mathbb{E}[X_i\mid L\geq x]` of the coordinates of :math:`X` to the portfolio
+        :math:`L=w^\top X`, e.g., of the lines of business to the total loss.
+
+        :meth:`MixtureSaddlePointApprox.es_contributions` of the portfolio :meth:`ldot`: tail
+        probabilities and tail expectations are summed over the components, each from the
+        tilted means of its joint approximation as in
+        :meth:`MultivariateSaddlePointApprox.es_contributions`, and over the atoms of
+        :math:`L` in the tail, each with the mean of :math:`X` there:
+
+        .. math::
+            \mathbb{E}[X_i\mid L\geq x]
+            = \frac{\sum_kp_k\hat E_k[X_i1_{L\geq x}]+\sum_{a\geq x}q_am_{ai}}
+            {\sum_kp_k\hat P_k(L\geq x)+\sum_{a\geq x}q_a}.
+
+        With ``q`` the point :math:`x` is the value at risk :math:`v` of :math:`L`. If that is
+        an atom, as for a compound sum with many years without claims, only the part of its
+        mass beyond level :math:`q` counts, as in
+        :meth:`MixtureSaddlePointApprox.expected_shortfall`. With the Martin backend the
+        contributions add up to :math:`\mathbb{E}[L\mid L\geq x]`, and with ``q`` to the
+        expected shortfall of :math:`L` at the same order.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or q must be provided)
+            Values of :math:`L`, e.g., its value at risk.
+        weights : array_like, optional
+            The portfolio weights :math:`w`, see :meth:`var_contributions`.
+        tail : str, optional
+            ``"upper"`` (default) for :math:`\mathbb{E}[X_i\mid L\geq x]`, or ``"lower"`` for
+            :math:`\mathbb{E}[X_i\mid L\leq x]`.
+        order : int, optional
+            1 (default) or 2.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"Gordy"``, for a nonnegative :math:`X` and weights,
+            see :meth:`UnivariateSaddlePointApprox.es_contributions`.
+        delta, correction : optional
+            Span and continuity correction of a lattice :math:`L`.
+        q : array_like, optional
+            Levels of the expected shortfall instead of ``x``, see above.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' saddle point solvers.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(dim,)`` for a scalar ``x`` or ``q``, ``(n, dim)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``q``) if that is a pandas Series.
+
+        Examples
+        --------
+        >>> import spapprox as spa
+        >>> approx = spa.MultivariateMixtureSaddlePointApprox.from_compound(
+        ...     spa.bivariate_poisson(mu=[0.5, 1, 0.7]), [spa.gamma(a=2), spa.gamma(a=1.5)]
+        ... )
+        >>> c = approx.es_contributions(q=0.99, order=2)
+        >>> es = approx.ldot([1, 1]).expected_shortfall(0.99, order=2)
+        >>> bool(abs(c.sum() - es) < 1e-6 * es)
+        True
+
+        References
+        ----------
+        [1] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.7.
+
+        [2] Acerbi, Tasche (2002) - On the coherence of expected shortfall.
+        """
+        approx, tilted, means = self._cached_portfolio(self._check_weights(weights))
+        return approx.es_contributions(
+            x=x,
+            tilted_mean=tilted,
+            tail=tail,
+            order=order,
+            backend=backend,
+            delta=delta,
+            correction=correction,
+            q=q,
+            fillna=fillna,
+            atom_means=means,
+            **solver_kwargs,
+        )

@@ -1733,6 +1733,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 sf = self.cdf(t=t0, tail="upper", **lattice)
                 tails[inside, -1] = np.asarray(sf, dtype=float)
                 for j in range(mu.size):
+                    if mu[j] == 0:
+                        continue  # a nonnegative Y_j with mean zero contributes nothing
                     approx = UnivariateSaddlePointApprox(_tilted_size_biased(self.cgf, tilted, j))
                     # The tilted support can start higher: at v_j for an obligor loss v_j D_j
                     ok = below[inside] >= _lower_bound_with_slack(approx.support()[0])
