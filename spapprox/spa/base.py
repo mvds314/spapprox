@@ -1,0 +1,257 @@
+"""Base class of the saddle point approximations, and the helpers that several modules share."""
+
+from abc import ABC, abstractmethod
+
+import numpy as np
+import pandas as pd
+import scipy.optimize as spo
+import scipy.stats as sps
+
+from ..cgfs import MultivariateCumulantGeneratingFunction, UnivariateCumulantGeneratingFunction
+from ..util import PandasWrapper, type_wrapper
+
+
+class SaddlePointApprox(ABC):
+    """
+    Interface for saddle point approximation of probability density functions.
+
+    Parameters
+    ----------
+    cgf : UnivariateCumulantGeneratingFunction or MultivariateCumulantGeneratingFunction
+        The cumulant generating function of the random variable or vector, available as the
+        attribute ``cgf``.
+    pdf_normalization : float, optional
+        The normalization constant of the probability density function. If not provided, it
+        is computed by numerical integration when a normalized pdf is requested.
+    """
+
+    # Half-width, in standardized units t * sqrt(K''(0)), of the window around t=0
+    # in which cdf approximations are interpolated rather than evaluated directly.
+    # The direct formulas suffer from catastrophic cancellation as t -> 0.
+    _cdf_singular_width = 1e-2
+    # The same for the Butler-Wood correction of the partial expectation, which cancels
+    # to a higher order (1 / t^2), so it gets a wider window.
+    _pe_singular_width = 5e-2
+
+    def __init__(self, cgf, pdf_normalization=None):
+        assert isinstance(
+            cgf, (UnivariateCumulantGeneratingFunction, MultivariateCumulantGeneratingFunction)
+        )
+        self.cgf = cgf
+        self._pdf_normalization_user = pdf_normalization
+        self._pdf_normalization_cache = pdf_normalization
+
+    def pdf(self, x=None, t=None, normalize_pdf=True, fillna=np.nan, **solver_kwargs):
+        r"""
+        Saddle point approximation of the probability density function.
+        Given by
+
+        .. math::
+            f(x) \approx \frac{1}{\sqrt{2\pi K''(t)}} \exp\left(K(t) - tx\right)
+
+        where :math:`t` solves the saddle point equation.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            The values at which to evaluate the probability density function.
+        t : array_like, optional (either x or t must be provided)
+            Solution of the saddle point equation. If not provided, it will be
+            computed using numerical root finding.
+        normalize_pdf : bool, optional
+            Whether to normalize the probability density function. Default is
+            True.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation, see
+            :meth:`~spapprox.UnivariateCumulantGeneratingFunction.dK_inv`.
+
+        Returns
+        -------
+        float or array_like
+            The approximate density at ``x`` (or at :math:`K'(t)`), of the container type of
+            ``x``.
+
+        References
+        ----------
+        [1] Daniels (1954) - Saddlepoint approximations in statistics
+        [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 1.1
+        """
+        assert x is not None or t is not None
+        if x is None:
+            x = self.cgf.dK(t)
+        elif t is None:
+            t = self._dK_inv(x, **solver_kwargs)
+        wrapper = PandasWrapper(x)
+        y = np.asanyarray(self._spapprox_pdf(np.asanyarray(x), np.asanyarray(t)))
+        if normalize_pdf:
+            y *= 1 / self._pdf_normalization
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def cdf(self, *args, x=None, t=None, fillna=np.nan, **solver_kwargs):
+        """
+        Saddle point approximation of the cumulative distribution function. Raises
+        ``NotImplementedError`` unless implemented by the subclass.
+        """
+        raise NotImplementedError(f"CDF not implemented for {self.__class__.__name__}")
+
+    def ppf(self, q, *args, fillna=np.nan, t0=None, ttol=1e-4, **kwargs):
+        """
+        Percent point function, the inverse of :meth:`cdf`. Raises ``NotImplementedError``
+        unless implemented by the subclass; only univariate approximations implement it.
+        """
+        raise NotImplementedError(f"PPF not implemented for {self.__class__.__name__}")
+
+    @type_wrapper(xloc=1)
+    def _dK_inv(self, x, **solver_kwargs):
+        return self.cgf.dK_inv(x, **solver_kwargs)
+
+    @property
+    @abstractmethod
+    def _pdf_normalization(self):
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def dim(self):
+        """
+        Dimension of the random variable, 1 for univariate approximations.
+        """
+        raise NotImplementedError
+
+    def clear_cache(self):
+        """
+        Clear any information stored by the fit functions, e.g.,
+        :meth:`~UnivariateSaddlePointApprox.fit_saddle_point_eqn`, and the computed pdf
+        normalization (a user-supplied ``pdf_normalization`` is kept).
+        """
+        # Use vars, as inspect.getmembers would evaluate (expensive) properties
+        for attr in [k for k in vars(self) if k.endswith("_cache")]:
+            delattr(self, attr)
+        # Keep a user-supplied pdf normalization
+        if getattr(self, "_pdf_normalization_user", None) is not None:
+            self._pdf_normalization_cache = self._pdf_normalization_user
+
+
+def _saddle_point_offset(tail, delta, correction):
+    """Shift of the point at which the tail expectations of :meth:`es_contributions` solve the
+    saddle point equation: the continuity correction of a lattice."""
+    if delta is None:
+        return 0.0
+    if tail == "upper":
+        return 0.0 if correction == 1 else -delta / 2
+    return delta if correction == 1 else delta / 2
+
+
+def _check_tilted_mean(tilted_mean, needed):
+    """Validate a sequence of tilted-mean callables :math:`g, g', \\ldots`, of which at least
+    ``needed`` are required, and return it as a list."""
+    if tilted_mean is None:
+        raise ValueError("tilted_mean is required")
+    tilted = list(tilted_mean)
+    if len(tilted) < needed or not all(callable(f) for f in tilted):
+        raise ValueError(f"tilted_mean must be a sequence of at least {needed} callables")
+    return tilted
+
+
+def _contributions_output(c, given, fillna):
+    """Contributions of shape ``(n, m)`` in the container of ``given``: one row for a scalar,
+    a DataFrame for a Series."""
+    c = np.where(np.isnan(c), fillna, c)
+    if np.ndim(given) == 0:
+        return c[0]
+    if isinstance(given, pd.Series):
+        return pd.DataFrame(c, index=given.index)
+    return c
+
+
+def _check_order(order):
+    """Validate the ``order`` argument of the univariate approximations."""
+    if order not in (1, 2):
+        raise ValueError("order must be 1 or 2")
+
+
+def _check_correction(correction, delta):
+    """Validate the ``correction`` argument of the lattice cdfs, and return its value."""
+    if correction is None:
+        return 2
+    if delta is None:
+        raise ValueError("correction requires delta")
+    if correction not in (1, 2):
+        raise ValueError("correction must be 1 or 2")
+    return correction
+
+
+def _parse_delta(delta, dim):
+    """
+    Lattice spans ``delta`` of the multivariate cdfs as a float array of length ``dim``, with
+    0 for continuous components (``None`` or 0 entries).
+    """
+    if np.ndim(delta) == 0:
+        delta = [delta] * dim
+    if len(delta) != dim:
+        raise ValueError(f"delta must be a scalar or have length {dim}")
+    delta = np.array([0.0 if d is None else float(d) for d in delta])
+    if not (np.isfinite(delta).all() and (delta >= 0).all()):
+        raise ValueError("delta must be non-negative")
+    return delta
+
+
+def _solve_increasing(F, q, x0, step, xtol=1e-10, max_iter=100):
+    r"""
+    Solve :math:`F(x)=q` for an increasing function :math:`F`, such as a cdf, by Brent's
+    method. The bracket is searched from ``x0``, in steps that double from ``step``. Where
+    :math:`F` is NaN, e.g., outside the support, the search bisects between the last finite
+    point and the NaN instead. Returns NaN if no bracket is found.
+    """
+    f0 = F(x0)
+    if not np.isfinite(f0):
+        return np.nan
+    if f0 == q:
+        return x0
+    sign = 1.0 if f0 < q else -1.0
+    limit = None
+    for _ in range(max_iter):
+        if limit is not None and abs(limit - x0) <= xtol:
+            break
+        x1 = x0 + sign * step if limit is None else (x0 + limit) / 2
+        f1 = F(x1)
+        if not np.isfinite(f1):
+            limit = x1
+            continue
+        if sign * (f1 - q) >= 0:
+            a, b = sorted((x0, x1))
+            return spo.brentq(lambda x: F(x) - q, a, b, xtol=xtol)
+        x0 = x1
+        step *= 2
+    return np.nan
+
+
+def _lattice_u(t, d2Kt, delta=None, correction=2):
+    r"""
+    :math:`u = t\sqrt{K''(t)}`, or its lattice versions, see
+    :meth:`UnivariateSaddlePointApprox._lattice_u`, from the value ``d2Kt`` of :math:`K''(t)`.
+    """
+    if delta is None:
+        return t * np.sqrt(d2Kt)
+    if correction == 1:
+        return -np.expm1(-t * delta) / delta * np.sqrt(d2Kt)
+    return 2 * np.sinh(t * delta / 2) / delta * np.sqrt(d2Kt)
+
+
+def _lugannani_rice(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
+    r"""
+    The Lugannani-Rice cdf :math:`\Phi(w)+\phi(w)(1/w-1/u)`, or for ``tail="upper"`` its
+    complement :math:`\Phi(-w)-\phi(w)(1/w-1/u)`, from the values ``Kt`` and ``d2Kt`` of
+    :math:`K` and :math:`K''` at the saddle point ``t`` of ``x``. Elementwise, so it serves
+    many cumulant generating functions at once, see
+    :meth:`MixtureSaddlePointApprox._batched_cdf`. Singular at :math:`t=0`.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = np.sign(t) * np.sqrt(2 * (t * x - Kt))
+        u = _lattice_u(t, d2Kt, delta, correction)
+        if tail == "upper":
+            return sps.norm.sf(w) - sps.norm.pdf(w) * (1 / w - 1 / u)
+        return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)

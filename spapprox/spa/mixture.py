@@ -1,0 +1,1655 @@
+"""Saddle point approximations of finite mixtures, with atoms, of random variables and vectors."""
+
+import functools
+import itertools
+import operator
+import warnings
+
+import numpy as np
+import pandas as pd
+import scipy.optimize as spo
+import scipy.stats as sps
+
+from ..cgf_base import _compound, _count_cells, _count_p0
+from ..cgfs import (
+    MultivariateCumulantGeneratingFunction,
+    UnivariateCumulantGeneratingFunction,
+    bernoulli_portfolio,
+    bernoulli_portfolio_tilted_mean,
+    univariate_empirical,
+    univariate_sample_mean,
+    _bernoulli_portfolio_derivatives,
+    _bernoulli_portfolio_inputs,
+    _bernoulli_portfolio_saddle_points,
+    _bernoulli_portfolio_support,
+)
+from ..util import PandasWrapper
+from .base import (
+    _check_correction,
+    _check_order,
+    _check_tilted_mean,
+    _contributions_output,
+    _lugannani_rice,
+    _parse_delta,
+    _saddle_point_offset,
+)
+from .multivariate import BivariateSaddlePointApprox, MultivariateSaddlePointApprox
+from .univariate import UnivariateSaddlePointApprox, _cdf_order2_term
+
+
+class MixtureSaddlePointApprox:
+    r"""
+    Saddle point approximation of a finite mixture, by mixing the approximations of the
+    components:
+
+    .. math::
+        F(x) = \sum_i p_i \hat F_i(x) + \sum_j q_j 1_{a_j\le x},
+        \qquad f(x) = \sum_i p_i \hat f_i(x),
+
+    with :math:`\hat F_i`, :math:`\hat f_i` the saddle point approximations of the
+    components and :math:`q_j` point masses (atoms) at :math:`a_j`. Each component has its own
+    saddle point, so unlike the approximation of the mixture cgf (:func:`~spapprox.mixture`)
+    this keeps all modes of a multimodal density.
+
+    The second use is a compound sum :math:`S=Y_1+\cdots+Y_N` whose count can be zero:
+    :meth:`from_compound` gives
+    :math:`P(S\le x)=p_0 1_{0\le x}+(1-p_0)\hat F_{S|N>0}(x)` with :math:`p_0=P(N=0)`, so the
+    atom at zero is not smeared out.
+
+    Outside the support of a component, estimated as the range of :math:`K'` over the domain,
+    the component is not evaluated: its cdf is 0 below and 1 above, its density 0.
+
+    Only ``x`` is accepted, not the saddle point ``t``: every component has its own.
+
+    Parameters
+    ----------
+    components : sequence
+        Components, each a :class:`UnivariateSaddlePointApprox` or a
+        :class:`~spapprox.UnivariateCumulantGeneratingFunction`, which is wrapped in one.
+    weights : array_like
+        Their probabilities :math:`p_i`, positive.
+    atoms : dict, optional
+        Point masses ``{a_j: q_j}``, positive. Weights and atom masses sum to one.
+
+    Examples
+    --------
+    Two well separated normals, where the approximation of the mixture cgf fails:
+
+    >>> import spapprox as spa
+    >>> approx = spa.MixtureSaddlePointApprox([spa.norm(loc=-3), spa.norm(loc=3)], [0.5, 0.5])
+    >>> round(float(approx.pdf(0.0)), 6)  # exact 0.004432
+    0.004432
+
+    Compound Poisson-gamma aggregate losses, with the atom :math:`P(S=0)=e^{-1}`:
+
+    >>> approx = spa.MixtureSaddlePointApprox.from_compound(
+    ...     spa.poisson(1), spa.gamma(a=2, scale=3)
+    ... )
+    >>> round(float(approx.cdf(0.0)), 4)
+    0.3679
+
+    See ``examples/example_compound_poisson.py`` and ``examples/example_mixture.py``.
+
+    References
+    ----------
+    [1] Kuonen (2000) - Saddlepoint approximations in resampling methods, Section 5.2
+    [2] Gatto (2020) - The stability of the probability of ruin, eq. (7)
+    """
+
+    def __init__(self, components, weights, atoms=None):
+        comps = []
+        for c in components:
+            if isinstance(c, UnivariateCumulantGeneratingFunction):
+                c = UnivariateSaddlePointApprox(c)
+            elif not isinstance(c, UnivariateSaddlePointApprox):
+                raise TypeError(
+                    "Components should be UnivariateSaddlePointApprox or "
+                    "UnivariateCumulantGeneratingFunction"
+                )
+            comps.append(c)
+        weights = np.asarray(weights, dtype=float).reshape(-1)
+        if weights.shape != (len(comps),):
+            raise ValueError("There should be one weight per component")
+        atoms = {} if atoms is None else {float(a): float(q) for a, q in dict(atoms).items()}
+        masses = np.r_[weights, list(atoms.values())]
+        if masses.size == 0:
+            raise ValueError("A mixture needs at least one component or atom")
+        if not np.all(np.isfinite(masses)) or np.any(masses <= 0):
+            raise ValueError("Weights and atom masses should be positive")
+        if not np.isclose(masses.sum(), 1, rtol=0, atol=1e-8):
+            raise ValueError("Weights and atom masses should sum to one")
+        self.components = comps
+        self.weights = weights
+        self.atoms = atoms
+
+    @classmethod
+    def from_compound(cls, count, severity, p0=None):
+        r"""
+        The compound sum :math:`S=Y_1+\cdots+Y_N`, split at :math:`N=0`:
+        an atom :math:`p_0=P(N=0)` at 0 and the component :math:`S\mid N>0`, see
+        :func:`~spapprox.compound` with ``given_positive=True``. If :math:`p_0=0`, the single
+        component :math:`S`.
+
+        Parameters
+        ----------
+        count, severity : UnivariateCumulantGeneratingFunction
+            The cgfs of :math:`N` and of a single term :math:`Y`.
+        p0 : float, optional
+            :math:`P(N=0)`. By default :math:`\lim_{u\to-\infty}e^{K_N(u)}`.
+
+        Returns
+        -------
+        MixtureSaddlePointApprox
+        """
+        p0 = _count_p0(count) if p0 is None else float(p0)
+        if not 0 <= p0 < 1:
+            raise ValueError(f"P(N = 0) should be in [0, 1), got {p0}")
+        if p0 == 0:
+            return cls([_compound(count, severity)], [1.0])
+        positive = _compound(count, severity, given_positive=True, p0=p0)
+        return cls([positive], [1 - p0], atoms={0.0: p0})
+
+    @classmethod
+    def from_bootstrap_outlier(cls, x, outlier=None, tail_tol=1e-10):
+        r"""
+        The bootstrap distribution of the mean of a sample with one outlier :math:`x_j`, split
+        by the number of times :math:`r` the outlier is resampled (Kuonen, 2001, section 5.2).
+
+        The resample count :math:`f_j^*` of :math:`x_j` is :math:`\text{Binom}(n, 1/n)`. Given
+        :math:`f_j^*=r`, the other :math:`n-r` draws are i.i.d. from the remaining :math:`n-1`
+        points, with empirical cgf :math:`K_{-j}`, so the mean has cgf
+        :math:`K_r(t)=rx_jt/n+(n-r)K_{-j}(t/n)` and
+
+        .. math::
+            P(\bar X^*\le x) = \sum_{r=0}^{n}\binom{n}{r}\frac{(n-1)^{n-r}}{n^n}\hat F_r(x),
+
+        with :math:`\hat F_r` the saddle point approximation of :math:`K_r`. For :math:`r=n`
+        the mean is :math:`x_j`, an atom of mass :math:`n^{-n}`.
+
+        The plain approximation, of :math:`nK(t/n)` with :math:`K` the empirical cgf of the
+        whole sample, is unimodal; with an outlier the bootstrap distribution has a bump for
+        each :math:`r`. Kuonen's rule of thumb: the plain approximation fails when the outlier
+        lies beyond about 3 interquartile ranges from the quartiles. For the Daniels and Young
+        (1991) data the mixture is 10 to 100 times closer to the exact bootstrap cdf.
+
+        Parameters
+        ----------
+        x : array_like
+            The sample, one-dimensional, at least 3 points.
+        outlier : int, optional
+            The index :math:`j` of the outlier. By default the point farthest from the median.
+        tail_tol : float, optional
+            Keep :math:`r` up to the first with :math:`P(f_j^*>r)<` ``tail_tol``, and
+            renormalize the weights. Default ``1e-10``, which keeps all :math:`r` for
+            :math:`n\le10` and about 12 components for any larger :math:`n`; ``0`` keeps all.
+
+        Returns
+        -------
+        MixtureSaddlePointApprox
+            The approximation of the bootstrap distribution of the mean.
+
+        Examples
+        --------
+        >>> import spapprox as spa
+        >>> x = [-0.4621, -0.4608, -0.4492, -0.3830, -0.3109, -0.2282, -0.0896, 0.0927,
+        ...      0.2183, 2.0723]
+        >>> approx = spa.MixtureSaddlePointApprox.from_bootstrap_outlier(x)
+        >>> round(float(approx.cdf(-0.2)), 3)  # exact 0.232, plain approximation 0.208
+        0.232
+
+        See ``examples/example_bootstrap_outlier.py``.
+
+        References
+        ----------
+        [1] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+            with applications in bootstrap and robust inference, EPFL thesis 2449, section 5.2
+        [2] Daniels, Young (1991) - Saddlepoint approximation for the studentized mean, with an
+            application to the bootstrap
+        """
+        x = np.asarray(x, dtype=float)
+        if x.ndim != 1 or x.size < 3:
+            raise ValueError("x should be one-dimensional with at least 3 points")
+        if not np.all(np.isfinite(x)):
+            raise ValueError("x should be finite")
+        n = x.size
+        if outlier is None:
+            j = int(np.argmax(np.abs(x - np.median(x))))
+        else:
+            if isinstance(outlier, bool) or not isinstance(outlier, (int, np.integer)):
+                raise ValueError("outlier should be an integer index")
+            if not -n <= outlier < n:
+                raise ValueError(f"outlier index {outlier} out of range for {n} points")
+            j = int(outlier) % n
+        if not 0 <= tail_tol < 1:
+            raise ValueError("tail_tol should be in [0, 1)")
+        xj, rest = x[j], np.delete(x, j)
+        r = np.arange(n + 1)
+        pmf = sps.binom.pmf(r, n, 1 / n)
+        r_max = n if tail_tol == 0 else int(np.argmax(sps.binom.sf(r, n, 1 / n) < tail_tol))
+        pmf = pmf[: r_max + 1] / pmf[: r_max + 1].sum()
+        K_rest = univariate_empirical(rest)
+        components = [
+            univariate_sample_mean(K_rest, n - k) * ((n - k) / n) + k * xj / n
+            for k in range(min(r_max, n - 1) + 1)
+        ]
+        atoms = {float(xj): float(pmf[n])} if r_max == n else None
+        return cls(components, pmf[: len(components)], atoms=atoms)
+
+    @classmethod
+    def from_gaussian_copula(
+        cls, exposures, pd, loadings, factor_corr=None, nodes=None, prune=1e-14
+    ):
+        r"""
+        The loss :math:`L=\sum_iv_iD_i` of a credit portfolio in the Gaussian copula default
+        model, as a mixture over the systematic factors.
+
+        Obligor :math:`i` defaults when its credit variable
+        :math:`Y_i=\gamma_iZ_i+\sum_mw_{im}X_m` crosses a threshold, with independent standard
+        normal :math:`Z_i` and systematic factors :math:`X\sim N(0,\Omega)`, and
+        :math:`\gamma_i^2=1-w_i^\top\Omega w_i`, so that :math:`Y_i` is standard normal. Given
+        :math:`X=x` the defaults are independent with probabilities
+
+        .. math::
+            p_i(x) = \Phi\Big(\frac{\Phi^{-1}(p_i)+w_i^\top x}{\gamma_i}\Big),
+
+        Kwok and Zheng (2018), (5.14) and (5.35), and the conditional loss is
+        :func:`~spapprox.bernoulli_portfolio`. Averaging over quadrature nodes :math:`x_k` of
+        the factors with weights :math:`p_k`, (5.37), the loss is the mixture of these
+        conditional losses. The VaR and ES contributions of the obligors, (5.40) and (5.42)
+        (Huang et al., 2007), follow from :meth:`var_contributions` and
+        :meth:`es_contributions`, whose tilted means
+        (:func:`~spapprox.bernoulli_portfolio_tilted_mean`) are stored on the mixture as
+        ``tilted_mean``.
+
+        The nodes are a tensor grid of Gauss-Hermite nodes, one rule per factor, transformed
+        to :math:`N(0,\Omega)` by a Cholesky factor. Nodes with a relative weight below
+        ``prune`` are dropped. For more than three factors pass nodes of your own, e.g., quasi
+        Monte Carlo points with equal weights.
+
+        Parameters
+        ----------
+        exposures : array_like
+            The exposures :math:`v_i>0`, shape ``(n,)``.
+        pd : array_like
+            The unconditional default probabilities :math:`p_i\in[0,1]`, shape ``(n,)``.
+        loadings : array_like
+            The factor loadings :math:`w_{im}`, shape ``(n, M)``, or ``(n,)`` for one factor,
+            with :math:`w_i^\top\Omega w_i<1`.
+        factor_corr : array_like, optional
+            The correlation matrix :math:`\Omega` of the factors, shape ``(M, M)``. Default:
+            independent factors.
+        nodes : int or tuple, optional
+            The number of Gauss-Hermite nodes per factor, default 64, 24 and 12 for one, two
+            and three factors; or a pair ``(points, weights)`` of points of the standard
+            normal factors, shape ``(K, M)`` (before the correlation is applied), and positive
+            weights, shape ``(K,)``.
+        prune : float, optional
+            Nodes whose weight is below ``prune`` times the total weight are dropped, and the
+            weights renormalized. Default 1e-14.
+
+        Returns
+        -------
+        MixtureSaddlePointApprox
+            The mixture, with attributes ``tilted_mean`` (one tuple per node),
+            ``factor_nodes`` (the nodes :math:`x_k`, shape ``(K, M)``) and
+            ``conditional_pd`` (the :math:`p_i(x_k)`, shape ``(K, n)``).
+
+        Examples
+        --------
+        Two sectors of ten obligors, each loading on its own factor, the factors correlated:
+
+        >>> import numpy as np
+        >>> import spapprox as spa
+        >>> W = np.kron(np.eye(2), np.full((10, 1), 0.5))
+        >>> approx = spa.MixtureSaddlePointApprox.from_gaussian_copula(
+        ...     np.ones(20), np.full(20, 0.02), W, factor_corr=[[1, 0.3], [0.3, 1]]
+        ... )
+        >>> round(approx.mean, 6)  # sum_i v_i p_i
+        0.4
+        >>> float(approx.ppf(0.99, delta=1))  # exact 3
+        3.0
+
+        See ``examples/example_gaussian_copula.py``.
+
+        References
+        ----------
+        [1] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Sections 5.1.2 and 5.2.3
+
+        [2] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations
+            in the Vasicek portfolio credit loss model. Journal of Computational Finance.
+
+        [3] Li (2000) - On default correlation: a copula function approach. Journal of Fixed
+            Income.
+        """
+        v, p = _bernoulli_portfolio_inputs(exposures, pd)
+        W = np.asarray(loadings, dtype=float)
+        W = W.reshape(-1, 1) if W.ndim == 1 else W
+        if W.ndim != 2 or W.shape[0] != v.size:
+            raise ValueError(f"loadings should have shape ({v.size}, M)")
+        M = W.shape[1]
+        omega = np.eye(M) if factor_corr is None else np.asarray(factor_corr, dtype=float)
+        if omega.shape != (M, M) or not np.allclose(omega, omega.T):
+            raise ValueError(f"factor_corr should be a symmetric matrix of shape ({M}, {M})")
+        if not np.allclose(np.diag(omega), 1):
+            raise ValueError("factor_corr should have a unit diagonal")
+        try:
+            chol = np.linalg.cholesky(omega)
+        except np.linalg.LinAlgError:
+            raise ValueError("factor_corr should be positive definite") from None
+        gamma2 = 1 - np.einsum("im,mk,ik->i", W, omega, W)
+        if not np.all(gamma2 > 0):
+            raise ValueError("The systematic variance w_i' Omega w_i should be below one")
+        if nodes is None:
+            if M > 3:
+                raise ValueError("Pass nodes for more than three factors")
+            nodes = {1: 64, 2: 24, 3: 12}[M]
+        if isinstance(nodes, (int, np.integer)):
+            z, wz = np.polynomial.hermite_e.hermegauss(int(nodes))
+            points = np.array(list(itertools.product(z, repeat=M)))
+            weights = np.prod(list(itertools.product(wz, repeat=M)), axis=1)
+        else:
+            points, weights = (np.asarray(a, dtype=float) for a in nodes)
+            points = points.reshape(-1, 1) if points.ndim == 1 else points
+            if points.shape[1] != M or weights.shape != (points.shape[0],):
+                raise ValueError(f"nodes should be points of shape (K, {M}) and K weights")
+            if not np.all(weights > 0):
+                raise ValueError("The weights of the nodes should be positive")
+        weights = weights / weights.sum()
+        keep = weights > prune
+        points, weights = points[keep], weights[keep] / weights[keep].sum()
+        x = points @ chol.T
+        with np.errstate(divide="ignore"):
+            pz = sps.norm.cdf((sps.norm.ppf(p) + x @ W.T) / np.sqrt(gamma2))
+        mix = cls([bernoulli_portfolio(v, pk) for pk in pz], weights)
+        mix.tilted_mean = [bernoulli_portfolio_tilted_mean(v, pk) for pk in pz]
+        mix.factor_nodes, mix.conditional_pd = x, pz
+        mix._bernoulli_exposures = v
+        # All components share their exposures: solve their saddle points in one go
+        mix._batch_saddle_points = functools.partial(_bernoulli_portfolio_saddle_points, v, pz)
+        mix._seed_supports(_bernoulli_portfolio_support(v, pz))
+        mix._batch_derivatives = functools.partial(_bernoulli_portfolio_derivatives, v, pz)
+        mix._batch_size_biased = lambda keep: (
+            functools.partial(_bernoulli_portfolio_saddle_points, v, pz[keep], size_biased=True),
+            functools.partial(_bernoulli_portfolio_support, v, pz[keep], size_biased=True),
+        )
+        return mix
+
+    def _seed_supports(self, supports):
+        """Store the exact supports ``(lo, hi)`` of the components, for :meth:`_support`."""
+        for c, lo, hi in zip(self.components, *supports):
+            c._mixture_support_cache = (float(lo), float(hi))
+
+    @classmethod
+    def from_vasicek(cls, exposures, pd, rho, nodes=64, prune=1e-14):
+        r"""
+        The loss of a credit portfolio in the Vasicek one-factor model: obligor :math:`i`
+        defaults when :math:`\sqrt{\rho_i}X+\sqrt{1-\rho_i}Z_i<\Phi^{-1}(p_i)`, with asset
+        correlation :math:`\rho_i`. This is :meth:`from_gaussian_copula` with the loadings
+        :math:`\sqrt{\rho_i}`; see there.
+
+        Parameters
+        ----------
+        exposures, pd
+            As for :meth:`from_gaussian_copula`.
+        rho : float or array_like
+            The asset correlations :math:`\rho_i\in[0,1)`, a scalar or shape ``(n,)``.
+        nodes, prune
+            As for :meth:`from_gaussian_copula`.
+
+        Examples
+        --------
+        Kwok and Zheng (2018), Table 5.1:
+
+        >>> import numpy as np
+        >>> import spapprox as spa
+        >>> v = np.repeat([1, 4, 9, 16, 25], 20)
+        >>> approx = spa.MixtureSaddlePointApprox.from_vasicek(v, np.full(100, 0.01), 0.5)
+        >>> float(approx.ppf(0.99, delta=1))  # Kwok and Zheng: 194.47, continuous
+        195.0
+        """
+        v, p = _bernoulli_portfolio_inputs(exposures, pd)
+        rho = np.broadcast_to(np.asarray(rho, dtype=float), v.shape)
+        if not np.all((rho >= 0) & (rho < 1)):
+            raise ValueError("rho should lie in [0, 1)")
+        return cls.from_gaussian_copula(v, p, np.sqrt(rho), nodes=nodes, prune=prune)
+
+    @staticmethod
+    def _support(c):
+        r"""
+        Estimated support ``(lo, hi)`` of a component: :math:`K'(t)` at the ends of the domain,
+        or at :math:`t=\pm10^6/\sigma` where the domain is unbounded. Cached on the component.
+        """
+        if hasattr(c, "_mixture_support_cache"):
+            return c._mixture_support_cache
+        cgf = c.cgf
+        dom = cgf.domain.mul(1 / cgf.scale)
+        sd = float(np.sqrt(cgf.d2K0))
+        ends = []
+        for side, bounds in ((-1, (dom.g, dom.ge)), (1, (dom.l, dom.le))):
+            b = [float(v) for v in bounds if v is not None and np.isfinite(v)]
+            if b:
+                t = max(b) if side < 0 else min(b)
+                t = t - side * 1e-9 * max(1.0, abs(t))
+            else:
+                t = side * 1e6 / sd
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                v = float(cgf.dK(t))
+            ends.append(v if np.isfinite(v) else side * np.inf)
+        if not ends[0] <= float(cgf.dK0) <= ends[1]:
+            ends = [-np.inf, np.inf]  # implausible estimate: evaluate everywhere
+        c._mixture_support_cache = tuple(ends)
+        return c._mixture_support_cache
+
+    def _mix(self, x, method, below, above, **kwargs):
+        """
+        ``sum_i p_i component_i.method(x)``, with ``below``/``above`` (scalars, or callables of
+        the component) outside the support of a component.
+        """
+        flat = x.reshape(-1)
+        total = np.zeros(flat.shape)
+        # The saddle points, warm started across the components; the lattice cdf solves the
+        # saddle point equation at the continuity corrected point
+        offset = 0.0
+        if method == "cdf" and kwargs.get("delta") is not None:
+            offset = _saddle_point_offset("lower", kwargs["delta"], kwargs.get("correction") or 2)
+        saddle_points = self._component_saddle_points(flat + offset)
+        batched = self._batched_cdf(saddle_points, **kwargs) if method == "cdf" else None
+        for k, (p, c, tk) in enumerate(zip(self.weights, self.components, saddle_points)):
+            lo, hi = self._support(c)
+            b = below(c) if callable(below) else below
+            a = above(c) if callable(above) else above
+            # At a bound of the support there is no saddle point: the value is the limit there
+            val = np.where(flat <= lo, b, a).astype(float)
+            inside = (flat >= lo) & (flat <= hi)
+            by_t = inside & np.isfinite(tk)
+            by_x = inside & ~by_t & (flat > lo) & (flat < hi)  # where the solver failed
+            if batched is not None:
+                done = by_t & np.isfinite(batched[k])
+                val[done] = batched[k][done]
+                by_t = by_t & ~done
+            if np.any(by_t):
+                v = getattr(c, method)(t=tk[by_t], **kwargs)
+                val[by_t] = np.asarray(v, dtype=float).reshape(-1)
+            if np.any(by_x):
+                v = getattr(c, method)(x=flat[by_x], **kwargs)
+                val[by_x] = np.asarray(v, dtype=float).reshape(-1)
+            total += p * val
+        return total.reshape(x.shape)
+
+    def _batched_cdf(
+        self, saddle_points, order=1, delta=None, correction=None, derivatives=None, **kwargs
+    ):
+        r"""
+        The Lugannani-Rice cdfs of all components at their saddle points at once, shape
+        ``(components, points)``, for a mixture whose components share their structure, from
+        ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`).
+        It is what each component's ``cdf(t=...)`` computes (also with ``tail="upper"``), the
+        interpolation around
+        :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
+        and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
+        but for all components in one go. ``None`` for other options (e.g.,
+        ``backend="BN"``) or without ``_batch_derivatives``. ``derivatives`` replaces
+        ``_batch_derivatives``, for other cgfs of the same structure, see
+        :meth:`_batched_gordy_parts`.
+        """
+        if derivatives is None:
+            derivatives = getattr(self, "_batch_derivatives", None)
+        if derivatives is None or kwargs.get("backend", "LR") != "LR":
+            return None
+        if set(kwargs) - {"backend", "tail"} or order not in (1, 2):
+            return None
+        tail = kwargs.get("tail", "lower")
+        correction = _check_correction(correction, delta)
+        T = np.asarray(saddle_points, dtype=float)
+        lattice = (delta, correction)
+
+        def lr(t):
+            Kt, X, d2Kt, _, _ = derivatives(t)
+            return _lugannani_rice(X, t, Kt, d2Kt, *lattice, tail)
+
+        def term(t):
+            Kt, X, d2Kt, d3Kt, d4Kt = derivatives(t)
+            return _cdf_order2_term(X, t, Kt, d2Kt, d3Kt, d4Kt, *lattice)
+
+        with np.errstate(all="ignore"):
+            _, _, d2K0, d3K0, _ = (d[:, 0] for d in derivatives(np.zeros((T.shape[0], 1))))
+            rho3 = d3K0 / np.power(d2K0, 3 / 2)
+            UA = UnivariateSaddlePointApprox
+
+            def width(w):  # as UnivariateSaddlePointApprox._singular_width
+                return (w / np.sqrt(d2K0) / np.maximum(1.0, np.abs(rho3)))[:, None]
+
+            # Order 1: the quadratic through t = -h, 0 (the limit), h
+            h = width(UA._cdf_singular_width)
+            limit = rho3 / 6
+            if delta is not None and correction == 1:
+                limit = limit - delta / 2 / np.sqrt(d2K0)
+            limit = (1 / 2 + limit / np.sqrt(2 * np.pi))[:, None]
+            if tail == "upper":
+                limit = 1 - limit
+            fm, fp = (lr(s * h) for s in (-1, 1))
+            quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
+            y = np.where(np.abs(T) < h, quad, lr(T))
+            if order == 2:
+                # the cubic through t = -2h, -h, h, 2h
+                h = width(UA._pe_singular_width)
+                nodes = np.array([-2.0, -1.0, 1.0, 2.0])
+                values = np.concatenate([term(s * h) for s in nodes], axis=1)
+                coef = np.polyfit(nodes, values.T, 3)
+                coef[:, ~np.all(np.isfinite(values), axis=1)] = np.nan
+                s = T / h
+                cubic = ((coef[0][:, None] * s + coef[1][:, None]) * s + coef[2][:, None]) * s
+                cubic = cubic + coef[3][:, None]
+                sign = 1 if tail == "lower" else -1
+                y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
+        return y
+
+    @staticmethod
+    def _out(y, wrapper, fillna):
+        y = np.where(np.isnan(y), fillna, y)
+        return float(y) if y.ndim == 0 else wrapper.wrap(y)
+
+    def pdf(self, x, normalize_pdf=True, fillna=np.nan, **solver_kwargs):
+        r"""
+        Density of the continuous part, :math:`\sum_ip_i\hat f_i(x)`; atoms are left out.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate.
+        normalize_pdf : bool, optional
+            Normalize each component's density, see :meth:`UnivariateSaddlePointApprox.pdf`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' ``pdf``.
+        """
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+        y = self._mix(x, "pdf", 0.0, 0.0, normalize_pdf=normalize_pdf, **solver_kwargs)
+        return self._out(y, wrapper, fillna)
+
+    def cdf(self, x, fillna=np.nan, tail="lower", **kwargs):
+        r"""
+        :math:`\sum_ip_i\hat F_i(x)+\sum_jq_j1_{a_j\le x}`, or for ``tail="upper"`` the
+        survival function :math:`\sum_ip_i\hat S_i(x)+\sum_jq_j1_{a_j>x}`, with
+        :math:`\hat S_i` the components' upper tails, see
+        :meth:`UnivariateSaddlePointApprox.cdf`. Computed directly, without subtracting from
+        one, it keeps its relative accuracy far in the upper tail, where one minus the cdf is
+        lost to rounding below about 1e-16.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate.
+        fillna : float, optional
+            The value to replace NaNs with.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`P(X\leq x)`, or ``"upper"`` for :math:`P(X>x)`.
+        **kwargs
+            Passed on to the components' ``cdf``, e.g., ``backend``, ``order`` or ``delta``.
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+        if tail == "lower":
+            y = self._mix(x, "cdf", 0.0, 1.0, **kwargs)
+        else:
+            y = self._mix(x, "cdf", 1.0, 0.0, tail="upper", **kwargs)
+        for a, q in self.atoms.items():
+            y = y + q * ((x >= a) if tail == "lower" else (x < a))
+        return self._out(y, wrapper, fillna)
+
+    @property
+    def mean(self):
+        """The mean, from the components' cumulants and the atoms."""
+        return float(
+            sum(p * c.cgf.dK0 for p, c in zip(self.weights, self.components))
+            + sum(a * q for a, q in self.atoms.items())
+        )
+
+    @property
+    def variance(self):
+        """The variance, by the law of total variance."""
+        second = sum(
+            p * (c.cgf.d2K0 + c.cgf.dK0**2) for p, c in zip(self.weights, self.components)
+        ) + sum(a**2 * q for a, q in self.atoms.items())
+        return float(second - self.mean**2)
+
+    def ppf(self, q, fillna=np.nan, xtol=1e-10, delta=None, correction=None, **kwargs):
+        r"""
+        Inverse of :meth:`cdf`, by Brent's method on a bracket that is widened from the mean
+        in steps of the standard deviation. Inside the jump of an atom the quantile is the
+        atom.
+
+        With ``delta``, the smallest lattice point :math:`v` with :math:`F(v)\geq q` under the
+        lattice :meth:`cdf`, as :meth:`UnivariateSaddlePointApprox.ppf` does. The lattice is
+        anchored at the smallest finite lower bound of the supports of the components (and
+        the atoms); the search starts from the continuous quantile.
+
+        Parameters
+        ----------
+        q : array_like
+            Probabilities, in :math:`(0, 1)`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        xtol : float, optional
+            Absolute tolerance on the quantile.
+        delta : float, optional
+            Span of a lattice, see above.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``.
+        **kwargs
+            Passed on to :meth:`cdf`.
+        """
+        wrapper = PandasWrapper(q)
+        q = np.asarray(q, dtype=float)
+        if np.any((q <= 0) | (q >= 1)):
+            raise ValueError("q must lie in (0, 1)")
+        if delta is not None:
+            y = self._lattice_ppf(q.reshape(-1), xtol, delta, correction, **kwargs)
+            return self._out(y.reshape(q.shape), wrapper, fillna)
+        if correction is not None:
+            raise ValueError("correction requires delta")
+
+        def F(x):
+            return float(self.cdf(x, **kwargs))
+
+        c, width = self.mean, np.sqrt(max(self.variance, 0.0)) or 1.0
+        y = np.full(q.size, np.nan)
+        for k, qq in enumerate(q.reshape(-1)):
+            a, b, fa, fb = c, c, F(c), F(c)
+            for i in range(64):
+                if fa < qq <= fb:
+                    break
+                if fa >= qq:
+                    a = c - width * 2**i
+                    fa = F(a)
+                if fb < qq:
+                    b = c + width * 2**i
+                    fb = F(b)
+            if not (np.isfinite(fa) and np.isfinite(fb) and fa < qq <= fb):
+                continue
+            if fb == qq:
+                y[k] = b
+            else:
+                y[k] = spo.brentq(lambda x: F(x) - qq, a, b, xtol=xtol)
+        return self._out(y.reshape(q.shape), wrapper, fillna)
+
+    def _lattice_ppf(self, q, xtol, delta, correction, max_steps=100000, **kwargs):
+        """The lattice quantiles of :meth:`ppf` at the 1-d ``q``."""
+        if not delta > 0:
+            raise ValueError("delta must be positive")
+        a = self._lattice_anchor()
+        lattice = {"delta": delta, "correction": correction, **kwargs}
+
+        def F(x):
+            return float(self.cdf(x, **lattice))
+
+        # The continuous quantile only starts the search: a fraction of the span is enough
+        y = np.asarray(self.ppf(q, xtol=max(xtol, delta / 4), **kwargs), dtype=float)
+        out = np.full(q.shape, np.nan)
+        for k, (qq, x) in enumerate(zip(q, y)):
+            if not np.isfinite(x):
+                continue
+            v = a + delta * max(np.ceil((x - a) / delta - 1e-9), 0)
+            for _ in range(max_steps):
+                if F(v) >= qq:
+                    break
+                v += delta
+            for _ in range(max_steps):
+                if v - delta < a - delta / 2 or F(v - delta) < qq:
+                    break
+                v -= delta
+            out[k] = v
+        return out
+
+    def partial_expectation(self, x, tail="lower", fillna=np.nan, **kwargs):
+        r"""
+        :math:`\mathbb{E}[X1_{X\le x}]` (``tail="lower"``) or :math:`\mathbb{E}[X1_{X>x}]`
+        (``tail="upper"``), the components' partial expectations, see
+        :meth:`UnivariateSaddlePointApprox.partial_expectation`, mixed, plus the atoms.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate.
+        tail : str, optional
+            ``"lower"`` (default) or ``"upper"``.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **kwargs
+            Passed on to the components' ``partial_expectation``, e.g., ``backend``.
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+
+        def mean(c):
+            return float(c.cgf.dK0)
+
+        below, above = (0.0, mean) if tail == "lower" else (mean, 0.0)
+        y = self._mix(x, "partial_expectation", below, above, tail=tail, **kwargs)
+        for a, q in self.atoms.items():
+            y = y + a * q * ((x >= a) if tail == "lower" else (x < a))
+        return self._out(y, wrapper, fillna)
+
+    def expected_shortfall(
+        self,
+        q,
+        tail="upper",
+        backend="Martin",
+        order=1,
+        fillna=np.nan,
+        delta=None,
+        correction=None,
+        **kwargs,
+    ):
+        r"""
+        Expected shortfall at level ``q``, with :math:`v=F^{-1}(q)` from :meth:`ppf`. To allow
+        for atoms (Acerbi and Tasche, 2002),
+
+        .. math::
+            \text{ES}_q = \frac{\mathbb{E}[X1_{X>v}] + v(F(v)-q)}{1-q}
+
+        for ``tail="upper"``, and
+        :math:`\text{ES}_q=(\mathbb{E}[X1_{X\le v}]-v(F(v)-q))/q` for ``tail="lower"``. Without
+        an atom at :math:`v`, :math:`F(v)=q` and these are the usual tail means.
+
+        ``backend="Gordy"`` takes the tail mean of a nonnegative loss from the tail
+        probability of its size-biased version :math:`\tilde X`,
+        :math:`\mathbb{E}[X1_{X>x}]=\mu P(\tilde X>x)`, as
+        :meth:`UnivariateSaddlePointApprox.expected_shortfall` does. The size-biased version
+        of the mixture is the mixture of the size-biased components (and atoms), with weights
+        :math:`p_i\mu_i/\mu`. Being a tail probability, it also works for a lattice loss: with
+        ``delta``, :math:`v` is the lattice quantile of :meth:`ppf` and the expected shortfall
+        is the coherent one, Kwok and Zheng (2018), (5.23),
+
+        .. math::
+            \text{ES}_q = \frac{\mu P(\tilde X\geq v)-v\big(q-P(X<v)\big)}{1-q},
+
+        with both probabilities from the lattice :meth:`cdf`. It equals the sum of the
+        coherent contributions of :meth:`es_contributions` with ``q`` and ``delta``.
+
+        Parameters
+        ----------
+        q : array_like
+            The levels, in :math:`(0, 1)`.
+        tail : str, optional
+            ``"upper"`` (default, :math:`X` a loss) or ``"lower"``.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"BW"``, for the partial expectation, see
+            :meth:`UnivariateSaddlePointApprox.partial_expectation`, or ``"Gordy"``, see above.
+        order : int, optional
+            1 (default) or 2, for the quantile and the partial expectation. The second order
+            is often much more accurate in the tail: for compound Poisson-gamma losses with
+            mean count 1, about 0.5% against 3% for the first.
+        fillna : float, optional
+            The value to replace NaNs with.
+        delta : float, optional
+            Span of a lattice loss, only with ``backend="Gordy"``, see above and :meth:`ppf`.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``.
+        **kwargs
+            Passed on to :meth:`ppf` and :meth:`cdf`.
+
+        References
+        ----------
+        [1] Acerbi, Tasche (2002) - On the coherence of expected shortfall
+
+        [2] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.),
+            CreditRisk+ in the Banking Industry.
+
+        [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        if (delta is not None or correction is not None) and backend != "Gordy":
+            raise ValueError("delta and correction require backend='Gordy'")
+        wrapper = PandasWrapper(q)
+        qa = np.asarray(q, dtype=float)
+        if backend == "Gordy":
+            if tail != "upper":
+                raise ValueError("backend='Gordy' requires tail='upper'")
+            y = self._expected_shortfall_gordy(qa, order, delta, correction, **kwargs)
+            return self._out(np.asarray(y), wrapper, fillna)
+        v = np.asarray(self.ppf(qa, order=order, **kwargs), dtype=float)
+        F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
+        pe = self.partial_expectation(v, tail=tail, backend=backend, order=order)
+        pe = np.asarray(pe, dtype=float)
+        if tail == "upper":
+            y = (pe + v * (F - qa)) / (1 - qa)
+        else:
+            y = (pe - v * (F - qa)) / qa
+        return self._out(np.asarray(y), wrapper, fillna)
+
+    def _expected_shortfall_gordy(self, q, order, delta, correction, **kwargs):
+        """The expected shortfall of :meth:`expected_shortfall` with ``backend="Gordy"``."""
+        mu, sb = self.mean, self._size_biased_mixture
+        if delta is None:
+            v = np.asarray(self.ppf(q, order=order, **kwargs), dtype=float)
+            F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
+            upper = mu * np.asarray(sb.cdf(v, order=order, tail="upper", **kwargs), dtype=float)
+            return (upper + v * (F - q)) / (1 - q)
+        lattice = {"delta": delta, "correction": correction, "order": order, **kwargs}
+        v = np.asarray(self.ppf(q, **lattice), dtype=float)
+        below = np.atleast_1d(v - delta)
+        # Below the support P(X < v) = 0 and P(X~ >= v) = 1; the cdfs need not be defined there
+        inside = below >= self._lattice_anchor()
+        F, tail = np.zeros(below.shape), np.ones(below.shape)
+        if np.any(inside):
+            F[inside] = np.asarray(self.cdf(below[inside], **lattice), dtype=float).reshape(-1)
+            sb_sf = sb.cdf(below[inside], tail="upper", **lattice)
+            tail[inside] = np.asarray(sb_sf, dtype=float).reshape(-1)
+        F, tail = F.reshape(v.shape), tail.reshape(v.shape)
+        return (mu * tail - v * (q - F)) / (1 - q)
+
+    @property
+    def _size_biased_mixture(self):
+        r"""
+        The size-biased version of a nonnegative mixture, see :func:`~spapprox.size_biased`:
+        the mixture of the size-biased components and atoms, with weights
+        :math:`p_i\mu_i/\mu`. Components and atoms with mean zero drop out.
+        """
+        if hasattr(self, "_size_biased_mixture_cache"):
+            return self._size_biased_mixture_cache
+        mu = self.mean
+        means = np.array([float(c.cgf.dK0) for c in self.components])
+        if not mu > 0 or np.any(means < 0) or any(a < 0 for a in self.atoms):
+            raise ValueError("backend='Gordy' requires a nonnegative loss with a positive mean")
+        keep = np.flatnonzero(means > 0)
+        sb = MixtureSaddlePointApprox(
+            [self.components[k]._size_biased_approx for k in keep],
+            self.weights[keep] * means[keep] / mu,
+            atoms={a: q * a / mu for a, q in self.atoms.items() if a > 0},
+        )
+        if hasattr(self, "_batch_size_biased"):
+            sb._batch_saddle_points, supports = self._batch_size_biased(keep)
+            sb._seed_supports(supports())
+        self._size_biased_mixture_cache = sb
+        return sb
+
+    def _lattice_anchor(self):
+        """The smallest finite lower bound of the supports of the components and atoms."""
+        bounds = [self._support(c)[0] for c in self.components] + list(self.atoms)
+        bounds = [b for b in bounds if np.isfinite(b)]
+        if not bounds:
+            raise ValueError("A lattice needs a component or atom with a finite lower bound")
+        return min(bounds)
+
+    def _component_saddle_points(self, points, **solver_kwargs):
+        r"""
+        The saddle points of every component at ``points`` (1-d), NaN outside its support.
+
+        Far from its mean a component's root search from :math:`t=0` can take seconds, e.g., at
+        the outer nodes of a factor. The saddle point moves smoothly with the component,
+        though: so the components are solved in the order of their means, from the one closest
+        to the points outwards, each search starting at the saddle point of its neighbour.
+        """
+        if hasattr(self, "_batch_saddle_points") and not solver_kwargs:
+            return self._batched_component_saddle_points(points)
+        means = np.array([float(c.cgf.dK0) for c in self.components])
+        rank = np.argsort(means)
+        start = int(np.argmin(np.abs(means[rank] - np.median(points))))
+        ts = [None] * len(self.components)
+        for path in (rank[start:], rank[: start + 1][::-1]):
+            prev = None
+            for k in path:
+                c = self.components[k]
+                if ts[k] is None:
+                    lo, hi = self._support(c)
+                    t = np.full(points.shape, np.nan)
+                    inside = (points > lo) & (points < hi)
+                    if np.any(inside):
+                        t0 = None if prev is None else np.nan_to_num(prev[inside])
+                        t[inside] = np.asarray(
+                            c._dK_inv(points[inside], t0=t0, **solver_kwargs), dtype=float
+                        ).reshape(-1)
+                    ts[k] = t
+                prev = ts[k]
+        return ts
+
+    def _batched_component_saddle_points(self, points):
+        r"""
+        :meth:`_component_saddle_points` from the batched solver ``_batch_saddle_points`` of a
+        mixture whose components share their structure, e.g., the Bernoulli portfolios of
+        :meth:`from_gaussian_copula`. Points it leaves unsolved inside the support of a
+        component go to that component's own solver.
+        """
+        with np.errstate(all="ignore"):
+            T = np.asarray(self._batch_saddle_points(points), dtype=float)
+        ts = []
+        for c, t in zip(self.components, T):
+            lo, hi = self._support(c)
+            inside = (points > lo) & (points < hi)
+            t = np.where(inside, t, np.nan)
+            missing = inside & np.isnan(t)
+            if np.any(missing):
+                t[missing] = np.asarray(c._dK_inv(points[missing]), dtype=float).reshape(-1)
+            ts.append(t)
+        return ts
+
+    def _batched_gordy_parts(self, xs, order, delta, correction, max_entries=4_000_000):
+        r"""
+        The parts of :meth:`es_contributions` with ``backend="Gordy"`` for all components at
+        once, for the Bernoulli portfolios of :meth:`from_gaussian_copula`: the tail
+        probabilities :math:`P_k(L\geq x)`, shape ``(components, points)``, the tail
+        expectations :math:`\mathbb{E}_k[v_iD_i1_{L\geq x}]=v_ip_{ki}\tilde P_{ki}(L\geq x)`,
+        shape ``(components, points, obligors)``, and where all of these came out, shape
+        ``(components, points)`` (elsewhere the caller takes the component's own path).
+        ``None`` for other mixtures.
+
+        Under the measure tilted by :math:`v_iD_i`, obligor :math:`i` defaults for sure and the
+        others as before, so :math:`\tilde P_{ki}` is the tail of the Bernoulli portfolio
+        with :math:`p_{ki}` set to 1. All these portfolios share their exposures, so their
+        saddle points and Lugannani-Rice tails come from the batched solver and
+        :meth:`_batched_cdf`, in blocks of at most ``max_entries`` default probabilities.
+        This is what the components' ``_es_contributions_gordy`` computes, one solve per
+        component and obligor, except that the fourth derivative is exact here (for
+        ``order=2``).
+        """
+        v = getattr(self, "_bernoulli_exposures", None)
+        if v is None:
+            return None
+        pz = self.conditional_pd
+        nk, n = pz.shape
+        lattice = {"order": order, "tail": "upper"}
+        if delta is not None:
+            lattice.update(delta=delta, correction=correction)
+        below = xs - delta if delta is not None else xs
+        shift = 0.0 if delta is None else (delta if correction == 1 else delta / 2)
+        points = below + shift
+
+        def tails(pd):  # P(L >= x) of the portfolios with default probabilities pd
+            lo = _bernoulli_portfolio_support(v, pd)[0]
+            with np.errstate(all="ignore"):
+                T = _bernoulli_portfolio_saddle_points(v, pd, points)
+                derivatives = functools.partial(_bernoulli_portfolio_derivatives, v, pd)
+                y = self._batched_cdf(T, derivatives=derivatives, **lattice)
+            # Below the support the tail is 1; points the solver left unsolved stay NaN
+            return np.where(below[None, :] < lo[:, None], 1.0, y)
+
+        p = tails(pz)
+        num = np.empty((nk, xs.size, n))
+        block = max(1, max_entries // max(1, nk * n))
+        for start in range(0, n, block):
+            obligors = np.arange(start, min(n, start + block))
+            pd = np.repeat(pz[None], obligors.size, axis=0)
+            pd[np.arange(obligors.size), :, obligors] = 1.0
+            sb = tails(pd.reshape(-1, n)).reshape(obligors.size, nk, xs.size)
+            num[:, :, obligors] = np.moveaxis(sb, 0, -1)
+        num *= (v * pz)[:, None, :]
+        return p, num, np.isfinite(p) & np.all(np.isfinite(num), axis=-1)
+
+    def _check_contribution_inputs(self, tilted_mean, needed):
+        """Validate the per-component tilted means of the contributions; no atoms allowed."""
+        if self.atoms:
+            raise ValueError("Contributions need a mixture without atoms")
+        if tilted_mean is None:
+            tilted_mean = getattr(self, "tilted_mean", None)
+        if tilted_mean is None or len(tilted_mean) != len(self.components):
+            raise ValueError("tilted_mean should hold one sequence per component")
+        return [_check_tilted_mean(tm, needed) for tm in tilted_mean]
+
+    def var_contributions(
+        self,
+        x,
+        tilted_mean=None,
+        order=1,
+        normalize_pdf=False,
+        delta=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the VaR contributions :math:`\mathbb{E}[Y_j\mid X=x]`
+        in a mixture, e.g., a conditionally independent model averaged over its factor.
+
+        With component densities :math:`\hat f_k` and contributions
+        :math:`\hat c_{jk}(x)=\mathbb{E}_k[Y_j\mid X=x]` from
+        :meth:`UnivariateSaddlePointApprox.var_contributions`, each at its own saddle point,
+
+        .. math::
+            \mathbb{E}[Y_j\mid X=x]
+            = \frac{\sum_kp_k\hat f_k(x)\hat c_{jk}(x)}{\sum_kp_k\hat f_k(x)}.
+
+        In the Vasicek model, given the factor :math:`Z=z` the obligors default independently,
+        so the conditional loss has an affordable cumulant generating function and tilted
+        means; with Gauss-Hermite nodes :math:`z_k` and weights :math:`p_k` the mixture is the
+        loss, and the contributions average numerator and density over the factor (Huang et
+        al., 2007). See ``examples/example_credit_portfolio_es.py``.
+
+        Parameters
+        ----------
+        x : array_like
+            Values of :math:`X`, e.g., its value at risk.
+        tilted_mean : sequence, optional
+            One sequence of callables per component: the tilted means :math:`g_{jk}(s)` of
+            :math:`Y_j` under component :math:`k`, and their derivatives, as for
+            :meth:`UnivariateSaddlePointApprox.var_contributions`. Default: the attribute
+            ``tilted_mean`` of the mixture, as set by :meth:`from_gaussian_copula`.
+        order : int, optional
+            1 (default) or 2, for the contributions and the densities.
+        normalize_pdf : bool, optional
+            Normalize the component densities, see :meth:`UnivariateSaddlePointApprox.pdf`.
+            Default ``False``: normalizing integrates every density, which is slow and fails
+            for some lattice components.
+        delta : float, optional
+            Span of a lattice :math:`X`: the densities become probabilities.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' saddle point solvers.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x``, ``(n, m)`` for ``n`` points, a DataFrame with
+            the index of ``x`` if that is a pandas Series.
+
+        References
+        ----------
+        [1] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations
+            in the Vasicek portfolio credit loss model. Journal of Computational Finance.
+
+        [2] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
+        """
+        _check_order(order)
+        tilted = self._check_contribution_inputs(tilted_mean, order + 1)
+        xs = np.atleast_1d(np.asarray(x, dtype=float))
+        c = self._var_contributions(xs, tilted, order, normalize_pdf, delta, **solver_kwargs)
+        return _contributions_output(c, x, fillna)
+
+    def _var_contributions(self, xs, tilted, order, normalize_pdf, delta, **solver_kwargs):
+        """:meth:`var_contributions` at the 1-d ``xs``, shape ``(n, m)``; inputs validated."""
+        num, den = 0.0, np.zeros(xs.shape)
+        saddle_points = self._component_saddle_points(xs, **solver_kwargs)
+        for w, c, tm, tk in zip(self.weights, self.components, tilted, saddle_points):
+            inside = ~np.isnan(tk)  # the density vanishes outside the support
+            if not np.any(inside):
+                continue
+            t = tk[inside]
+            f = np.asarray(
+                c.pdf(t=t, normalize_pdf=normalize_pdf, delta=delta, order=order), dtype=float
+            ).reshape(-1)
+            g = c._var_contributions(t, tm, order)
+            part = np.zeros((xs.size, g.shape[1]))
+            part[inside] = w * f[:, None] * g
+            num = num + part
+            den[inside] += w * f
+        if np.isscalar(num):
+            raise ValueError("x lies outside the support of every component")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return num / den[:, None]
+
+    def es_contributions(
+        self,
+        x=None,
+        tilted_mean=None,
+        tail="upper",
+        order=1,
+        backend="Martin",
+        delta=None,
+        correction=None,
+        q=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall contributions
+        :math:`\mathbb{E}[Y_j\mid X\geq x]` in a mixture, e.g., a conditionally independent
+        model averaged over its factor.
+
+        With the components' tail probabilities :math:`\hat P_k(X\geq x)` and tail
+        expectations :math:`\hat E_k[Y_j1_{X\geq x}]`, as in
+        :meth:`UnivariateSaddlePointApprox.es_contributions` (both backends, lattice or not),
+
+        .. math::
+            \mathbb{E}[Y_j\mid X\geq x]
+            = \frac{\sum_kp_k\hat E_k[Y_j1_{X\geq x}]}{\sum_kp_k\hat P_k(X\geq x)},
+
+        and likewise for the lower tail. Below the support of a component its upper tail
+        probability is 1 and its tail expectation the mean :math:`g_{jk}(0)`; above, both are 0.
+        If the tilted means of each component add up to its :math:`K'`, the contributions add
+        up to :math:`\mathbb{E}[X\mid X\geq x]` with the Martin backend.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or q must be provided)
+            Values of :math:`X`, e.g., its value at risk; lattice points for a lattice.
+        tilted_mean : sequence, optional
+            One sequence of callables per component, see :meth:`var_contributions`.
+        tail, order, backend, delta, correction
+            See :meth:`UnivariateSaddlePointApprox.es_contributions`.
+        q : array_like, optional
+            Levels of the expected shortfall instead of ``x``: the contributions at the value
+            at risk :math:`v` of :meth:`ppf`. With ``delta``, :math:`v` is the lattice value at
+            risk and the contributions are those to the coherent expected shortfall, which
+            splits the atom at :math:`v`, see
+            :meth:`UnivariateSaddlePointApprox.es_contributions`:
+            :math:`(\mathbb{E}[Y_j1_{X\geq v}]-\mathbb{E}[Y_j\mid X=v](q-P(X<v)))/(1-q)`, with
+            the mixture VaR contributions of :meth:`var_contributions`.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the components' saddle point solvers.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x`` or ``q``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``q``) if that is a pandas Series.
+
+        References
+        ----------
+        [1] Huang, Oosterlee, van der Weide (2007) - Higher-order saddlepoint approximations
+            in the Vasicek portfolio credit loss model. Journal of Computational Finance.
+
+        [2] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858.
+        """
+        if (x is None) == (q is None):
+            raise ValueError("exactly one of x and q must be provided")
+        _check_order(order)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend not in ("Martin", "Gordy"):
+            raise ValueError("backend must be either 'Martin' or 'Gordy'")
+        if backend == "Gordy" and tail != "upper":
+            raise ValueError("backend='Gordy' requires tail='upper'")
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        tilted = self._check_contribution_inputs(
+            tilted_mean, 3 if backend == "Gordy" else order + 1
+        )
+        given = x
+        if q is not None:
+            given = q
+            levels = np.atleast_1d(np.asarray(q, dtype=float))
+            lattice = {} if delta is None else {"delta": delta, "correction": correction}
+            x = np.asarray(self.ppf(levels, order=order, **lattice), dtype=float)
+        xs = np.atleast_1d(np.asarray(x, dtype=float))
+        offset = _saddle_point_offset(tail, delta, correction)
+        saddle_points = self._component_saddle_points(xs + offset, **solver_kwargs)
+        batched = None
+        if backend == "Gordy" and tilted_mean is None and not solver_kwargs:
+            batched = self._batched_gordy_parts(xs, order, delta, correction)
+        parts, masses = [], []
+        for k, (w, c, tm, tk) in enumerate(
+            zip(self.weights, self.components, tilted, saddle_points)
+        ):
+            lo, hi = self._support(c)
+            mu = np.asarray(tm[0](np.zeros(1)), dtype=float)[0]
+            below = (xs <= lo) if delta is not None else (xs < lo)
+            above = xs > hi if delta is not None else xs >= hi
+            inside = ~below & ~above
+            # Outside the support the tail is all or nothing
+            all_in = below if tail == "upper" else above
+            p = all_in.astype(float)
+            part = all_in[:, None] * mu[None, :]
+            rest = inside
+            if batched is not None:
+                # The batched values where they came out, the component's own path elsewhere
+                good = inside & batched[2][k]
+                p[good], part[good] = batched[0][k][good], batched[1][k][good]
+                rest = inside & ~good
+            if np.any(rest):
+                args = (tm, tail, order, backend, delta, correction)
+                tin = tk[rest]
+                tin = None if np.any(np.isnan(tin)) else tin  # e.g. a shifted point outside
+                _, pk, nk = c._tail_parts(xs[rest], tin, *args, **solver_kwargs)
+                p[rest] = np.asarray(pk, dtype=float).reshape(-1)
+                part[rest] = nk
+            parts.append(w * part)
+            masses.append(w * p)
+        den = np.sum(masses, axis=0)
+        num = 0.0
+        for part, mass in zip(parts, masses):
+            # A component without tail mass, e.g., a far node of the factor, adds nothing;
+            # there its root searches may fail
+            negligible = (mass <= 1e-14 * den)[:, None] & np.isnan(part)
+            num = num + np.where(negligible, 0.0, part)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if q is None or delta is None:
+                c = num / den[:, None]
+            else:
+                # The coherent contributions: split the atom at the value at risk
+                g = self._var_contributions(xs, tilted, order, False, delta, **solver_kwargs)
+                lv, P = levels[:, None], den[:, None]
+                if tail == "upper":
+                    c = (num - g * (lv - (1 - P))) / (1 - lv)
+                else:
+                    c = (num - g * (P - lv)) / lv
+        return _contributions_output(c, given, fillna)
+
+
+class MultivariateMixtureSaddlePointApprox:
+    r"""
+    Saddle point approximation of a finite mixture of random vectors, by mixing the joint
+    approximations of the components. The multivariate version of
+    :class:`MixtureSaddlePointApprox`.
+
+    In component :math:`i`, some coordinates :math:`D_i` can be fixed at known values
+    :math:`v_i`, and the others, :math:`C_i`, are a random vector with a joint saddle point
+    approximation:
+
+    .. math::
+        P(X\le x) = \sum_ip_i 1\{v_i\le x_{D_i}\}\hat F_i(x_{C_i})
+        + \sum_jq_j1\{a_j\le x\},
+
+    with point masses (atoms) :math:`q_j` at the points :math:`a_j`, where all coordinates are
+    fixed.
+
+    The main use is a vector of compound sums :math:`S_j=Y_{j1}+\cdots+Y_{jN_j}`, e.g., the
+    losses of several lines of business. With few expected claims, :math:`S_j=0` has a
+    positive probability, which the joint approximation of :func:`~spapprox.compound` smears
+    out. :meth:`from_compound` splits by the set of lines that have claims.
+
+    Only ``x`` is accepted, not the saddle point ``t``: every component has its own.
+
+    Parameters
+    ----------
+    components : sequence
+        Components, each a :class:`MultivariateSaddlePointApprox` or a
+        :class:`~spapprox.MultivariateCumulantGeneratingFunction`, which is wrapped in one
+        (in a :class:`BivariateSaddlePointApprox` for two dimensions). A component with one
+        coordinate that is not fixed is univariate.
+    weights : array_like
+        Their probabilities :math:`p_i`, positive.
+    atoms : dict, optional
+        Point masses ``{a_j: q_j}``, with the points as tuples. Weights and atom masses sum to
+        one.
+    fixed : sequence of dict, optional
+        For every component the fixed coordinates, ``{index: value}``; the component describes
+        the other coordinates, in increasing order. By default no coordinate is fixed.
+
+    Examples
+    --------
+    Two regimes for a pair of returns:
+
+    >>> import spapprox as spa
+    >>> calm = spa.multivariate_norm(loc=[1.0, 1.0], scale=[1.0, 1.0])
+    >>> crisis = spa.multivariate_norm(loc=[-4.0, -4.0], scale=[3.0, 3.0])
+    >>> approx = spa.MultivariateMixtureSaddlePointApprox([calm, crisis], [0.8, 0.2])
+    >>> round(approx.cdf([-2.0, -2.0]), 4)  # exact 0.1118
+    0.1118
+
+    Two lines of business with on average 0.5 common claims, 1 of the first line only and 0.7
+    of the second line only:
+
+    >>> approx = spa.MultivariateMixtureSaddlePointApprox.from_compound(
+    ...     spa.bivariate_poisson(mu=[0.5, 1, 0.7]), [spa.gamma(a=2), spa.exponential(scale=3)]
+    ... )
+    >>> round(approx.cdf([0, 0]), 4)  # no claims at all, exp(-2.2)
+    0.1108
+    >>> round(approx[0].cdf(0), 4)  # no claims in the first line, exp(-1.5)
+    0.2231
+
+    See ``examples/example_lines_of_business_atoms.py``.
+    """
+
+    def __init__(self, components, weights, atoms=None, fixed=None):
+        components = list(components)
+        fixed = [{} for _ in components] if fixed is None else [dict(f) for f in fixed]
+        if len(fixed) != len(components):
+            raise ValueError("There should be one dict of fixed coordinates per component")
+        atoms = {} if atoms is None else dict(atoms)
+        atoms = {tuple(float(v) for v in np.ravel(a)): float(q) for a, q in atoms.items()}
+        weights = np.asarray(weights, dtype=float).reshape(-1)
+        if weights.shape != (len(components),):
+            raise ValueError("There should be one weight per component")
+        masses = np.r_[weights, list(atoms.values())]
+        if masses.size == 0:
+            raise ValueError("A mixture needs at least one component or atom")
+        if not np.all(np.isfinite(masses)) or np.any(masses <= 0):
+            raise ValueError("Weights and atom masses should be positive")
+        if not np.isclose(masses.sum(), 1, rtol=0, atol=1e-8):
+            raise ValueError("Weights and atom masses should sum to one")
+        components = [self._as_approx(c) for c in components]
+        dims = {c.dim + len(f) for c, f in zip(components, fixed)} | {len(a) for a in atoms}
+        if len(dims) > 1:
+            raise ValueError(f"Components and atoms should have the same dimension, got {dims}")
+        self._dim = dims.pop()
+        if self._dim < 2:
+            raise ValueError("Use MixtureSaddlePointApprox for one dimension")
+        for f in fixed:
+            if not all(isinstance(i, (int, np.integer)) and 0 <= i < self._dim for i in f):
+                raise ValueError(f"Fixed coordinates should lie in 0, ..., {self._dim - 1}")
+        self.components = components
+        self.weights = weights
+        self.atoms = atoms
+        self.fixed = [{int(i): float(f[i]) for i in sorted(f)} for f in fixed]
+
+    @staticmethod
+    def _as_approx(c):
+        """Wrap a cgf in the approximation class of its dimension."""
+        if isinstance(c, (UnivariateSaddlePointApprox, MultivariateSaddlePointApprox)):
+            return c
+        if isinstance(c, UnivariateCumulantGeneratingFunction):
+            return UnivariateSaddlePointApprox(c)
+        if isinstance(c, MultivariateCumulantGeneratingFunction):
+            if c.dim == 1:
+                return UnivariateSaddlePointApprox(c[0])
+            return (BivariateSaddlePointApprox if c.dim == 2 else MultivariateSaddlePointApprox)(c)
+        raise TypeError("Components should be saddle point approximations or cgfs")
+
+    @classmethod
+    def from_compound(cls, count, severity, prune=1e-10):
+        r"""
+        The vector of compound sums of :func:`~spapprox.compound`, with its atoms split off.
+
+        * *Vector count*, one severity per line, :math:`S_j=\sum_{k\le N_j}Y_{jk}`: one
+          component for every set :math:`A` of lines that can have claims while the others
+          have none, with weight :math:`P(N_A>0,N_{A^c}=0)`. There :math:`S_j=0` for
+          :math:`j\notin A`, and :math:`S_A` has the joint cgf of the compound sum with the
+          count :math:`N_A\mid N_A>0,N_{A^c}=0`. The moment generating function of that count
+          follows by inclusion-exclusion over the limits :math:`u_j\to-\infty` of
+          :math:`K_N(u)`, which leave only :math:`N_j=0`:
+
+          .. math::
+              E\big[e^{\langle u,N_A\rangle}1\{N_A>0,N_{A^c}=0\}\big]
+              = \sum_{B\subseteq A}(-1)^{|A\setminus B|}e^{K_N(u_B,-\infty)}.
+
+          There are up to :math:`2^d-1` components for :math:`d` lines, with up to :math:`2^d`
+          terms each, so this is meant for a few lines.
+        * *Univariate count*, vector severity, :math:`S=\sum_{k\le N}Y_k`: an atom
+          :math:`P(N=0)` at the origin and the component :math:`S\mid N>0`.
+
+        The severities should have no atom at zero themselves.
+
+        Parameters
+        ----------
+        count : MultivariateCumulantGeneratingFunction or UnivariateCumulantGeneratingFunction
+            The cgf of the count(s), with values in :math:`\{0,1,\ldots\}`.
+        severity : list or MultivariateCumulantGeneratingFunction
+            One univariate severity per line for a vector count, or the cgf of a random vector
+            for a univariate count.
+        prune : float, optional
+            Sets of lines (and the atom at the origin) with a probability up to ``prune`` are
+            left out, and the weights scaled to sum to one. Default 1e-10.
+
+        Returns
+        -------
+        MultivariateMixtureSaddlePointApprox
+        """
+        if not 0 <= prune < 1:
+            raise ValueError("prune should be in [0, 1)")
+        if isinstance(count, UnivariateCumulantGeneratingFunction):
+            if not isinstance(severity, MultivariateCumulantGeneratingFunction):
+                raise TypeError("With a univariate count, the severity should be multivariate")
+            p0 = _count_p0(count)
+            if p0 <= prune:
+                return cls([_compound(count, severity)], [1.0])
+            positive = _compound(count, severity, given_positive=True, p0=p0)
+            return cls([positive], [1 - p0], atoms={(0.0,) * severity.dim: p0})
+        _compound(count, severity)  # validates the input
+        d = count.dim
+        p0, cells = _count_cells(count, prune=prune)
+        components, weights, fixed = [], [], []
+        for A, p, cgf in cells:
+            y = [severity[j] for j in A]
+            components.append(_compound(cgf, y[0] if len(A) == 1 else y))
+            weights.append(p)
+            fixed.append({j: 0.0 for j in range(d) if j not in A})
+        return cls(components, weights, atoms={(0.0,) * d: p0} if p0 > 0 else None, fixed=fixed)
+
+    @property
+    def dim(self):
+        """The dimension of the random vector."""
+        return self._dim
+
+    def _free(self, k):
+        """The coordinates that component ``k`` describes, those that are not fixed."""
+        return [j for j in range(self._dim) if j not in self.fixed[k]]
+
+    def _points(self, x):
+        """``x`` as an array of shape ``(n, dim)``, and the shape of the output."""
+        x = np.asarray(x, dtype=float)
+        if x.ndim == 0 or x.shape[-1] != self._dim:
+            raise ValueError(f"The last axis of x should have length {self._dim}")
+        return x.reshape(-1, self._dim), x.shape[:-1]
+
+    @staticmethod
+    def _out(y, shape, x, fillna):
+        """Reshape the values at the points ``x``, as a Series for a DataFrame ``x``."""
+        y = np.where(np.isnan(y), fillna, y).reshape(shape)
+        if y.ndim == 0:
+            return float(y)
+        return pd.Series(y, index=x.index) if isinstance(x, pd.DataFrame) else y
+
+    @staticmethod
+    def _supports(c):
+        """
+        Estimated supports ``(lo, hi)`` of the coordinates of a component, two arrays, see
+        :meth:`MixtureSaddlePointApprox._support`.
+        """
+        marginals = [c] if c.dim == 1 else [c[j] for j in range(c.dim)]
+        return np.array([MixtureSaddlePointApprox._support(m) for m in marginals]).T
+
+    def pdf(self, x, normalize_pdf=True, fillna=np.nan, **kwargs):
+        r"""
+        Density of the part of the distribution without fixed coordinates,
+        :math:`\sum_ip_i\hat f_i(x)` over the components with :math:`D_i=\emptyset`. The other
+        components and the atoms have no joint density; use :attr:`components` and
+        :attr:`fixed` for the densities on the faces where some coordinates are fixed.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate; the last axis indexes the coordinates.
+        normalize_pdf : bool, optional
+            Normalize each component's density by numerical integration, see
+            :meth:`MultivariateSaddlePointApprox.pdf`. Slow the first time.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **kwargs
+            Passed on to the components' ``pdf``, e.g., ``order``.
+        """
+        pts, shape = self._points(x)
+        y = np.zeros(len(pts))
+        for p, c, f in zip(self.weights, self.components, self.fixed):
+            if f:
+                continue
+            lo, hi = self._supports(c)
+            inside = ~np.any((pts <= lo) | (pts >= hi), axis=1)  # also NaN points
+            if np.any(inside):
+                val = c.pdf(x=pts[inside], normalize_pdf=normalize_pdf, **kwargs)
+                y[inside] += p * np.asarray(val, dtype=float).reshape(-1)
+        return self._out(y, shape, x, fillna)
+
+    def cdf(
+        self, x, fillna=np.nan, backend=None, delta=None, tail="lower", order=1, **solver_kwargs
+    ):
+        r"""
+        The joint cdf :math:`P(X\le x)`, see the class docstring, or the upper orthant
+        probability :math:`P(X\ge x)` for ``tail="upper"``.
+
+        A coordinate of :math:`x` above the support of a component does not restrict it, so
+        that the joint cdf of the other coordinates is used there; below the support the
+        component contributes nothing. Infinite coordinates are allowed.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate; the last axis indexes the coordinates.
+        fillna : float, optional
+            The value to replace NaNs with.
+        backend : str, optional
+            Backend for the components in two or more dimensions, see
+            :meth:`MultivariateSaddlePointApprox.cdf` and
+            :meth:`BivariateSaddlePointApprox.cdf`. Default: theirs, ``"KL"`` in two dimensions
+            and ``"Kolassa"`` in more. Univariate components use Lugannani-Rice.
+        delta : float or array_like, optional
+            Spans of the lattices on which the coordinates lie, see
+            :meth:`MultivariateSaddlePointApprox.cdf`.
+        tail : str, optional
+            ``"lower"`` (default) or ``"upper"``.
+        order : int, optional
+            1 (default), or 2 for the second-order approximations, for which components in two
+            or more dimensions need ``backend="Kolassa"``.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        pts, shape = self._points(x)
+        delta = _parse_delta(delta, self._dim)
+        delta = np.zeros(self._dim) if delta is None else delta
+        kwargs = {"tail": tail, "order": order, **solver_kwargs}
+        y = np.zeros(len(pts))
+
+        def holds(v, pts):  # whether the point v lies in the orthants
+            return np.all(v <= pts if tail == "lower" else v >= pts, axis=-1)
+
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            free = self._free(k)
+            active = holds(list(f.values()), pts[:, list(f)])
+            y[active] += p * self._component_cdf(
+                c, pts[np.ix_(active, free)], delta[free], backend, **kwargs
+            )
+        for a, q in self.atoms.items():
+            y += q * holds(a, pts)
+        y[np.any(np.isnan(pts), axis=1)] = np.nan
+        return self._out(y, shape, x, fillna)
+
+    def _component_cdf(self, c, x, delta, backend, tail, **kwargs):
+        """The orthant probabilities of one component at the points ``x``, shape ``(n, dim)``."""
+        lo, hi = self._supports(c)
+        # Between the lattice points, where the saddle point is
+        mid = x + delta / 2 if tail == "lower" else x - delta / 2
+        below, above = mid <= lo, mid >= hi
+        empty, unrestricted = (below, above) if tail == "lower" else (above, below)
+        y = np.where(np.any(np.isnan(x), axis=1), np.nan, 1.0)
+        y[np.any(empty, axis=1)] = 0.0
+        for pattern in itertools.product([False, True], repeat=c.dim):
+            idx = [j for j, skip in enumerate(pattern) if not skip]
+            rows = (y == 1.0) & np.all(unrestricted == np.array(pattern), axis=1)
+            if not idx or not np.any(rows):
+                continue
+            xs, dl = x[np.ix_(rows, idx)], delta[idx]
+            if len(idx) == 1:
+                m = c if c.dim == 1 else c[idx[0]]
+                d = float(dl[0]) or None
+                # The univariate upper tail is P(X > x), not P(X >= x)
+                xs = xs[:, 0] - (dl[0] if tail == "upper" else 0.0)
+                val = m.cdf(x=xs, delta=d, tail=tail, **kwargs)
+            else:
+                m = c if len(idx) == c.dim else c[idx]
+                d = dl if np.any(dl > 0) else None
+                val = m.cdf(x=xs, delta=d, tail=tail, backend=backend, **kwargs)
+            y[rows] = np.asarray(val, dtype=float).reshape(-1)
+        return y
+
+    @property
+    def mean(self):
+        """The mean vector, from the components' cumulants, the fixed values and the atoms."""
+        return self._moments()[0]
+
+    @property
+    def cov(self):
+        """The covariance matrix, by the law of total covariance."""
+        return self._moments()[1]
+
+    def _moments(self):
+        """Mean vector and covariance matrix."""
+        d = self._dim
+        parts = [(q, np.array(a), np.zeros((d, d))) for a, q in self.atoms.items()]
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            free = self._free(k)
+            m, V = np.zeros(d), np.zeros((d, d))
+            m[list(f)] = list(f.values())
+            m[free] = c.cgf.dK0
+            V[np.ix_(free, free)] = c.cgf.d2K0
+            parts.append((p, m, V))
+        mean = sum(p * m for p, m, _ in parts)
+        cov = sum(p * (V + np.outer(m - mean, m - mean)) for p, m, V in parts)
+        return mean, cov
+
+    def __getitem__(self, item):
+        r"""
+        Marginal distribution of one or more coordinates, as the mixture of the marginals of
+        the components. A component whose selected coordinates are all fixed becomes an atom.
+
+        Parameters
+        ----------
+        item : int, list, tuple or slice
+            An integer gives a :class:`MixtureSaddlePointApprox`, with, e.g.,
+            ``expected_shortfall`` and ``ppf``. A list, tuple or slice of at least two
+            coordinates gives a :class:`MultivariateMixtureSaddlePointApprox`.
+        """
+        if isinstance(item, slice):
+            item = list(range(self._dim))[item]
+        single = not isinstance(item, (list, tuple, np.ndarray))
+        idx = []
+        for i in [item] if single else item:
+            i = operator.index(i)
+            if not -self._dim <= i < self._dim:
+                raise IndexError(f"Index {i} out of bounds for dimension {self._dim}")
+            idx.append(i % self._dim)
+        if len(set(idx)) != len(idx):
+            raise IndexError("Indices must be unique")
+        if not single and len(idx) < 2:
+            raise IndexError("Select at least two coordinates, or one with an integer")
+        atoms = {}
+        for a, q in self.atoms.items():
+            key = tuple(a[i] for i in idx)
+            atoms[key] = atoms.get(key, 0.0) + q
+        components, weights, fixed = [], [], []
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            free = self._free(k)
+            sel = [free.index(i) for i in idx if i not in f]
+            if not sel:
+                key = tuple(f[i] for i in idx)
+                atoms[key] = atoms.get(key, 0.0) + p
+                continue
+            if c.dim > 1 and sel != list(range(c.dim)):
+                c = c[sel[0]] if len(sel) == 1 else c[sel]
+            components.append(c)
+            weights.append(p)
+            fixed.append({n: f[i] for n, i in enumerate(idx) if i in f})
+        if single:
+            return MixtureSaddlePointApprox(
+                components, weights, atoms={a: q for (a,), q in atoms.items()}
+            )
+        return type(self)(components, weights, atoms=atoms, fixed=fixed)
+
+    def ldot(self, w):
+        r"""
+        The distribution of a portfolio :math:`w^\top X`, as a :class:`MixtureSaddlePointApprox`
+        of the approximations of :math:`w^\top X` in each component. E.g., ``ldot([1, 1])`` is
+        the total loss of two lines of business, with its quantiles and expected shortfall.
+
+        Parameters
+        ----------
+        w : array_like
+            The weights, a vector of length :attr:`dim`.
+        """
+        w = np.asarray(w, dtype=float)
+        if w.shape != (self._dim,):
+            raise ValueError(f"w should be a vector of length {self._dim}")
+        atoms, components, weights = {}, [], []
+        for a, q in self.atoms.items():
+            v = float(w @ np.array(a))
+            atoms[v] = atoms.get(v, 0.0) + q
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            v = float(sum(w[i] * vi for i, vi in f.items()))
+            wf = w[self._free(k)]
+            used = np.flatnonzero(wf)
+            if used.size == 0:
+                atoms[v] = atoms.get(v, 0.0) + p
+                continue
+            if c.dim == 1:
+                cgf = float(wf[0]) * c.cgf
+            elif used.size == 1:
+                cgf = float(wf[used[0]]) * c.cgf[int(used[0])]
+            else:
+                cgf = c.cgf.ldot(wf)
+            components.append(cgf + v if v != 0 else cgf)
+            weights.append(p)
+        return MixtureSaddlePointApprox(components, weights, atoms=atoms)

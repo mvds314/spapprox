@@ -1,0 +1,2062 @@
+"""Saddle point approximations of the distribution of a random variable."""
+
+import warnings
+
+import numpy as np
+import scipy.optimize as spo
+import scipy.stats as sps
+from scipy.integrate import quad
+
+from ..cgf_base import _size_biased, _tilted_size_biased
+from ..cgfs import UnivariateCumulantGeneratingFunction, univariate_sample_mean
+from ..util import PandasWrapper, fib, root_with_fallback, type_wrapper
+from .base import (
+    SaddlePointApprox,
+    _check_correction,
+    _check_order,
+    _check_tilted_mean,
+    _contributions_output,
+    _lattice_u,
+    _lugannani_rice,
+    _saddle_point_offset,
+)
+
+
+class UnivariateSaddlePointApprox(SaddlePointApprox):
+    """
+    Given the cumulant generating function of a univariate random variable, this class
+    provides the saddle point approximation of the probability density function
+    and the cumulative distribution function.
+
+    Parameters
+    ----------
+    cgf : UnivariateCumulantGeneratingFunction
+        The cumulant generating function of the random variable.
+    pdf_normalization : float, optional
+        The normalization constant of the probability density function. If not
+        provided, it will be computed using numerical integration.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3))
+    >>> t = np.array([-1.0, 0.0, 0.5])
+    >>> np.round(approx.cdf(t=t), 4).tolist()  # at x = K'(t) = 1.5, 3, 6
+    [0.1913, 0.5768, 0.938]
+
+    The exact values are 0.1912, 0.5768 and 0.9380. For a lattice variable pass its span,
+    e.g., ``approx.cdf(x=3, delta=1)``.
+
+    See ``examples/basic_example.py`` and ``examples/example_sum_random_variables.py``.
+
+    References
+    ----------
+    [1] https://en.wikipedia.org/wiki/Saddlepoint_approximation_method
+
+    [2] Butler, R. W. (2007). Saddlepoint approximations with applications.
+
+    [3] Kuonen, D. (2001). Computer-intensive statistical methods: Saddlepoint approximations in bootstrap and inference.
+    """
+
+    def __init__(self, cgf, pdf_normalization=None):
+        assert isinstance(cgf, UnivariateCumulantGeneratingFunction)
+        super().__init__(cgf, pdf_normalization)
+
+    @type_wrapper(xloc=1)
+    def _spapprox_pdf(self, x, t, fillna=np.nan):
+        t = np.asanyarray(t)
+        d2Kt = self.cgf.d2K(t, fillna=fillna)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            retval = np.where(
+                d2Kt > 0,
+                np.exp(self.cgf.K(t) - t * x) * np.sqrt(np.divide(1, 2 * np.pi * d2Kt)),
+                fillna,
+            )
+        return np.where(np.isnan(retval), fillna, retval)
+
+    def _lattice_u(self, t, delta=None, correction=2):
+        r"""
+        :math:`u = t\sqrt{K''(t)}`, or for a lattice with span ``delta`` the Daniels (1987)
+        versions :math:`2\sinh(t\delta/2)\sqrt{K''(t)}/\delta` (second continuity
+        correction) and :math:`(1-e^{-t\delta})\sqrt{K''(t)}/\delta` (first).
+        """
+        return _lattice_u(t, self.cgf.d2K(t), delta, correction)
+
+    def _cdf_limit_term(self, delta=None, correction=2):
+        r"""
+        Limit of :math:`1/w - 1/u` at :math:`t=0`: :math:`\rho_3/6`, minus
+        :math:`\delta/(2\sqrt{K''(0)})` for the first continuity correction.
+        """
+        rho3 = self.cgf.d3K0 / np.power(self.cgf.d2K0, 3 / 2)
+        if delta is not None and correction == 1:
+            return rho3 / 6 - delta / 2 / np.sqrt(self.cgf.d2K0)
+        return rho3 / 6
+
+    @type_wrapper(xloc=1)
+    def _spapprox_cdf_LR(self, x, t, fillna=np.nan, delta=None, correction=2, tail="lower"):
+        r"""
+        Lugannani-Rice saddle point approximation of the cumulative distribution as given by
+
+        .. math::
+            F(x) \approx \Phi(w) + \phi(w) \left(\frac{1}{w} - \frac{1}{u}\right)
+
+        where :math:`\Phi` and :math:`\phi` are the cumulative and probability density
+        of the standard normal distribution, respectively, and :math:`w` and :math:`u`
+        are given by
+
+        .. math::
+            w = \text{sign}(t)\sqrt{2\left(tx - K(t)\right)},
+
+        .. math::
+            u = t\sqrt{K''(t)}.
+
+        For :math:`t = 0`, the approximation is given by
+
+        .. math::
+            F(x) \approx \frac{1}{2} + \frac{K'''(0)}{6\sqrt{2\pi K''(0)^3}}.
+
+        Reference
+        ---------
+        [1] Lugannani, R., & Rice, S. (1980). Saddle point approximation for the distribution of the sum of independent random variables. Advances in applied probability.
+
+        [2] Kuonen, D. (2001). Computer-intensive statistical methods: Saddlepoint approximations in bootstrap and inference.
+        """
+        limit = 1 / 2 + self._cdf_limit_term(delta, correction) / np.sqrt(2 * np.pi)
+        retval = self._interpolate_cdf_near_zero(
+            lambda x, t: self._lugannani_rice(x, t, delta, correction, tail),
+            x,
+            t,
+            limit if tail == "lower" else 1 - limit,
+        )
+        return np.where(np.isnan(retval), fillna, retval)
+
+    def _lugannani_rice(self, x, t, delta=None, correction=2, tail="lower"):
+        r"""
+        :math:`\Phi(w)+\phi(w)(1/w-1/u)`, or for ``tail="upper"`` its complement
+        :math:`\Phi(-w)-\phi(w)(1/w-1/u)`, which keeps its relative accuracy far in the upper
+        tail, where one minus the cdf is lost to rounding.
+        """
+        return _lugannani_rice(x, t, self.cgf.K(t), self.cgf.d2K(t), delta, correction, tail)
+
+    @type_wrapper(xloc=1)
+    def _spapprox_cdf_BN(self, x, t, fillna=np.nan, delta=None, correction=2, tail="lower"):
+        r"""
+        This is an alternative implementation of the Lugannani-Rice saddle point
+        approximation of the cumulative distribution.
+
+        It is given by
+
+        .. math::
+            F(x) \approx \Phi(w + \log(u/w)/w)
+
+        where :math:`\Phi` is the cumulative distribution of the standard normal.
+
+        References
+        ----------
+        [1] Barndorff-Nielsen, O. E. (1986). Inference on full or partial parameters based on the standardized signed log likelihood ratio. Biometrika.
+
+        [2] Bandorff-Nielsen, O. E. (1990) Approximate interval probabilities. Journal of the Royal Statistical Society. Series B (Methodological).
+
+        [3] Kuonen, D. (2001). Computer-intensive statistical methods: Saddlepoint approximations in bootstrap and inference.
+        """
+        sign = 1 if tail == "lower" else -1
+        retval = self._interpolate_cdf_near_zero(
+            lambda x, t: self._barndorff_nielsen(x, t, delta, correction, tail),
+            x,
+            t,
+            sps.norm.cdf(sign * self._cdf_limit_term(delta, correction)),
+        )
+        return np.where(np.isnan(retval), fillna, retval)
+
+    def _barndorff_nielsen(self, x, t, delta=None, correction=2, tail="lower"):
+        sign = 1 if tail == "lower" else -1
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = np.sign(t) * np.sqrt(2 * (t * x - self.cgf.K(t)))
+            u = self._lattice_u(t, delta, correction)
+            return sps.norm.cdf(sign * (w + np.log(u / w) / w))
+
+    def _singular_width(self, width):
+        r"""
+        Half-width in :math:`t` of the window around :math:`t=0` that is interpolated:
+        ``width`` in standardized units :math:`t\sqrt{K''(0)}`, divided by
+        :math:`\max(1, |\rho_3|)` with :math:`\rho_3=K'''(0)/K''(0)^{3/2}`. The expansions
+        around :math:`t=0` are in powers of :math:`\rho_3 t\sqrt{K''(0)}`, so a very skewed
+        variable leaves the singular region much sooner, and a window in standardized units
+        alone can reach far into its tail.
+        """
+        rho3 = self.cgf.d3K0 / np.power(self.cgf.d2K0, 3 / 2)
+        return width / np.sqrt(self.cgf.d2K0) / max(1.0, abs(rho3))
+
+    def _interpolate_cdf_near_zero(self, formula, x, t, limit):
+        r"""
+        Evaluate ``formula(x, t)``, but replace values with :math:`|t|<h` by quadratic
+        interpolation through :math:`(-h, F(-h))`, :math:`(0, \text{limit})` and
+        :math:`(h, F(h))`, where :math:`F` is the formula as a function of :math:`t`
+        and :math:`h` is ``_cdf_singular_width``, see :meth:`_singular_width`.
+        """
+        x, t = np.asanyarray(x), np.asanyarray(t)
+        retval = formula(x, t)
+        h = self._singular_width(self._cdf_singular_width)
+        # The formula may return a column per quantity, see _tilted_tail_expectation
+        t = t.reshape(t.shape + (1,) * (np.ndim(retval) - t.ndim))
+        near = np.abs(t) < h
+        if np.any(near):
+            nodes = np.array([-h, h])
+            fm, fp = formula(self.cgf.dK(nodes), nodes)
+            with np.errstate(invalid="ignore"):  # NaN at the nodes gives NaN, then fillna
+                interp = (
+                    limit
+                    + (fp - fm) / (2 * h) * t
+                    + (fp - 2 * limit + fm) / (2 * h**2) * np.square(t)
+                )
+            retval = np.where(near, interp, retval)
+        return retval
+
+    @property
+    def dim(self):
+        """
+        Dimension of the random variable, always 1.
+        """
+        return 1
+
+    @property
+    def _pdf_normalization(self):
+        r"""
+        Integral of the unnormalized pdf, computed in terms of :math:`t` as
+        :math:`\int \hat f(K'(t)) K''(t) dt`.
+
+        The bulk is integrated over the inferred :math:`t` range. On each side where the cdf
+        did reach 0 (or 1), the remaining tail is integrated up to the domain bound, so that
+        the result is not biased by the truncation. Elsewhere, e.g., for lattice
+        distributions, the tail is ignored, as the approximation becomes unreliable there.
+        """
+        if not hasattr(self, "_pdf_normalization_cache") or self._pdf_normalization_cache is None:
+            self._pdf_normalization_cache = self._integrate_pdf(order=1)
+        return self._pdf_normalization_cache
+
+    @property
+    def _pdf_normalization_order2(self):
+        """
+        Integral of the unnormalized second-order pdf, see :meth:`_pdf_normalization`.
+        """
+        if not hasattr(self, "_pdf_normalization_order2_cache"):
+            self._pdf_normalization_order2_cache = self._integrate_pdf(order=2)
+        return self._pdf_normalization_order2_cache
+
+    def _integrate_pdf(self, order=1):
+        def integrand(t):
+            y = self.pdf(t=t, normalize_pdf=False, fillna=0, order=order)
+            return y * self.cgf.d2K(t, fillna=0)
+
+        def tail_integrand(t):
+            # Numerical derivatives can fail (NaN) close to a domain bound, where the
+            # tail mass is negligible anyway, as the cdf already reached 0 (or 1)
+            return np.nan_to_num(integrand(t), nan=0.0)
+
+        a, b, a_converged, b_converged = self._infer_t_range()
+        val = quad(integrand, a=a, b=b)[0]
+        lower, upper = self._t_domain_bounds()
+        if a_converged and lower < a:
+            val += quad(tail_integrand, a=lower, b=a)[0]
+        if b_converged and b < upper:
+            val += quad(tail_integrand, a=b, b=upper)[0]
+        assert not np.isnan(val) and np.isfinite(val), ()
+        return val
+
+    def _second_order_terms(self, t):
+        r"""
+        :math:`\rho_3=K'''(t)/K''(t)^{3/2}` and
+        :math:`\kappa=\rho_4/8-5\rho_3^2/24`, with :math:`\rho_4=K''''(t)/K''(t)^2`, at the
+        saddle point :math:`t`.
+        """
+        return _second_order_terms(self.cgf.d2K(t), self.cgf.d3K(t), self.cgf.d4K(t))
+
+    def pdf(
+        self,
+        x=None,
+        t=None,
+        normalize_pdf=None,
+        fillna=np.nan,
+        delta=None,
+        order=1,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the probability density function, see
+        :meth:`SaddlePointApprox.pdf`.
+
+        With ``order=2``, the second-order approximation of Daniels (1954), Butler (2007),
+        (2.32),
+
+        .. math::
+            \hat f_2(x) = \hat f(x)\left(1 + \frac{\rho_4}{8} - \frac{5\rho_3^2}{24}\right),
+            \qquad \rho_3 = \frac{K'''(t)}{K''(t)^{3/2}},\quad
+            \rho_4 = \frac{K''''(t)}{K''(t)^2},
+
+        with the standardized cumulants evaluated at the saddle point :math:`t`. Where the
+        correction is the same for all :math:`x`, as for the gamma distribution, normalizing
+        removes it, and the normalized densities of both orders coincide. Elsewhere, e.g.,
+        for a noncentral chi-square or a portfolio loss, it changes the shape of the tails.
+        It uses :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
+
+        Parameters
+        ----------
+        normalize_pdf : bool, optional
+            Whether to normalize the density by integrating it. Default is ``None``: ``True``
+            for a continuous variable, ``False`` if ``delta`` is given, as the integral of the
+            density is a poor normalization for a lattice variable. The second-order density
+            has a normalization of its own; ``pdf_normalization`` of the constructor is
+            the one of the first-order density.
+        delta : float, optional
+            Span of the lattice, for a discrete random variable. Default is ``None``:
+            continuous. Otherwise, the probability mass function :math:`P(X=x)\approx
+            \delta f(x)` is returned, for ``x`` on the lattice. This is the saddle point
+            approximation of Daniels (1983, 1987).
+        order : int, optional
+            1 (default) for the saddle point density, 2 for the second-order density above.
+
+        For the other parameters see :meth:`SaddlePointApprox.pdf`.
+
+        Returns
+        -------
+        float or array_like
+            The approximate density, or probability mass if ``delta`` is given.
+
+        References
+        ----------
+        [1] Daniels (1954) - Saddlepoint approximations in statistics
+
+        [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 2.3
+        """
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        _check_order(order)
+        if normalize_pdf is None:
+            normalize_pdf = delta is None
+        if order == 1:
+            y = super().pdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs)
+        else:
+            assert x is not None or t is not None
+            if x is None:
+                x = self.cgf.dK(t)
+            elif t is None:
+                t = self._dK_inv(x, **solver_kwargs)
+            wrapper = PandasWrapper(x)
+            x, t = np.asanyarray(x), np.asanyarray(t)
+            with np.errstate(invalid="ignore"):
+                y = np.asanyarray(self._spapprox_pdf(x, t)) * (1 + self._second_order_terms(t)[1])
+            if normalize_pdf:
+                y = y / self._pdf_normalization_order2
+            y = np.where(np.isnan(y), fillna, y)
+            y = y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+        return y if delta is None else y * delta
+
+    def cdf(
+        self,
+        x=None,
+        t=None,
+        fillna=np.nan,
+        backend="LR",
+        delta=None,
+        correction=None,
+        order=1,
+        tail="lower",
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the cumulative distribution function.
+
+        The standard Lugannani-Rice approximation is given by
+
+        .. math::
+            F(x) \approx \Phi(w) + \phi(w) \left(\frac{1}{w} - \frac{1}{u}\right)
+
+        where :math:`\Phi` and :math:`\phi` are the cumulative and probability density
+        of the standard normal distribution, respectively, and :math:`w` and :math:`u`
+        are given by
+
+        .. math::
+            w = \text{sign}(t)\sqrt{2\left(tx - K(t)\right)},
+
+        .. math::
+            u = t\sqrt{K''(t)}.
+
+        For :math:`t = 0`, the approximation is given by
+
+        .. math::
+            F(x) \approx \frac{1}{2} + \frac{K'''(0)}{6\sqrt{2\pi K''(0)^3}}.
+
+
+        The alternative Barndorff-Nielsen approximation is given by
+
+        .. math::
+            F(x) \approx \Phi(w + \log(u/w)/w)
+
+        where :math:`\Phi` is the cumulative distribution of the standard normal.
+        For :math:`t = 0`, it is given by its limit
+
+        .. math::
+            F(x) \approx \Phi\left(\frac{K'''(0)}{6 K''(0)^{3/2}}\right).
+
+        Close to :math:`t=0` both approximations suffer from catastrophic cancellation,
+        so they are quadratically interpolated between the limit and the values at
+        :math:`t=\pm h`, with :math:`h` given by ``_cdf_singular_width`` in
+        standardized units :math:`t\sqrt{K''(0)}`.
+
+        With ``order=2``, the second-order Lugannani-Rice approximation of Daniels (1987),
+        Broda and Paolella (2011), (32.15), Butler (2007), (2.48),
+
+        .. math::
+            F(x) \approx \Phi(w) + \phi(w) \left(\frac{1}{w} - \frac{1}{u}\right)
+            - \phi(w)\left(\frac{\kappa}{u} - \frac{1}{u^3} - \frac{\rho_3}{2u^2}
+            + \frac{1}{w^3}\right),
+
+        with :math:`\kappa=\rho_4/8-5\rho_3^2/24` and the standardized cumulants
+        :math:`\rho_3`, :math:`\rho_4` at the saddle point, see :meth:`pdf`. For a sample
+        mean its relative error is :math:`O(n^{-5/2})` instead of :math:`O(n^{-3/2})` in the
+        normal deviation region. It is usually far more accurate in the tails, but not
+        everywhere: far in the left tail of a noncentral chi-square it is less accurate than
+        the first-order approximation. The added term cancels as :math:`1/t^3` close to
+        :math:`t=0`, and is interpolated there by a cubic, see
+        :meth:`partial_expectation`. It uses
+        :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
+
+        For a lattice (``delta``), the second-order term comes from the same expansion of the
+        tail inversion integral :math:`\frac{1}{2\pi i}\int G(s)e^{K(s)-sx}\,ds`, with
+        amplitude :math:`G(s)=\delta/(1-e^{-s\delta})` (first continuity correction) or
+        :math:`\delta/(2\sinh(s\delta/2))` (second) instead of :math:`1/s`, Daniels (1987).
+        Both have a simple pole with residue 1 at :math:`s=0`, and the bracket above becomes
+
+        .. math::
+            \frac{\kappa G}{\sqrt{K''}} + \frac{\rho_3 G'}{2K''} - \frac{G''}{2K''^{3/2}}
+            + \frac{1}{w^3},
+
+        at the saddle point, which for :math:`G=1/s` is the bracket above. This form is
+        derived here, and checked with sympy and against exact Poisson and binomial cdfs; we
+        have not seen Daniels' own second-order lattice formulas. For a binomial sum the
+        relative error at a fixed :math:`x/n` falls like :math:`n^{-2}` instead of
+        :math:`n^{-1}`, for both corrections and both tails. There is one exception in the tests:
+        in the right tail of a Poisson variable the first continuity correction at order 1 is
+        already far more accurate than its :math:`n^{-1}` rate suggests, and order 2 is less
+        accurate there for large means. Far in the left tail (the first two lattice points)
+        order 2 is about as accurate as order 1.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            The values at which to evaluate the cumulative distribution function.
+        t : array_like, optional (either x or t must be provided)
+            Solution of the saddle point equation. If not provided, it will be
+            computed using numerical root finding.
+        fillna : float, optional
+            The value to replace NaNs with.
+        backend : str, optional
+            The backend to use for the computation. Either 'LR' for Lugannani-Rice approximation
+            or 'BN' for Barndorff-Nielsen approximation. Default is 'LR'.
+        delta : float, optional
+            Span of the lattice, for a discrete random variable. Default is ``None``:
+            continuous. Otherwise ``x`` must lie on the lattice and the second continuity
+            correction of Daniels (1987), see Butler (2007), Section 1.2.3, is used:
+            :math:`P(X\leq x)` is approximated at :math:`x+\delta/2`, using
+            :math:`u = 2\sinh(t\delta/2)\sqrt{K''(t)}/\delta`. If only ``t`` is
+            given, it must solve the saddle point equation at :math:`x+\delta/2`.
+        correction : int, optional
+            Continuity correction for a lattice, only with ``delta``: 2 (default) for the
+            second continuity correction above, or 1 for the first continuity correction of
+            Daniels (1987), see Butler (2007), (1.27)-(1.29): :math:`P(X\leq x)=1-P(X\geq
+            x+\delta)` is approximated with the saddle point at :math:`x+\delta`, without
+            offset, using :math:`u=(1-e^{-t\delta})\sqrt{K''(t)}/\delta`. Its limit at
+            :math:`t=0` has the extra term :math:`-\delta/(2\sqrt{K''(0)})` in
+            :math:`1/w-1/u`. If only ``t`` is given, it must solve the saddle point equation
+            at :math:`x+\delta`. Neither correction is uniformly more accurate; Butler
+            (2007), Section 1.2.6, suggests computing both.
+        order : int, optional
+            1 (default), or 2 for the second-order approximation above. Order 2 requires
+            ``backend="LR"``; it works with ``delta`` and either continuity correction.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`P(X\leq x)`, or ``"upper"`` for the survival
+            function :math:`P(X>x)`, one minus the approximation above, computed without the
+            subtraction: :math:`\Phi(-w)-\phi(w)(1/w-1/u)` (plus the second-order term),
+            :math:`\Phi(-w-\log(u/w)/w)` for ``backend="BN"``. So it keeps its relative
+            accuracy far in the upper tail, where one minus the cdf is lost to rounding below
+            about 1e-16. For a lattice it is :math:`P(X\geq x+\delta)`.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        float or array_like
+            The approximate :math:`P(X\leq x)`, or :math:`P(X>x)` for ``tail="upper"``, of the
+            container type of ``x``.
+
+        References
+        ----------
+        [1] Lugannani, Rice (1980) - Saddle point approximation for the distribution of the
+            sum of independent random variables
+        [2] Barndorff-Nielsen (1986) - Inference on full or partial parameters based on the
+            standardized signed log likelihood ratio
+        [3] Daniels (1987) - Tail probability approximations
+        [4] Butler (2007) - Saddlepoint Approximations with Applications, Sections 1.2, 2.4
+        """
+        assert x is not None or t is not None
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        _check_order(order)
+        if order == 2 and backend != "LR":
+            raise ValueError("order=2 requires backend='LR'")
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if x is None:
+            x = self.cgf.dK(t)
+            wrapper = PandasWrapper(x)
+        else:
+            wrapper = PandasWrapper(x)
+            if delta is not None:
+                x = np.asanyarray(x) + (delta if correction == 1 else delta / 2)
+            if t is None:
+                t = self._dK_inv(x, **solver_kwargs)
+        kwargs = {"delta": delta, "correction": correction}
+        if backend == "LR":
+            y = np.asanyarray(
+                self._spapprox_cdf_LR(np.asanyarray(x), np.asanyarray(t), tail=tail, **kwargs)
+            )
+            if order == 2:
+                term = self._cdf_order2_term(np.asanyarray(x), np.asanyarray(t), **kwargs)
+                y = y - term if tail == "lower" else y + term
+        elif backend == "BN":
+            y = np.asanyarray(
+                self._spapprox_cdf_BN(np.asanyarray(x), np.asanyarray(t), tail=tail, **kwargs)
+            )
+        else:
+            raise ValueError("backend must be either 'LR' or 'BN'")
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def _cdf_order2_term(self, x, t, delta=None, correction=2):
+        r"""
+        The term :math:`\phi(w)B` that the second-order Lugannani-Rice cdf subtracts, see
+        :meth:`cdf`, with
+
+        .. math::
+            B = \frac{\kappa G}{\sqrt{K''}} + \frac{\rho_3 G'}{2K''}
+            - \frac{G''}{2K''^{3/2}} + \frac{1}{w^3}
+
+        at the saddle point, where :math:`G` is the amplitude of the tail inversion integral,
+        see :meth:`_tail_amplitude`. For :math:`G=1/s` this is
+        :math:`\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3`. It cancels as :math:`1/t^3` close to
+        :math:`t=0`, and its limit there needs the fifth cumulant, so near :math:`t=0` it is
+        interpolated by the cubic through :math:`t=\pm h,\pm 2h`, see
+        :meth:`_interpolate_near_zero_poly`.
+        """
+
+        def term(x, t):
+            derivatives = [f(t) for f in (self.cgf.K, self.cgf.d2K, self.cgf.d3K, self.cgf.d4K)]
+            return _cdf_order2_term(x, t, *derivatives, delta, correction)
+
+        return self._interpolate_near_zero_poly(term, x, t)
+
+    @staticmethod
+    def _tail_amplitude(t, delta=None, correction=2):
+        r"""
+        The amplitude :math:`G(s)` of the inversion integral
+        :math:`P(X\geq x)=\frac{1}{2\pi i}\int G(s)e^{K(s)-sx}\,ds`, and its first two
+        derivatives, at :math:`s=t`. It has a simple pole with residue 1 at :math:`s=0`:
+        :math:`1/s` for a continuous variable, and for a lattice with span :math:`\delta`
+        :math:`\delta/(1-e^{-s\delta})` (first continuity correction) or
+        :math:`\delta/(2\sinh(s\delta/2))` (second), Daniels (1987).
+        """
+        t = np.asarray(t, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            if delta is None:
+                return 1 / t, -1 / t**2, 2 / t**3
+            if correction == 1:
+                E = np.exp(-t * delta)
+                d = -np.expm1(-t * delta)  # 1 - E, accurate near 0
+                return (
+                    delta / d,
+                    -(delta**2) * E / d**2,
+                    delta**3 * E * (1 + E) / d**3,
+                )
+            a = t * delta / 2
+            csch = 1 / np.sinh(a)
+            coth = 1 / np.tanh(a)
+            return (
+                delta / 2 * csch,
+                -(delta**2) / 4 * csch * coth,
+                delta**3 / 8 * csch * (coth**2 + csch**2),
+            )
+
+    @type_wrapper(xloc=1)
+    def ppf(
+        self,
+        q,
+        fillna=np.nan,
+        t0=None,
+        ttol=1e-4,
+        order=1,
+        delta=None,
+        correction=None,
+        tail="lower",
+        **kwargs,
+    ):
+        r"""
+        Percent point function computed as the inverse of the saddle point
+        approximation of the cumulative distribution function.
+
+        After :meth:`fit_ppf`, the ppf is interpolated linearly. Otherwise the equation
+        :math:`\hat F(K'(t))=q` is solved for :math:`t` numerically, per point for scalar
+        ``q`` (with :func:`scipy.optimize.root_scalar`, trying several methods and searching a
+        bracket automatically) or jointly for array ``q`` (with :func:`scipy.optimize.root`),
+        and :math:`K'(t)` is returned.
+
+        Parameters
+        ----------
+        q : array_like
+            The values at which to evaluate the inverse cumulative distribution function.
+        fillna : float, optional
+            The value to replace NaNs with.
+        t0 : float or array_like, optional
+            Starting value(s) of :math:`t` for the root finder. Default is 0.
+        ttol : float, optional
+            Absolute tolerance on the cdf for accepting a solution. Default is 1e-4.
+        order : int, optional
+            Order of the cdf that is inverted, see :meth:`cdf`. Default is 1. The fit of
+            :meth:`fit_ppf` is only used for order 1.
+        delta : float, optional
+            Span of a lattice variable. Then the smallest lattice point :math:`x` with
+            :math:`\hat F(x)\geq q` is returned, with :math:`\hat F` the lattice cdf of
+            :meth:`cdf`. The lattice is assumed to contain the lower bound of the support if it
+            is finite, else the upper bound if that is finite, else 0. The fit of
+            :meth:`fit_ppf` is not used.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``, see :meth:`cdf`.
+        tail : str, optional
+            ``"lower"`` (default), or ``"upper"`` for the inverse survival function: ``q`` is
+            then an upper tail probability, and :math:`\hat P(X>x)=q` is solved with the upper
+            tail of :meth:`cdf`, in :math:`\log` scale, by Brent's method on a bracket searched
+            from :math:`t=0` towards the bound of the domain. So small upper probabilities,
+            such as 1e-20, which one minus a probability cannot represent, keep their relative
+            accuracy. With ``delta``, the smallest lattice point :math:`x` with
+            :math:`\hat P(X>x)\leq q`.
+        **kwargs
+            Passed on to the root finder, e.g., ``method``; not with ``tail="upper"``.
+
+        Returns
+        -------
+        float or array_like
+            The approximate quantiles.
+
+        Notes
+        -----
+        For ``q`` equal to 0 or 1, the lower or upper bound of the support is returned, see
+        :meth:`support` (the other way round for ``tail="upper"``).
+        """
+        assert np.all((0 <= np.asanyarray(q)) & (np.asanyarray(q) <= 1))
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        correction = _check_correction(correction, delta)
+        edge = (q == 0) | (q == 1)
+        if np.any(edge):
+            lower, upper = self.support()
+            if tail == "upper":
+                lower, upper = upper, lower
+            out = np.where(q == 0, lower, upper).astype(float)
+            if not np.all(edge):
+                if t0 is not None and np.ndim(t0) > 0:
+                    t0 = np.asanyarray(t0)[~edge]
+                out[~edge] = self.ppf(
+                    q[~edge],
+                    fillna=fillna,
+                    t0=t0,
+                    ttol=ttol,
+                    order=order,
+                    delta=delta,
+                    correction=correction if delta is not None else None,
+                    tail=tail,
+                    **kwargs,
+                )
+            return out
+        if delta is not None:
+            return self._lattice_ppf(q, delta, correction, t0, ttol, order, tail, **kwargs)
+        if tail == "upper":
+            return self.cgf.dK(self._isf_t(q, order=order))
+        return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+
+    def _lattice_ppf(
+        self, q, delta, correction, t0=None, ttol=1e-4, order=1, tail="lower", **kwargs
+    ):
+        r"""
+        Smallest lattice point :math:`x` with :math:`\hat F(x)\geq q`, for ``q`` strictly
+        between 0 and 1, see :meth:`ppf`.
+
+        The lattice cdf at :math:`x` uses the saddle point at :math:`x+\delta/2` (second
+        continuity correction) or :math:`x+\delta` (first), and it is smooth and increasing
+        in :math:`x` between the lattice points. So the continuous root :math:`x_c` of
+        :math:`\hat F(x_c)=q` is found as for :meth:`ppf`, and rounded up to the lattice. The
+        rounding is checked against the cdf at the neighbouring lattice points, as the root is
+        only accurate to ``ttol``. Quantiles at a finite bound of the support are handled
+        first, as the saddle point equation may have no root there. With ``tail="upper"``,
+        ``q`` is an upper probability and the smallest lattice point with
+        :math:`\hat P(X>x)\leq q` is returned, from :meth:`_isf_t`.
+        """
+        scalar = np.ndim(q) == 0
+        q = np.atleast_1d(np.asanyarray(q, dtype=float))
+        lower, upper = self.support()
+        origin = lower if np.isfinite(lower) else upper if np.isfinite(upper) else 0.0
+        cdf_kwargs = {"delta": delta, "correction": correction}
+
+        def prob(x):  # the probability of the tail, P(X <= x) or P(X > x)
+            with np.errstate(all="ignore"):
+                y = self.cdf(
+                    x=np.asanyarray(x, dtype=float), order=order, tail=tail, **cdf_kwargs
+                )
+            return np.asanyarray(y, dtype=float)
+
+        def reached(x, q):  # x is at or above the quantile; False where prob is NaN
+            return prob(x) >= q if tail == "lower" else prob(x) <= q
+
+        def short(x, q):  # x is below the quantile; False where prob is NaN
+            return prob(x) < q if tail == "lower" else prob(x) > q
+
+        out = np.full(q.shape, np.nan)
+        solve = np.ones(q.shape, dtype=bool)
+        if np.isfinite(lower):
+            at = reached(lower, q)
+            out[at], solve = lower, solve & ~at
+        if np.isfinite(upper):
+            at = solve & short(upper - delta, q)
+            out[at], solve = upper, solve & ~at
+        if np.any(solve):
+            if tail == "upper":
+                t = self._isf_t(q[solve], order=order, cdf_kwargs=cdf_kwargs)
+            else:
+                if t0 is not None and np.ndim(t0) > 0:
+                    t0 = np.atleast_1d(t0)[solve]
+                t = self._ppf_t(
+                    q[solve], t0=t0, ttol=ttol, order=order, cdf_kwargs=cdf_kwargs, **kwargs
+                )
+            offset = delta if correction == 1 else delta / 2
+            xc = np.asanyarray(self.cgf.dK(t), dtype=float) - offset
+            x = origin + delta * np.ceil((xc - origin) / delta)
+            qs = q[solve]
+            x = np.where(short(x, qs), x + delta, x)
+            x = np.where(reached(x - delta, qs), x - delta, x)
+            out[solve] = x
+        return out[0] if scalar else out
+
+    def _isf_t(self, q, order=1, cdf_kwargs=None, max_iter=200):
+        r"""
+        Saddle point :math:`t` of the upper quantile, the solution of
+        :math:`\log\hat P(X>K'(t))=\log q`, for ``q`` strictly between 0 and 1, see
+        :meth:`ppf`. The upper tail decreases in :math:`t`. The bracket is searched from
+        :math:`t=0` in steps of :math:`1/\sqrt{K''(0)}` that double; a step that would leave
+        the domain, or where the tail is not finite, halves the distance to the last good
+        point instead. Then Brent's method. NaN where no bracket is found.
+        """
+        cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
+        lower, upper = self._t_domain_bounds()
+        step0 = 1 / np.sqrt(float(self.cgf.d2K0))
+
+        def f(t, logq):
+            with np.errstate(all="ignore"):
+                S = float(self.cdf(t=t, order=order, tail="upper", **cdf_kwargs))
+            return np.log(S) - logq if 0 < S < np.inf else np.nan
+
+        def solve(qq):
+            logq = np.log(qq)
+            f0 = f(0.0, logq)
+            if f0 == 0:
+                return 0.0
+            sign = 1.0 if f0 > 0 else -1.0  # the direction of the root
+            bound = upper if sign > 0 else lower
+            a, step = 0.0, step0
+            for _ in range(max_iter):
+                b = a + sign * step
+                if sign * (b - bound) >= 0:
+                    b = (a + bound) / 2
+                fb = f(b, logq)
+                if np.isnan(fb):
+                    # The tail underflowed or the formula broke down: come closer to the last
+                    # good point
+                    step = abs(b - a) / 2
+                    if step < 1e-15 * max(1.0, abs(a)):
+                        return np.nan
+                    continue
+                if sign * fb <= 0:
+                    lo, hi = sorted((a, b))
+                    return spo.brentq(lambda t: f(t, logq), lo, hi, xtol=1e-15, rtol=1e-13)
+                a, step = b, 2 * abs(b - a)
+            return np.nan
+
+        q = np.asanyarray(q, dtype=float)
+        return np.reshape([solve(qq) for qq in q.ravel()], q.shape)
+
+    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, cdf_kwargs=None, **kwargs):
+        r"""
+        Saddle point :math:`t` of the quantile, the solution of :math:`\hat F(K'(t))=q`, for
+        ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``,
+        and ``cdf_kwargs`` (e.g., a lattice ``delta``) are passed on to it; the cdf is only
+        ever evaluated given ``t``.
+        """
+        q = np.asanyarray(q)
+        cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
+
+        def cdf(*args, **kw):
+            return self.cdf(*args, order=order, **cdf_kwargs, **kw)
+
+        if (
+            order == 1
+            and not cdf_kwargs
+            and hasattr(self, "_cdf_cache")
+            and hasattr(self, "_ppf_t_cache")
+        ):
+            t = np.interp(q, self._cdf_cache, self._ppf_t_cache)
+        else:
+            if q.ndim == 0:  # Then it is a scalar "array"
+                q = q.tolist()
+                kwargs["x0"] = 0 if t0 is None else t0
+                bracket_methods = [
+                    "bisect",
+                    "brentq",
+                    "brenth",
+                    "ridder",
+                    "toms748",
+                ]
+                if "method" in kwargs:
+                    methods = [kwargs["method"]]
+                else:
+                    methods = [
+                        "newton",
+                        "secant",
+                        "bisect",
+                        "brentq",
+                        "brenth",
+                        "ridder",
+                        "toms748",
+                    ]
+                # Failing methods and the bracket search hit overflow, division by zero and
+                # "Derivative was zero"; the caller learns of a failure from the exception
+                with np.errstate(all="ignore"), warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    for method in methods:
+                        kwargs["method"] = method
+                        if method in bracket_methods and "bracket" not in kwargs:
+                            # find valid lb and ub
+                            lb = next(
+                                -1 * 0.9**i
+                                for i in range(10000)
+                                if ~np.isnan(self.cgf.dK(-1 * 0.9**i))
+                            )
+                            ub = next(
+                                1 * 0.9**i
+                                for i in range(10000)
+                                if ~np.isnan(self.cgf.dK(1 * 0.9**i))
+                            )
+                            cdf_lb = cdf(t=lb, fillna=np.nan)
+                            cdf_ub = cdf(t=ub, fillna=np.nan)
+                            assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
+                            lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
+                            ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
+                            lb_scaling = next(lb_scalings)
+                            ub_scaling = next(ub_scalings)
+                            # find lb through iterative scaling
+                            while q < cdf_lb:
+                                lb_new = lb / lb_scaling
+                                x_new = self.cgf.dK(lb_new)
+                                if not np.isnan(x_new):
+                                    lb = lb_new
+                                    cdf_lb = cdf(t=lb, fillna=np.nan)
+                                    continue
+                                try:
+                                    lb_scaling = next(lb_scalings)
+                                except StopIteration:
+                                    raise Exception("Could not find valid lb")
+                            # find ub through iterative scaling
+                            while q > cdf_ub:
+                                ub_new = ub / ub_scaling
+                                x_new = self.cgf.dK(ub_new)
+                                if not np.isnan(x_new):
+                                    ub = ub_new
+                                    cdf_ub = cdf(t=ub, fillna=np.nan)
+                                    continue
+                                try:
+                                    ub_scaling = next(ub_scalings)
+                                except StopIteration:
+                                    raise Exception("Could not find valid ub")
+                            assert cdf_lb <= q <= cdf_ub
+                            kwargs["bracket"] = [lb, ub]
+                        try:
+                            res = spo.root_scalar(lambda t: cdf(t=t) - q, **kwargs)
+                        except Exception:
+                            continue
+                        if res.converged and np.isclose(cdf(t=res.root), q, atol=ttol):
+                            break
+                    else:
+                        raise Exception("Failed to solve the saddle point equation.")
+                t = np.asanyarray(res.root)
+            else:
+                x0 = np.zeros(q.shape) if t0 is None else np.asanyarray(t0)
+                if "method" in kwargs:
+                    kwargs["methods"] = [kwargs.pop("method")]
+                res = root_with_fallback(
+                    lambda t, q=q: cdf(t=t) - q,
+                    x0,
+                    accept=lambda r: r.success and np.allclose(cdf(t=r.x), q, atol=ttol),
+                    **kwargs,
+                )
+                if res is not None:
+                    t = np.asanyarray(res.x)
+                else:
+                    t = np.asanyarray(
+                        [
+                            self._ppf_t(
+                                qq,
+                                t0=None if t0 is None else t0[i],
+                                order=order,
+                                cdf_kwargs=cdf_kwargs,
+                            )
+                            for i, qq in enumerate(q)
+                        ]
+                    )
+        return t
+
+    def partial_expectation(
+        self,
+        x=None,
+        t=None,
+        tail="lower",
+        backend="Martin",
+        fillna=np.nan,
+        order=1,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the partial expectation
+        :math:`G(x)=\mathbb{E}[X 1_{X\leq x}]` (``tail="lower"``) or
+        :math:`H(x)=\mathbb{E}[X 1_{X>x}]=\mu-G(x)` (``tail="upper"``), with
+        :math:`\mu=K'(0)`.
+
+        The first-order approximation of Martin (2006), Broda and Paolella (2011), (32.19), is
+
+        .. math::
+            \hat G(x) = \mu\Phi(w) + \phi(w)\left(\frac{\mu}{w}-\frac{x}{u}\right)
+            = \mu \hat F(x) - \phi(w)\frac{x-\mu}{u},
+
+        with :math:`w`, :math:`u` and the Lugannani-Rice cdf :math:`\hat F` as in :meth:`cdf`.
+        It is exact for the normal distribution. The second form shows that the only
+        singularity at :math:`t=0` is that of the cdf, while :math:`(x-\mu)/u` tends to
+        :math:`\sqrt{K''(0)}`. The upper tail uses :math:`1-\hat F(x)` instead of
+        :math:`\hat F(x)` and the opposite sign of the second term.
+
+        The approximation of Butler and Wood (2004), Broda and Paolella (2011), (32.20),
+        ``backend="BW"``, adds a correction:
+
+        .. math::
+            \tilde G(x) = \hat G(x) + \phi(w)\left(\frac{x-\mu}{w^3} - \frac{1}{tu}\right),
+
+        and :math:`\tilde H(x) = \hat H(x) - \phi(w)(\ldots)` for the upper tail, Kwok and
+        Zheng (2018), (5.22c). Formally it is of first order as well, but it is often as
+        accurate as the second-order approximation, see Broda and Paolella (2011), Section
+        32.6. Its correction has a finite limit at :math:`t=0` that depends on the fourth
+        cumulant, :math:`\sqrt{K''(0)}(\rho_4-\rho_3^2)/24`. So near :math:`t=0` it is
+        interpolated by the quartic through this limit and the values at :math:`t=\pm h,\pm 2h`,
+        with :math:`h` given by ``_pe_singular_width`` in standardized units. The fourth
+        cumulant comes from :meth:`UnivariateCumulantGeneratingFunction.d4K`; if it cannot be
+        computed, the cubic through the four values is used.
+
+        With ``order=2``, a second-order approximation. Write
+        :math:`G(x)=\mu F(x)+\int_{-\infty}^x(y-\mu)f(y)\,dy`. The cdf becomes the
+        second-order cdf :math:`\hat F_2` of :meth:`cdf`. The integral is the inversion
+        integral of :math:`g(s)e^{K(s)-sx}` with :math:`g(s)=(K'(s)-\mu)/s`, which has no
+        pole at :math:`s=0`, so the second-order saddle point expansion applies directly:
+
+        .. math::
+            \hat G_2(x) = \mu\hat F_2(x) - \frac{\phi(w)}{\sqrt{K''(t)}}\left(
+            g(1+\kappa) + \frac{g'K'''(t)}{2K''(t)^2} - \frac{g''}{2K''(t)}\right),
+
+        with :math:`g`, :math:`g'`, :math:`g''` at :math:`t`, and
+        :math:`\kappa=\rho_4/8-5\rho_3^2/24` as in :meth:`pdf`. Keeping only :math:`g`, and
+        :math:`\hat F` for :math:`\hat F_2`, gives (32.19). It is exact for the normal
+        distribution, and at :math:`t=0` it coincides with the Butler-Wood approximation.
+        The bracket cancels as :math:`1/t^3` close to :math:`t=0`, where it tends to
+        :math:`K''(0)(1+(\rho_3^2-\rho_4)/24)`, so it is interpolated by a quartic there, as
+        the Butler-Wood correction. This form is derived here and checked against the exact
+        gamma result, for which it cuts the error of the upper tail more than tenfold in the
+        far tail. It equals, term by term, the second-order approximation of Martin (2006)
+        that Broda and Paolella (2009) summarize, as stated by Kim and Kim (2015), (6):
+
+        .. math::
+            \mathbb{E}[X 1_{X\geq x}] \approx \mu\bar\Phi(w) + \phi(w)\left(\frac{x}{u}
+            - \frac{\mu}{w} + \frac{\mu}{w^3} - \frac{x}{u^3} - \frac{x\rho_3}{2u^2}
+            + \frac{x\kappa}{u} + \frac{1}{tu}\right),
+
+        which the tests check. Kwok and Zheng (2018), (5.22b), presumably the same formula,
+        was not available to us.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            The values at which to evaluate the partial expectation.
+        t : array_like, optional (either x or t must be provided)
+            Solution of the saddle point equation. If not provided, it will be computed using
+            numerical root finding.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`\mathbb{E}[X 1_{X\leq x}]`, ``"upper"`` for
+            :math:`\mathbb{E}[X 1_{X>x}]`. The upper tail is computed directly, without
+            cancellation in :math:`\mu-G(x)` far in the right tail.
+        backend : str, optional
+            ``"Martin"`` (default) for (32.19), ``"BW"`` for the Butler and Wood (2004)
+            version (32.20).
+        fillna : float, optional
+            The value to replace NaNs with.
+        order : int, optional
+            1 (default), or 2 for the second-order approximation above. Order 2 requires
+            ``backend="Martin"``.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        float or array_like
+            The approximate partial expectation, of the container type of ``x``.
+
+        Notes
+        -----
+        Only continuous variables are supported. Kwok and Zheng (2018), Section 5.2.3, apply
+        the continuous formulas to lattice valued portfolio losses with good results.
+
+        Summaries of (32.19) circulate with errors: we found it given as
+        :math:`\mu\Phi(w)+\phi(w)(w-x)/u`, :math:`\mu\Phi(w)+\phi(w)(w/u-\mu/u)` and
+        :math:`\mu\Phi(w)+\phi(w)(w\mu/u-x/u)`, and the exact formula (32.18) with
+        :math:`M'(0)/(2\pi)` instead of :math:`M'(0)/2`. None of these reduce to the exact
+        normal result. Broda and Paolella (2011), p. 960, print both correctly. The form used
+        here agrees with Kwok and Zheng (2018), (5.22a), and is exact for the normal
+        distribution, which the tests check.
+
+        References
+        ----------
+        [1] Martin (2006) - The saddlepoint method and portfolio optionalities. Risk Magazine.
+
+        [2] Butler, Wood (2004) - Saddlepoint approximation for moment generating functions of
+            truncated random variables. The Annals of Statistics.
+
+        [3] Broda, Paolella (2011) - Saddlepoint approximations: a review and some new
+            applications. Handbook of Computational Statistics, Section 32.3.
+
+        [4] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.1.
+
+        [5] Broda, Paolella (2009) - Saddlepoint approximation of expected shortfall for
+            transformed means. Also UvA Econometrics Discussion Paper 2010/08.
+
+        [6] Daniels (1987) - Tail probability approximations
+
+        [7] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858.
+        """
+        assert x is not None or t is not None
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        _check_pe_options(backend, order)
+        if x is None:
+            x = self.cgf.dK(t)
+        elif t is None:
+            t = self._dK_inv(x, **solver_kwargs)
+        wrapper = PandasWrapper(x)
+        y = self._partial_expectation(np.asanyarray(x), np.asanyarray(t), tail, backend, order)
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def _partial_expectation(self, x, t, tail="lower", backend="Martin", order=1):
+        x, t = np.asanyarray(x), np.asanyarray(t)
+        mu = self.cgf.dK0
+        sign = 1 if tail == "lower" else -1
+        _, retval = self._tilted_tail_expectation(x, t, self._own_tilted_mean, tail, order)
+        retval = retval[..., 0]
+        if backend == "BW":
+
+            def w_of(x, t):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    return np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
+
+            def correction(x, t):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    return (x - mu) / w_of(x, t) ** 3 - 1 / (t * self._lattice_u(t))
+
+            c = self._interpolate_near_zero_poly(correction, x, t, self._bw_limit())
+            with np.errstate(invalid="ignore"):
+                retval = retval + sign * sps.norm.pdf(w_of(x, t)) * c
+        return retval
+
+    @property
+    def _own_tilted_mean(self):
+        r"""
+        The tilted mean :math:`K'(s)` of the variable itself and its derivatives
+        :math:`K''`, :math:`K'''`, :math:`K''''`, as one column each, see
+        :meth:`_tilted_tail_expectation`.
+        """
+
+        def column(f):
+            return lambda s: np.asarray(f(s), dtype=float)[..., None]
+
+        return [column(f) for f in (self.cgf.dK, self.cgf.d2K, self.cgf.d3K, self.cgf.d4K)]
+
+    def _tilted_tail_expectation(
+        self, x, t, tilted, tail="upper", order=1, delta=None, correction=2
+    ):
+        r"""
+        Tail probability :math:`P(X\in A)` and the tail expectations
+        :math:`\mathbb{E}[Y_j1_{X\in A}]`, with :math:`A=\{X\geq x\}` (``tail="upper"``) or
+        :math:`\{X\leq x\}` (``"lower"``), at the saddle points ``t``, from the tilted means
+        :math:`g_j(s)=\mathbb{E}[Y_je^{sX}]/\mathbb{E}[e^{sX}]`, see
+        :meth:`es_contributions`.
+
+        ``tilted`` is a list of callables, the tilted means and their derivatives in
+        :math:`s`: ``tilted[k](s)`` returns :math:`g^{(k)}(s)` of shape ``s.shape + (m,)``
+        for ``k = 0, 1`` and, at order 2, ``k = 2``. An optional ``tilted[3]`` gives
+        :math:`g'''(0)` for the limit at :math:`s=0` of order 2; otherwise it is a central
+        difference of ``tilted[2]``.
+
+        With :math:`\mu_j=g_j(0)`, :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_jP(X\geq x)
+        +\frac{1}{2\pi i}\int H_j(s)e^{K(s)-sx}ds`, with amplitude
+        :math:`H_j(s)=(g_j(s)-\mu_j)A(s)` and :math:`A(s)=1/s`, or the lattice amplitude of
+        :meth:`_tail_amplitude`. :math:`H_j` has no pole, so the saddle point expansion
+        gives :math:`\phi(w)R_j` with :math:`R_j=H_j/\sqrt{K''}` at order 1 and
+
+        .. math::
+            R_j = \Big(H_j(1+\kappa)+\frac{\rho_3H_j'}{2\sqrt{K''}}
+            -\frac{H_j''}{2K''}\Big)\Big/\sqrt{K''}
+
+        at order 2, Kim and Kim (2015), (17) and (21). The lower tail flips the sign of the
+        integral. For a lattice, ``x`` is where the saddle point is solved, shifted by the
+        continuity correction as in :meth:`cdf`.
+
+        Returns the probabilities, of the shape of ``t``, and the expectations, of shape
+        ``t.shape + (m,)``.
+        """
+        x, t = np.asanyarray(x, dtype=float), np.asanyarray(t, dtype=float)
+        sign = 1 if tail == "lower" else -1
+        lattice = {"delta": delta, "correction": correction}
+        mu = np.asarray(tilted[0](np.zeros(1)), dtype=float)[0]
+
+        def w_of(x, t):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.sign(t) * np.sqrt(np.maximum(2 * (t * x - self.cgf.K(t)), 0))
+
+        def prob(x, t):  # Lugannani-Rice cdf or survival function
+            w, u = w_of(x, t), self._lattice_u(t, **lattice)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - 1 / u)
+
+        limit = self._cdf_limit_term(**lattice) / np.sqrt(2 * np.pi)
+        p = self._interpolate_cdf_near_zero(prob, x, t, 1 / 2 + sign * limit)
+        if order == 2:
+            p = p - sign * self._cdf_order2_term(x, t, **lattice)
+
+        def amplitude(t, k):  # H and its first k derivatives
+            t = np.asarray(t, dtype=float)
+            A = [a[..., None] for a in self._tail_amplitude(t, delta, correction)]
+            with np.errstate(invalid="ignore", over="ignore"):
+                D = [np.asarray(tilted[0](t), dtype=float) - mu]
+                D += [np.asarray(tilted[j](t), dtype=float) for j in range(1, k + 1)]
+                H = [D[0] * A[0]]
+                if k >= 1:
+                    H.append(D[1] * A[0] + D[0] * A[1])
+                if k >= 2:
+                    H.append(D[2] * A[0] + 2 * D[1] * A[1] + D[0] * A[2])
+            return H
+
+        sd0 = np.sqrt(self.cgf.d2K0)
+        a1 = np.asarray(tilted[1](np.zeros(1)), dtype=float)[0]
+        if order == 1:
+
+            def ratio(x, t):
+                (H,) = amplitude(t, 0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    return H / np.sqrt(np.asarray(self.cgf.d2K(t), dtype=float))[..., None]
+
+            r = self._interpolate_cdf_near_zero(ratio, x, t, a1 / sd0)
+        else:
+
+            def ratio(x, t):
+                H, H1, H2 = amplitude(t, 2)
+                d2Kt = np.asarray(self.cgf.d2K(t), dtype=float)[..., None]
+                rho3, kappa = (np.asarray(v)[..., None] for v in self._second_order_terms(t))
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    a = H * (1 + kappa) + rho3 * H1 / (2 * np.sqrt(d2Kt)) - H2 / (2 * d2Kt)
+                    return a / np.sqrt(d2Kt)
+
+            r = self._interpolate_near_zero_poly(
+                ratio, x, t, self._tilted_ratio_limit(tilted, a1, delta, correction)
+            )
+        with np.errstate(invalid="ignore"):
+            phi = sps.norm.pdf(w_of(x, t))[..., None]
+            retval = mu * np.asarray(p)[..., None] - sign * phi * r
+        return p, retval
+
+    def _tilted_ratio_limit(self, tilted, a1, delta=None, correction=2):
+        r"""
+        Limit at :math:`s=0` of the second-order :math:`R_j` of
+        :meth:`_tilted_tail_expectation`. With :math:`a_k=g_j^{(k)}(0)` and the amplitude
+        :math:`A(s)=1/s+c_0+c_1s+O(s^2)`, :math:`H_j(0)=a_1`, :math:`H_j'(0)=a_2/2+c_0a_1` and
+        :math:`H_j''(0)=a_3/3+c_0a_2+2c_1a_1`, so
+
+        .. math::
+            R_j(0) = \Big(H_j(0)(1+\kappa_0)+\frac{\rho_3H_j'(0)}{2\sqrt{K''(0)}}
+            -\frac{H_j''(0)}{2K''(0)}\Big)\Big/\sqrt{K''(0)}.
+
+        For :math:`g=K'` and :math:`A=1/s` this is
+        :math:`\sqrt{K''(0)}(1+(\rho_3^2-\rho_4)/24)`. NaN if the fourth cumulant cannot be
+        computed; the caller then interpolates without the limit.
+        """
+        try:
+            d4K0 = self.cgf.d4K0
+        except ImportError:  # no analytic derivatives and no numerical backend
+            return np.nan
+        k2, k3 = self.cgf.d2K0, self.cgf.d3K0
+        rho3, rho4 = k3 / np.power(k2, 3 / 2), d4K0 / k2**2
+        kappa = rho4 / 8 - 5 * rho3**2 / 24
+        zero = np.zeros(1)
+        a2 = np.asarray(tilted[2](zero), dtype=float)[0]
+        if len(tilted) > 3:
+            a3 = np.asarray(tilted[3](zero), dtype=float)[0]
+        else:
+            h = 1e-3 / np.sqrt(k2)
+            g2 = np.asarray(tilted[2](np.array([-h, h])), dtype=float)
+            a3 = (g2[1] - g2[0]) / (2 * h)
+        if delta is None:
+            c0, c1 = 0.0, 0.0
+        elif correction == 1:
+            c0, c1 = delta / 2, delta**2 / 12
+        else:
+            c0, c1 = 0.0, -(delta**2) / 24
+        H0, H1, H2 = a1, a2 / 2 + c0 * a1, a3 / 3 + c0 * a2 + 2 * c1 * a1
+        return (H0 * (1 + kappa) + rho3 * H1 / (2 * np.sqrt(k2)) - H2 / (2 * k2)) / np.sqrt(k2)
+
+    def _bw_limit(self):
+        r"""
+        Limit at :math:`t=0` of the Butler-Wood correction :math:`(x-\mu)/w^3-1/(tu)`, which
+        is :math:`\sqrt{K''(0)}(\rho_4-\rho_3^2)/24` with :math:`\rho_3=K'''(0)/K''(0)^{3/2}`
+        and :math:`\rho_4=K''''(0)/K''(0)^2`. NaN if the fourth cumulant cannot be computed.
+        """
+        try:
+            d4K0 = self.cgf.d4K0
+        except ImportError:  # no analytic derivatives and no numerical backend
+            return np.nan
+        d2K0 = self.cgf.d2K0
+        rho3 = self.cgf.d3K0 / np.power(d2K0, 3 / 2)
+        return np.sqrt(d2K0) * (d4K0 / d2K0**2 - rho3**2) / 24
+
+    def _interpolate_near_zero_poly(self, formula, x, t, limit=None):
+        r"""
+        Evaluate ``formula(x, t)``, but replace values with :math:`|t|<2h` by the cubic through
+        the values at :math:`t=\pm h,\pm 2h`, where :math:`h` is ``_pe_singular_width``, see
+        :meth:`_singular_width`. If the limit at :math:`t=0` is given and finite, the quartic
+        through it and these four values is used instead.
+        """
+        retval = formula(x, t)
+        h = self._singular_width(self._pe_singular_width)
+        # The formula may return a column per quantity, see _tilted_tail_expectation
+        t = np.asanyarray(t)
+        t = t.reshape(t.shape + (1,) * (np.ndim(retval) - t.ndim))
+        near = np.abs(t) < 2 * h
+        if np.any(near):
+            nodes = np.array([-2.0, -1.0, 1.0, 2.0]) * h
+            values = np.asarray(formula(self.cgf.dK(nodes), nodes), dtype=float)
+            if limit is not None and np.all(np.isfinite(limit)):
+                limit = np.broadcast_to(limit, values.shape[1:])
+                nodes = np.append(nodes, 0.0)
+                values = np.concatenate([values, limit[None]])
+            if np.all(np.isfinite(values)):
+                coef = np.polyfit(nodes / h, values, len(nodes) - 1)
+            else:
+                coef = np.full((len(nodes),) + values.shape[1:], np.nan)
+            retval = np.where(near, np.polyval(coef, t / h), retval)
+        return retval
+
+    @type_wrapper(xloc=1)
+    def expected_shortfall(
+        self,
+        q,
+        tail="upper",
+        backend="Martin",
+        fillna=np.nan,
+        t0=None,
+        ttol=1e-4,
+        order=1,
+        delta=None,
+        correction=None,
+        **kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall at level ``q``.
+
+        For ``tail="upper"`` (default) :math:`X` is a loss, the value-at-risk is the quantile
+        :math:`\text{VaR}_q=F^{-1}(q)`, e.g., with :math:`q=0.99`, and
+
+        .. math::
+            \text{ES}_q = \mathbb{E}[X\mid X > \text{VaR}_q]
+            = \frac{\mathbb{E}[X 1_{X>\text{VaR}_q}]}{1-q},
+
+        Broda and Paolella (2011), (32.67), Kwok and Zheng (2018), (5.19a). For
+        ``tail="lower"`` :math:`X` is a return or profit, and
+        :math:`\text{ES}_q=\mathbb{E}[X\mid X\leq F^{-1}(q)]`, e.g., with :math:`q=0.01`. The
+        quantile is :meth:`ppf`, the tail expectation :meth:`partial_expectation`, both with
+        the saddle point of the quantile, so no extra root finding is needed.
+
+        ``backend="Gordy"`` instead writes the tail expectation of a nonnegative loss as a
+        tail probability of its size-biased version :math:`\tilde X`, see
+        :func:`~spapprox.size_biased`: :math:`\mathbb{E}[X1_{X>x}]=\mu P(\tilde X>x)`, so
+
+        .. math::
+            \text{ES}_q = \frac{\mu}{1-q}P(\tilde X>\text{VaR}_q),
+
+        Gordy (2004), Kwok and Zheng (2018), (5.33). The tail probability is the
+        Lugannani-Rice cdf of :math:`\tilde X`, at the cost of one more saddle point. Being a
+        tail probability, it also works for a lattice loss: with ``delta``, :math:`\text{VaR}_q`
+        is the lattice quantile :math:`v` of :meth:`ppf` and the expected shortfall is the
+        coherent one of Acerbi and Tasche (2002), Kwok and Zheng (2018), (5.23),
+
+        .. math::
+            \text{ES}_q = \frac{\mathbb{E}[X1_{X\geq v}]-v\big(q-P(X<v)\big)}{1-q},
+            \qquad \mathbb{E}[X1_{X\geq v}]=\mu P(\tilde X\geq v),
+
+        with both probabilities from the lattice cdf. The correction term removes the part of
+        the atom at :math:`v` that lies below level :math:`q`: the expected shortfall runs from
+        :math:`\mathbb{E}[X\mid X\geq v]` at :math:`q=P(X<v)` to
+        :math:`\mathbb{E}[X\mid X>v]` at :math:`q=P(X\leq v)`. Only for ``tail="upper"``.
+
+        Parameters
+        ----------
+        q : array_like
+            The levels, strictly between 0 and 1.
+        tail : str, optional
+            ``"upper"`` (default) or ``"lower"``, see above.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"BW"``, see :meth:`partial_expectation`, or
+            ``"Gordy"``, see above.
+        fillna : float, optional
+            The value to replace NaNs with.
+        order : int, optional
+            1 (default), or 2 for the second-order partial expectation and quantile, see
+            :meth:`partial_expectation` and :meth:`cdf`. Order 2 requires
+            ``backend="Martin"`` or ``"Gordy"``.
+        delta : float, optional
+            Span of a lattice loss, only with ``backend="Gordy"``, see above. The lattice is
+            assumed to contain the lower bound of the support, as in :meth:`ppf`.
+        correction : int, optional
+            Continuity correction of the lattice cdf, only with ``delta``, see :meth:`cdf`.
+        t0, ttol, **kwargs
+            Passed on to the quantile solver, see :meth:`ppf`.
+
+        Returns
+        -------
+        float or array_like
+            The approximate expected shortfall.
+
+        References
+        ----------
+        [1] Martin (2006) - The saddlepoint method and portfolio optionalities. Risk Magazine.
+
+        [2] Broda, Paolella (2011) - Saddlepoint approximations: a review and some new
+            applications. Handbook of Computational Statistics, Section 32.6.
+
+        [3] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.
+
+        [4] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.),
+            CreditRisk+ in the Banking Industry.
+
+        [5] Acerbi, Tasche (2002) - On the coherence of expected shortfall. Journal of Banking
+            & Finance.
+        """
+        if not np.all((0 < q) & (q < 1)):
+            raise ValueError("q must lie strictly between 0 and 1")
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend == "Gordy":
+            if tail != "upper":
+                raise ValueError("backend='Gordy' requires tail='upper'")
+            _check_order(order)
+            return self._expected_shortfall_gordy(
+                q, fillna, t0, ttol, order, delta, correction, **kwargs
+            )
+        if delta is not None or correction is not None:
+            raise ValueError("delta and correction require backend='Gordy'")
+        _check_pe_options(backend, order)
+        t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+        pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order)
+        y = pe / (1 - q) if tail == "upper" else pe / q
+        return np.where(np.isnan(y), fillna, y)
+
+    @property
+    def _size_biased_approx(self):
+        """The approximation of the size-biased variable, see :func:`~spapprox.size_biased`."""
+        if not hasattr(self, "_size_biased_approx_cache"):
+            self._size_biased_approx_cache = UnivariateSaddlePointApprox(_size_biased(self.cgf))
+        return self._size_biased_approx_cache
+
+    def _expected_shortfall_gordy(self, q, fillna, t0, ttol, order, delta, correction, **kwargs):
+        r"""
+        Expected shortfall of a nonnegative loss from the tail probability of its size-biased
+        version, see :meth:`expected_shortfall`.
+        """
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        mu = float(self.cgf.dK0)
+        sb = self._size_biased_approx  # raises for a nonpositive mean
+        q = np.asanyarray(q, dtype=float)
+        with np.errstate(all="ignore"):
+            if delta is None:
+                t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+                var = np.asanyarray(self.cgf.dK(t), dtype=float)
+                tail = np.asanyarray(sb.cdf(x=var, order=order, tail="upper"), dtype=float)
+                y = mu * tail / (1 - q)
+            else:
+                lattice = {"delta": delta, "correction": correction, "order": order}
+                var = np.asanyarray(self.ppf(q, t0=t0, ttol=ttol, **lattice, **kwargs))
+                below = np.atleast_1d(var - delta)
+                # Below the support P(X < v) = 0 and P(X~ >= v) = 1; the cdfs may fail there
+                inside = below >= _lower_bound_with_slack(self.support()[0])
+                F, tail = np.zeros(below.shape), np.ones(below.shape)
+                if np.any(inside):
+                    xb = below[inside]
+                    F[inside] = np.asanyarray(self.cdf(x=xb, **lattice), dtype=float)
+                    sf = sb.cdf(x=xb, tail="upper", **lattice)
+                    tail[inside] = np.asanyarray(sf, dtype=float)
+                F, tail = F.reshape(np.shape(var)), tail.reshape(np.shape(var))
+                y = (mu * tail - var * (q - F)) / (1 - q)
+        return np.where(np.isnan(y), fillna, y)
+
+
+    def var_contributions(
+        self, x=None, t=None, tilted_mean=None, order=1, fillna=np.nan, **solver_kwargs
+    ):
+        r"""
+        Saddle point approximation of the VaR contributions :math:`\mathbb{E}[Y_j\mid X=x]`,
+        from the tilted means :math:`g_j(s)=\mathbb{E}[Y_je^{sX}]/\mathbb{E}[e^{sX}]` of
+        variables :math:`Y_j`, usually the parts of :math:`X=\sum_jY_j`.
+
+        This is :meth:`MultivariateSaddlePointApprox.var_contributions` for models without a
+        joint cumulant generating function that we can afford, such as CreditRisk+, see
+        :func:`~spapprox.creditrisk_plus_tilted_mean`. At order 1 the contribution is
+        :math:`g_j(t)`, at order 2
+
+        .. math::
+            g_j + \frac{1}{1+\kappa}\left(\frac{\rho_3g_j'}{2\sqrt{K''}}
+            - \frac{g_j''}{2K''}\right),
+
+        at the saddle point :math:`t`, Kim and Kim (2015), (11). If :math:`\sum_jg_j=K'`, the
+        contributions add up to :math:`x`. For a lattice :math:`X` the same formulas give
+        :math:`\mathbb{E}[Y_j\mid X=x]` at a lattice point :math:`x`, see
+        :meth:`MultivariateSaddlePointApprox.var_contributions` for their accuracy.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            Values of :math:`X`, e.g. its value at risk.
+        t : array_like, optional (either x or t must be provided)
+            Saddle points, :math:`K'(t)=x`. If not provided, they are computed by root finding.
+        tilted_mean : sequence of callable
+            :math:`g`, :math:`g'` and, at order 2, :math:`g''`, each mapping an array ``s`` to
+            an array of shape ``s.shape + (m,)``, one column per :math:`Y_j`.
+        order : int, optional
+            1 (default) or 2, see above.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x`` or ``t``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``t``) if that is a pandas Series.
+
+        References
+        ----------
+        [1] Martin, Thompson, Browne (2001) - VAR: who contributes and how much? Risk 14(8).
+
+        [2] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.3.
+
+        [3] Gordy (2002) - Saddlepoint approximation of CreditRisk+. Journal of Banking &
+            Finance.
+        """
+        assert x is not None or t is not None
+        _check_order(order)
+        tilted = _check_tilted_mean(tilted_mean, order + 1)
+        given = x if t is None else t
+        if t is None:
+            t = self._dK_inv(np.asarray(x, dtype=float), **solver_kwargs)
+        s = np.atleast_1d(np.asarray(t, dtype=float))
+        return _contributions_output(self._var_contributions(s, tilted, order), given, fillna)
+
+    def _var_contributions(self, s, tilted, order):
+        r"""
+        :math:`\mathbb{E}[Y_j\mid X=K'(s)]` at the saddle points ``s``, a 1-d array, see
+        :meth:`var_contributions`; shape ``(n, m)``.
+        """
+        g = np.asarray(tilted[0](s), dtype=float)
+        if order == 2:
+            g1, g2 = (np.asarray(tilted[k](s), dtype=float) for k in (1, 2))
+            k2 = np.asarray(self.cgf.d2K(s), dtype=float)[:, None]
+            rho3, kappa = (np.asarray(v)[:, None] for v in self._second_order_terms(s))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                g = g + (rho3 * g1 / (2 * np.sqrt(k2)) - g2 / (2 * k2)) / (1 + kappa)
+        return g
+
+    def es_contributions(
+        self,
+        x=None,
+        t=None,
+        tilted_mean=None,
+        tail="upper",
+        order=1,
+        backend="Martin",
+        delta=None,
+        correction=None,
+        q=None,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        Saddle point approximation of the expected shortfall contributions
+        :math:`\mathbb{E}[Y_j\mid X\geq x]`, from the tilted means
+        :math:`g_j(s)=\mathbb{E}[Y_je^{sX}]/\mathbb{E}[e^{sX}]` of variables :math:`Y_j`,
+        usually the parts of :math:`X=\sum_jY_j`.
+
+        ``backend="Martin"`` (default) is
+        :meth:`MultivariateSaddlePointApprox.es_contributions`, with :math:`g_j` given instead
+        of derived from a joint cumulant generating function, see there for the formulas:
+        :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_jP(X\geq x)+\frac{1}{2\pi i}\int
+        H_j(s)e^{K(s)-sx}ds` with :math:`H_j(s)=(g_j(s)-\mu_j)/s`. If :math:`\sum_jg_j=K'`,
+        the contributions add up to :math:`\mathbb{E}[X\mid X\geq x]` exactly. Use it with
+        :func:`~spapprox.creditrisk_plus_tilted_mean` for CreditRisk+.
+
+        For a lattice :math:`X` with span ``delta``, :math:`1/s` becomes the lattice amplitude
+        :math:`\delta/(1-e^{-s\delta})` (first continuity correction) or
+        :math:`\delta/(2\sinh(s\delta/2))` (second), as in the lattice :meth:`cdf`, so that
+        :math:`H_j` still has no pole: :math:`P(X\geq x)` and the integral are approximated at
+        :math:`x` and :math:`x-\delta/2`. The second-order lattice form is derived here as the
+        lattice cdf of order 2 is, and checked against exact CreditRisk+ contributions.
+
+        ``backend="Gordy"`` writes :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_j\tilde P_j(X\geq x)`,
+        with :math:`\tilde P_j` the measure tilted by :math:`Y_j/\mu_j`, under which :math:`X`
+        has cumulant generating function :math:`K(s)+\log g_j(s)-\log\mu_j`. For
+        :math:`Y_j=X` this is :func:`~spapprox.size_biased`, and the approach is that of
+        ``expected_shortfall(backend="Gordy")``; Gordy (2004) applies it to CreditRisk+
+        contributions. Each tail probability is a (lattice) :meth:`cdf`, at the cost of one
+        saddle point per variable and point. It needs :math:`Y_j\geq 0` with
+        :math:`\mu_j>0`, only does the upper tail, and the contributions add up to
+        :math:`\mathbb{E}[X\mid X\geq x]` only approximately.
+
+        With ``q`` instead of ``x``, the contributions are those to the expected shortfall at
+        level :math:`q`, at :math:`x=v`, the value at risk of :meth:`ppf`. For a continuous
+        :math:`X` that is :math:`\mathbb{E}[Y_j\mid X\geq v]`. For a lattice, they are the
+        contributions to the coherent expected shortfall of
+        ``expected_shortfall(backend="Gordy", delta=...)``, which splits the atom at
+        :math:`v`, Acerbi and Tasche (2002):
+
+        .. math::
+            \frac{\mathbb{E}[Y_j1_{X\geq v}]-\mathbb{E}[Y_j\mid X=v]\big(q-P(X<v)\big)}
+            {1-q},
+
+        with :math:`\mathbb{E}[Y_j\mid X=v]` from :meth:`var_contributions` at the same order,
+        and :math:`P(X<v)` from the same approximation as the tail expectations. For the lower
+        tail, :math:`\big(\mathbb{E}[Y_j1_{X\leq v}]-\mathbb{E}[Y_j\mid X=v](P(X\leq v)-q)
+        \big)/q`. With ``backend="Martin"`` and :math:`\sum_jg_j=K'` they add up exactly to
+        that coherent expected shortfall, with the tail expectation of :math:`X` from the
+        same formula; with ``"Gordy"`` approximately to
+        ``expected_shortfall(backend="Gordy", delta=...)``.
+
+        Parameters
+        ----------
+        x : array_like, optional (one of x, t and q must be provided)
+            Values of :math:`X`, e.g. its value at risk; lattice points for a lattice.
+        t : array_like, optional (one of x, t and q must be provided)
+            Saddle points. For a lattice and ``backend="Martin"`` they must solve the saddle
+            point equation at the continuity corrected point: :math:`x` (first correction) or
+            :math:`x-\delta/2` (second) for the upper tail, :math:`x+\delta` or
+            :math:`x+\delta/2` for the lower tail. For ``"Gordy"``, :math:`K'(t)` is taken as
+            the lattice point.
+        tilted_mean : sequence of callable
+            :math:`g`, :math:`g'`, :math:`g''`, optionally :math:`g'''`, each mapping an array
+            ``s`` to an array of shape ``s.shape + (m,)``, one column per :math:`Y_j`.
+            :math:`g''` is needed at order 2 and for ``"Gordy"``; :math:`g'''` is used, if
+            given, for the limit at :math:`t=0` of order 2 and the third derivative of the
+            tilted cumulant generating function of ``"Gordy"``.
+        tail : str, optional
+            ``"upper"`` (default) for :math:`\mathbb{E}[Y_j\mid X\geq x]` or ``"lower"`` for
+            :math:`\mathbb{E}[Y_j\mid X\leq x]`.
+        order : int, optional
+            1 (default) or 2.
+        backend : str, optional
+            ``"Martin"`` (default) or ``"Gordy"``, see above.
+        delta : float, optional
+            Span of a lattice :math:`X`. Default ``None``: continuous.
+        correction : int, optional
+            Continuity correction, 1 or 2 (default), only with ``delta``, see :meth:`cdf`.
+        q : array_like, optional
+            Levels of the expected shortfall, strictly between 0 and 1, instead of ``x`` or
+            ``t``, see above.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        numpy.ndarray or pandas.DataFrame
+            Shape ``(m,)`` for a scalar ``x``, ``t`` or ``q``, ``(n, m)`` for ``n`` points, a
+            DataFrame with the index of ``x`` (or ``t``, ``q``) if that is a pandas Series.
+
+        References
+        ----------
+        [1] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
+            applications to risk management. arXiv:1510.01858, Theorem 3.7.
+
+        [2] Gordy (2004) - Saddlepoint approximation. In: Gundlach, Lehrbass (eds.),
+            CreditRisk+ in the Banking Industry.
+
+        [3] Daniels (1987) - Tail probability approximations.
+
+        [4] Kwok, Zheng (2018) - Saddlepoint Approximation Methods in Financial Engineering,
+            Section 5.2.2.
+
+        [5] Acerbi, Tasche (2002) - On the coherence of expected shortfall. Journal of Banking
+            & Finance.
+        """
+        if sum(v is not None for v in (x, t, q)) != 1:
+            raise ValueError("exactly one of x, t and q must be provided")
+        _check_order(order)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend not in ("Martin", "Gordy"):
+            raise ValueError("backend must be either 'Martin' or 'Gordy'")
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        correction = _check_correction(correction, delta)
+        if backend == "Gordy" and tail != "upper":
+            raise ValueError("backend='Gordy' requires tail='upper'")
+        tilted = _check_tilted_mean(tilted_mean, 3 if backend == "Gordy" else order + 1)
+        given = q if q is not None else (x if t is None else t)
+        if q is not None:
+            levels = np.atleast_1d(np.asarray(q, dtype=float))
+            if not np.all((0 < levels) & (levels < 1)):
+                raise ValueError("q must lie strictly between 0 and 1")
+            lattice = {"order": order}
+            if delta is not None:
+                lattice.update(delta=delta, correction=correction)
+            x = np.atleast_1d(np.asarray(self.ppf(levels, **lattice), dtype=float))
+        x, p, num = self._tail_parts(
+            x, t, tilted, tail, order, backend, delta, correction, **solver_kwargs
+        )
+        p = np.asarray(p, dtype=float).reshape(-1, 1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if q is None or delta is None:
+                c = num / p
+            else:
+                c = self._coherent_es_contributions(
+                    x, levels, p, num, tilted, tail, order, **solver_kwargs
+                )
+        return _contributions_output(c, given, fillna)
+
+    def _tail_parts(self, x, t, tilted, tail, order, backend, delta, correction, **solver_kwargs):
+        r"""
+        The points ``x`` (1-d), the tail probabilities :math:`P(X\geq x)` (or
+        :math:`\leq x`) and the tail expectations :math:`\mathbb{E}[Y_j1_{X\geq x}]` of
+        :meth:`es_contributions`, from ``x`` or the saddle points ``t``; arguments validated.
+        With both, ``t`` solves the saddle point equation at the continuity corrected ``x``
+        (see ``_saddle_point_offset``) and for ``backend="Gordy"`` starts its searches.
+        """
+        if backend == "Gordy":
+            if x is None:
+                x, t = self.cgf.dK(np.asarray(t, dtype=float)), None
+            x = np.atleast_1d(np.asarray(x, dtype=float))
+            p, num = self._es_contributions_gordy(x, tilted, order, delta, correction, t)
+            return x, p, num
+        if t is None:
+            offset = _saddle_point_offset(tail, delta, correction)
+            t = self._dK_inv(np.asarray(x, dtype=float) + offset, **solver_kwargs)
+        s = np.atleast_1d(np.asarray(t, dtype=float))
+        x = np.atleast_1d(np.asarray(x, dtype=float)) if x is not None else None
+        p, num = self._tilted_tail_expectation(
+            self.cgf.dK(s), s, tilted, tail, order, delta, correction
+        )
+        return x, p, num
+
+    def _coherent_es_contributions(self, v, q, p, num, tilted, tail, order, **solver_kwargs):
+        r"""
+        Contributions to the coherent expected shortfall of a lattice :math:`X` at level
+        ``q``, from the value at risk ``v``, the tail probability ``p`` and tail expectations
+        ``num`` at ``v``, see :meth:`es_contributions`.
+        """
+        q = q[:, None]
+        # The part of the atom at v that lies on the wrong side of level q
+        atom = q - (1 - p) if tail == "upper" else p - q
+        s = np.atleast_1d(np.asarray(self._dK_inv(v, **solver_kwargs), dtype=float))
+        g = self._var_contributions(s, tilted, order)
+        return (num - g * atom) / ((1 - q) if tail == "upper" else q)
+
+    def _es_contributions_gordy(self, x, tilted, order, delta, correction, t=None):
+        r"""
+        :math:`P(X\geq x)` and :math:`\mathbb{E}[Y_j1_{X\geq x}]=\mu_j\tilde P_j(X\geq x)`,
+        see :meth:`es_contributions`, with ``x`` a 1-d array. ``t``, optional, are the saddle
+        points of :math:`X` at the continuity corrected points, as for ``backend="Martin"``.
+        """
+        lattice = {"order": order}
+        shift = 0.0
+        if delta is not None:
+            lattice.update(delta=delta, correction=correction)
+            shift = delta if correction == 1 else delta / 2
+        below = x - delta if delta is not None else x
+        # Below the support all tail probabilities are 1; the cdfs may fail there
+        lo = _lower_bound_with_slack(self.support()[0])
+        inside = below >= lo if delta is not None else np.ones(x.shape, bool)
+        mu = np.asarray(tilted[0](np.zeros(1)), dtype=float)[0]
+        tails = np.ones((x.size, mu.size + 1))
+        if np.any(inside):
+            # The cdf of the lattice solves the saddle point equation at the shifted point;
+            # the saddle point of X there starts each root search
+            xs = below[inside] + shift
+            with np.errstate(all="ignore"):
+                if t is None:
+                    t0 = np.asarray(self._dK_inv(xs), dtype=float)
+                else:
+                    t0 = np.atleast_1d(np.asarray(t, dtype=float))[inside]
+                sf = self.cdf(t=t0, tail="upper", **lattice)
+                tails[inside, -1] = np.asarray(sf, dtype=float)
+                for j in range(mu.size):
+                    approx = UnivariateSaddlePointApprox(_tilted_size_biased(self.cgf, tilted, j))
+                    # The tilted support can start higher: at v_j for an obligor loss v_j D_j
+                    ok = below[inside] >= _lower_bound_with_slack(approx.support()[0])
+                    if np.any(ok):
+                        tj = np.asarray(approx.cgf.dK_inv(xs[ok], t0=t0[ok]), dtype=float)
+                        rows = np.flatnonzero(inside)[ok]
+                        sf = approx.cdf(t=tj, tail="upper", **lattice)
+                        tails[rows, j] = np.asarray(sf, dtype=float)
+        return tails[:, -1], mu * tails[:, :-1]
+
+    def support(self):
+        r"""
+        Lower and upper bound of the support of the random variable, possibly infinite.
+
+        The support is the closure of the range of :math:`K'`, so its bounds are the limits of
+        :math:`K'(t)` as :math:`t` tends to the bounds of the domain of :math:`K`. They are
+        approximated by stepping :math:`t` geometrically towards each bound: if :math:`K'(t)`
+        converges, its limit is returned, otherwise an infinite bound.
+
+        Returns
+        -------
+        tuple of float
+        """
+        if not hasattr(self, "_support_cache"):
+            self._support_cache = tuple(
+                self._support_bound(b, s) for b, s in zip(self._t_domain_bounds(), (-1, 1))
+            )
+        return self._support_cache
+
+    def _support_bound(self, t_bound, sign, max_iter=60, rtol=1e-10):
+        k = np.arange(max_iter)
+        if np.isinf(t_bound):
+            ts = sign * 2.0**k
+        else:
+            ts = t_bound * (1 - 2.0 ** (-k))
+            # Within about 1e-12 of a finite bound, K'(t) is rounding noise: where the cgf
+            # diverges there, its last values can stall and look converged, depending on
+            # the machine's rounding (e.g. 1 - b A(t) in CreditRisk+). So stop before.
+            ts = ts[np.abs(t_bound - ts) > 1e-12 * max(abs(t_bound), np.finfo(float).tiny)]
+        with np.errstate(all="ignore"):
+            xs = np.asarray(self.cgf.dK(ts), dtype=float)
+            sd = float(np.sqrt(self.cgf.d2K0))
+        xs = xs[: np.argmax(np.isnan(xs))] if np.any(np.isnan(xs)) else xs
+        if len(xs) < 3 or np.isinf(xs[-1]):
+            return sign * np.inf
+        d1, d2 = xs[-1] - xs[-2], xs[-2] - xs[-3]
+        if np.abs(d1) > rtol * max(sd, np.abs(xs[-1])):
+            return sign * np.inf
+        # Aitken extrapolation of the (typically geometric) convergence
+        limit = xs[-1] - d1**2 / (d1 - d2) if d1 != d2 else xs[-1]
+        return 0.0 if np.abs(limit) <= rtol * sd else float(limit)
+
+    def _t_domain_bounds(self):
+        """
+        Lower and upper bounds of the domain of the cumulant generating function in terms of
+        :math:`t`, possibly infinite. Linear inequality constraints are not taken into account.
+        """
+        domain = self.cgf.domain.mul(1 / self.cgf.scale)
+        lower = max(
+            (np.nanmax(v) for v in (domain.g, domain.ge) if v is not None), default=-np.inf
+        )
+        upper = min((np.nanmin(v) for v in (domain.l, domain.le) if v is not None), default=np.inf)
+        return lower, upper
+
+    def infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=500):
+        """
+        Infers a suitable range for :math:`t` so that it covers roughly the entire probability
+        mass.
+
+        The bounds are expanded until the cdf is close to zero (lower bound) or one (upper
+        bound). For lattice or bounded-support distributions the saddle point cdf may never
+        get there: it can turn around, leave :math:`[0, 1]`, or become ``nan``. Such a step is
+        treated as the end of the usable range, and the last valid bound is returned with a
+        warning.
+
+        Parameters
+        ----------
+        atol, rtol : float, optional
+            Tolerances for the cdf to be close to 0 and 1.
+        max_iter : int, optional
+            Maximum number of expansion steps per bound.
+
+        Returns
+        -------
+        list of float
+            The lower and upper bound ``[lb, ub]`` of :math:`t`, with ``lb <= 0 <= ub``.
+        """
+        lb, ub, _, _ = self._infer_t_range(atol=atol, rtol=rtol, max_iter=max_iter)
+        return [lb, ub]
+
+    def _infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=500):
+        """
+        Implements :meth:`infer_t_range`, but also returns, per bound, whether the cdf reached
+        its target.
+        """
+        # Determine initial range
+        lb = next(-1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(-1 * 0.9**i)))
+        ub = next(1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i)))
+        cdf_lb = self.cdf(x=self.cgf.dK(lb), t=lb, fillna=np.nan)
+        cdf_ub = self.cdf(x=self.cgf.dK(ub), t=ub, fillna=np.nan)
+        if not (lb < ub and 0 <= cdf_lb < cdf_ub <= 1):
+            raise ValueError(
+                "Could not infer a t range: the cdf is not valid and increasing at the initial "
+                f"bounds t={lb}, t={ub} (cdf {cdf_lb}, {cdf_ub})"
+            )
+
+        def expand(bound, cdf_bound, target):
+            # Expand bound (away from zero) until the cdf is close to target; a step is only
+            # accepted if the cdf stays valid and moves towards target
+            scalings = (1 - 1 / fib(i) for i in range(3, 100))
+            scaling = next(scalings)
+            for _ in range(max_iter):
+                if np.isclose(cdf_bound, target, atol=atol, rtol=rtol):
+                    return bound, True
+                new = bound / scaling
+                x_new = self.cgf.dK(new)
+                if np.isfinite(x_new):
+                    cdf_new = self.cdf(x=x_new, t=new, fillna=np.nan)
+                    if 0 <= cdf_new <= 1 and abs(cdf_new - target) < abs(cdf_bound - target):
+                        bound, cdf_bound = new, cdf_new
+                        continue
+                try:
+                    scaling = next(scalings)
+                except StopIteration:
+                    break
+            warnings.warn(
+                f"Could not expand t range until cdf={target}, stopped at t={bound} with "
+                f"cdf={cdf_bound}; the saddle point cdf may not reach {target}, e.g., for "
+                "lattice or bounded-support distributions",
+                RuntimeWarning,
+                stacklevel=4,
+            )
+            return bound, False
+
+        lb, lb_converged = expand(lb, cdf_lb, 0)
+        ub, ub_converged = expand(ub, cdf_ub, 1)
+        assert lb <= 0 <= ub
+        return lb, ub, lb_converged, ub_converged
+
+    def fit_saddle_point_eqn(self, t_range=None, atol=1e-4, rtol=1e-4, num=1000, **solver_kwargs):
+        """
+        Solve the saddle point equation on a grid over the given range, and use linear
+        interpolation, polished by a few Newton steps, to solve the saddle point equation
+        from now onwards.
+
+        This speeds up repeated evaluations of :meth:`pdf` and :meth:`cdf` given ``x``.
+        Outside the grid, or where Newton's method does not converge, the numerical solver
+        is used. :meth:`clear_cache` removes the fit.
+
+        If t_range is not provided, it will be assumed that the cumulant generating
+        function is defined in a neighborhood of zero. The range will be computed
+        by scaling iteratively, until there is little mass left beyond it, see
+        :meth:`infer_t_range`.
+
+        Parameters
+        ----------
+        t_range : sequence of float, optional
+            Lower and upper bound of :math:`t`.
+        atol, rtol : float, optional
+            Tolerances passed to :meth:`infer_t_range`.
+        num : int, optional
+            Number of grid points, equally spaced in :math:`x`. Default is 1000.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+        """
+        if t_range is None:
+            if hasattr(self, "_t_cache"):
+                t_range = [self._t_cache[0], self._t_cache[-1]]
+            else:
+                t_range = self.infer_t_range(atol=atol, rtol=rtol)
+        # Solve saddle point equation
+        self._x_cache = np.linspace(*self.cgf.dK(t_range), num=num)
+        self._t_cache = self.cgf.dK_inv(self._x_cache, **solver_kwargs)
+
+    def fit_ppf(self, t_range=None, atol=1e-4, rtol=1e-4, num=1000):
+        """
+        Fit the inverse of the cumulative distribution function using linear interpolation.
+
+        If t_range is not provided, it is taken from a previous fit (of the ppf or the
+        saddle point equation), or inferred otherwise.
+
+        After the fit, :meth:`ppf` interpolates. :meth:`clear_cache` removes the fit.
+
+        Parameters
+        ----------
+        t_range : sequence of float, optional
+            Lower and upper bound of :math:`t`.
+        atol, rtol : float, optional
+            Tolerances passed to :meth:`infer_t_range`.
+        num : int, optional
+            Number of grid points, equally spaced in :math:`x`. Default is 1000.
+        """
+        if t_range is None:
+            if hasattr(self, "_ppf_t_cache"):
+                t_range = [self._ppf_t_cache[0], self._ppf_t_cache[-1]]
+            elif hasattr(self, "_t_cache"):
+                t_range = [self._t_cache[0], self._t_cache[-1]]
+            else:
+                t_range = self.infer_t_range(atol=atol, rtol=rtol)
+        x_range = np.linspace(*self.cgf.dK(t_range), num=num)
+        t = self._dK_inv(x_range)
+        self._cdf_cache = self.cdf(x=x_range, t=t)
+        self._ppf_t_cache = t
+
+    @type_wrapper(xloc=1)
+    def _dK_inv(self, x, **solver_kwargs):
+        if hasattr(self, "_x_cache") and hasattr(self, "_t_cache"):
+            x = np.asanyarray(x, dtype=float)
+            t = np.atleast_1d(
+                np.interp(x, self._x_cache, self._t_cache, left=np.nan, right=np.nan)
+            )
+            xr = np.atleast_1d(x)
+            # Linear interpolation is only a first guess: close to the mean, where t is small,
+            # the cdf approximations amplify the error in t. Polish it by Newton's method.
+            tol = 1e-10 * (1 + np.abs(xr))
+            with np.errstate(all="ignore"):
+                for _ in range(5):
+                    res = np.asarray(self.cgf.dK(t), dtype=float) - xr
+                    todo = np.isfinite(res) & (np.abs(res) > tol)
+                    if not todo.any():
+                        break
+                    tn = t[todo] - res[todo] / np.asarray(self.cgf.d2K(t[todo]), dtype=float)
+                    ok = np.isfinite(tn) & self.cgf.domain.is_in_domain(tn)
+                    t[np.flatnonzero(todo)[ok]] = tn[ok]
+                res = np.asarray(self.cgf.dK(t), dtype=float) - xr
+            # Outside the fitted grid, or where Newton's method did not converge, fall back to
+            # the root solver instead of clamping
+            missing = ~(np.abs(res) <= tol)
+            if np.any(missing):
+                t[missing] = super()._dK_inv(xr[missing], **solver_kwargs)
+            return t.reshape(x.shape)
+        else:
+            return super()._dK_inv(x, **solver_kwargs)
+
+
+class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
+    r"""
+    Given the cumulant generating function of a univariate random variable, this class
+    provides the saddle point approximation of the sample mean of the random variable.
+
+    Given :math:`n` i.i.d. random variables :math:`X_1, \ldots, X_n` with
+    cumulant generating function :math:`K`, the cumulant generating function
+    of the sample mean :math:`\bar{X}` is given by
+
+    .. math::
+        K_{\bar{X}}(t) = \sum_{i=1}^n K(t/n) = n K(t/n),
+
+    see :func:`~spapprox.univariate_sample_mean`. The attribute ``cgf`` holds the cgf of
+    :math:`\bar X`, so ``pdf``, ``cdf`` and ``ppf`` are those of the sample mean. With the cgf
+    of :func:`~spapprox.univariate_empirical` this approximates the bootstrap distribution
+    of the mean without resampling (Davison and Hinkley, 1988).
+
+    Parameters
+    ----------
+    cgf : UnivariateCumulantGeneratingFunction
+        The cumulant generating function of the random variable.
+    sample_size : int
+        The sample size on which the sample mean is to be estimated.
+    pdf_normalization : float, optional
+        The normalization constant of the probability density function. If not
+        provided, it will be computed using numerical integration.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> approx = spa.UnivariateSaddlePointApproxMean(spa.exponential(), sample_size=10)
+    >>> round(approx.cdf(t=0), 4)  # exact: gamma(10, scale=0.1).cdf(1) = 0.5421
+    0.5421
+
+    See ``examples/example_parametric_bootstrap.py`` and
+    ``examples/example_nonparametric_bootstrap.py``.
+
+    References
+    ----------
+    [1] Daniels (1954) - Saddlepoint approximations in statistics
+    [2] Davison, Hinkley (1988) - Saddlepoint approximations in resampling methods
+    [3] Butler (2007) - Saddlepoint Approximations with Applications, Section 3.4
+    """
+
+    def __init__(self, cgf, sample_size, pdf_normalization=None):
+        assert isinstance(cgf, UnivariateCumulantGeneratingFunction)
+        self.sample_size = sample_size
+        cgf = univariate_sample_mean(cgf, sample_size)
+        super().__init__(cgf, pdf_normalization=pdf_normalization)
+
+
+def _check_pe_options(backend, order):
+    """Validate the ``backend`` and ``order`` arguments of the partial expectation."""
+    if backend not in ("Martin", "BW"):
+        raise ValueError("backend must be either 'Martin' or 'BW'")
+    _check_order(order)
+    if order == 2 and backend != "Martin":
+        raise ValueError("order=2 requires backend='Martin'")
+
+
+def _lower_bound_with_slack(lo, rtol=1e-9):
+    """A numerically estimated lower bound of a support, lowered by a relative ``rtol``: the
+    estimate can land just above the true bound (5.000000000000001 for 5), which would put a
+    point at the bound outside the support."""
+    return lo - rtol * max(1.0, abs(lo)) if np.isfinite(lo) else lo
+
+
+def _second_order_terms(d2Kt, d3Kt, d4Kt):
+    r""":math:`\rho_3` and :math:`\kappa=\rho_4/8-5\rho_3^2/24` from the derivatives."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rho3 = d3Kt / np.power(d2Kt, 3 / 2)
+        rho4 = d4Kt / np.square(d2Kt)
+    return rho3, rho4 / 8 - 5 * np.square(rho3) / 24
+
+
+def _cdf_order2_term(x, t, Kt, d2Kt, d3Kt, d4Kt, delta=None, correction=2):
+    r"""
+    The term :math:`\phi(w)B` of the second-order Lugannani-Rice cdf, see
+    :meth:`UnivariateSaddlePointApprox._cdf_order2_term`, from the derivatives at the saddle
+    point. Elementwise; singular at :math:`t=0`.
+    """
+    rho3, kappa = _second_order_terms(d2Kt, d3Kt, d4Kt)
+    G, G1, G2 = UnivariateSaddlePointApprox._tail_amplitude(t, delta, correction)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        w = np.sign(t) * np.sqrt(np.maximum(2 * (t * x - Kt), 0))
+        bracket = (
+            kappa * G / np.sqrt(d2Kt)
+            + rho3 * G1 / (2 * d2Kt)
+            - G2 / (2 * np.power(d2Kt, 3 / 2))
+            + 1 / w**3
+        )
+        return sps.norm.pdf(w) * bracket

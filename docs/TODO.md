@@ -1,3 +1,6 @@
+References to `spapprox/spa.py` below predate its split into the package `spapprox/spa/`
+(version 26.12.59).
+
 # Priorities
 
 - [x] First official PyPI release: `v26.11.42`, see `docs/first_release_plan.md`
