@@ -1321,8 +1321,12 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
   - [x] multivariate mixtures and compound sums (vector severity, or a vector count with one
         severity per component): `spa.mixture` and `spa.compound` with multivariate arguments,
         see `docs/multivariate_mixture_compound_plan.md`
-  - [ ] splitting off the atoms of a multivariate compound sum, and a multivariate
-        `MixtureSaddlePointApprox` (mixing joint approximations)
+  - [x] splitting off the atoms of a multivariate compound sum, and a multivariate
+        `MixtureSaddlePointApprox` (mixing joint approximations):
+        `MultivariateMixtureSaddlePointApprox` and its `from_compound`, see
+        `docs/multivariate_mixture_atoms_plan.md`
+  - [ ] VaR and ES contributions per coordinate for `MultivariateMixtureSaddlePointApprox`,
+        and conditional distributions
   - [ ] follow-ups: a more accurate finite-horizon ruin
         probability, especially with diffusion (see `docs/ruin_finite_horizon_plan.md`) ("Later" in `docs/ruin_probability_plan.md`).
         Done: the outlier bootstrap mixture (above),

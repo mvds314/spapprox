@@ -1664,6 +1664,26 @@ def _compound_domain(count, severity):
     return dom_y.intersect(Domain(**bounds))
 
 
+def _whole(slope):
+    """Round the slope of a count's cgf at its floor, a whole number up to a small error."""
+    return np.where(np.abs(slope - np.rint(slope)) < 1e-2, np.rint(slope), slope)
+
+
+def _count_floor(d, z):
+    r"""
+    The point :math:`u` where :math:`d(u)=K_N(u)-K_N(-\infty)`, which increases from 0, reaches
+    ``z``, by bisection on :math:`[-700,-3]`. Below it the difference
+    :math:`e^{K_N(u)}-P(N=0)` has a relative rounding error above ``1e-16 / z``.
+    """
+    lo, hi = -700.0, -3.0
+    if not d(hi) > z:
+        return hi
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if d(mid) > z else (mid, hi)
+    return hi
+
+
 def _zero_truncated(count, p0):
     r"""
     Cumulant generating function of :math:`N\mid N>0`,
@@ -1671,10 +1691,19 @@ def _zero_truncated(count, p0):
     tilted raw moments of :math:`N`, :math:`m_k(u)=M_N^{(k)}(u)/M_N(u)`, scaled by
     :math:`M_N(u)/(M_N(u)-p_0)`. The difference is evaluated as
     :math:`p_0\,\mathrm{expm1}(K_N(u)-\log p_0)`.
+
+    For :math:`u\to-\infty` the difference is lost to rounding, but there :math:`N\mid N>0` is
+    its smallest positive value and the cgf is linear. So it is extended linearly below the
+    point where the difference is ``1e-8`` relative to :math:`p_0`.
     """
     logp0 = np.log(p0)
 
     def terms(u, order):
+        u = np.asarray(u, dtype=float)
+        K, *derivatives = exact(np.maximum(u, floor), order)
+        return [K + slope * np.minimum(u - floor, 0.0), *derivatives]
+
+    def exact(u, order):
         u = np.asarray(u, dtype=float)
         KN = np.asarray(count.K(u), dtype=float)
         # log(M_N - p0) = K_N + log(1 - e^{-d}), d = K_N - log p0 >= 0: log(-expm1(-d)) is
@@ -1695,6 +1724,9 @@ def _zero_truncated(count, p0):
         m3 = k3 + 3 * k2 * k1 + k1**3
         m4 = k4 + 4 * k3 * k1 + 3 * k2**2 + 6 * k2 * k1**2 + k1**4
         return [K, *_cumulants_from_moments(r * m1, r * m2, r * m3, r * m4)[:order]]
+
+    floor = _count_floor(lambda u: float(count.K(u)) - logp0, 1e-8)
+    slope = _whole(exact(floor, 1)[1])
 
     return UnivariateCumulantGeneratingFunction(
         lambda u: terms(u, 0)[0],
@@ -1884,6 +1916,222 @@ def _vector_count_compound(count, severities):
         count.dim,
         Domain.from_domains(*[_domain_in_t_units(y) for y in severities]),
     )
+
+
+def _count_cell_terms(count, lines, floor, u, order):
+    r"""
+    The cgf :math:`\log E[e^{\langle u,N_A\rangle}1\{N_A>0,N_{A^c}=0\}]` of a vector count
+    :math:`N` on the event that exactly the lines :math:`A` (``lines``, at least two) have a
+    positive count, not normalized, and its derivative tensors up to ``order`` (at most 4).
+
+    Setting :math:`u_j\to-\infty` leaves only :math:`N_j=0`, so by inclusion-exclusion the
+    moment generating function is
+
+    .. math::
+        \sum_{B\subseteq A}(-1)^{|A\setminus B|}e^{K_N(u_B,-\infty)},
+
+    and the same holds for its raw moments, which are converted to cumulants at the end. As in
+    :func:`_count_p0`, :math:`-700` stands for :math:`-\infty`.
+
+    For :math:`u_j\to-\infty` with :math:`j\in A` the terms cancel, but there :math:`N_j` is
+    its smallest positive value and the cgf is linear in :math:`u_j`. So it is extended
+    linearly below ``floor[j]``, which balances the error of this step against rounding, see
+    :func:`_count_cells`.
+    """
+    u = np.asarray(u, dtype=float)
+    k = len(lines)
+    v = np.maximum(u, floor)
+    requested = order
+    if np.any(u < v):
+        order = max(order, 1)  # the slope of the extension
+    moments, ref = None, None
+    for size in range(k, -1, -1):
+        for B in itertools.combinations(range(k), size):
+            w = np.full(u.shape[:-1] + (count.dim,), -700.0)
+            for i in B:
+                w[..., lines[i]] = v[..., i]
+            K = _tensor_at(count.K, w, 0)
+            if ref is None:  # B = A, the largest term
+                ref = K
+                moments = [np.zeros(u.shape[:-1] + (k,) * r) for r in range(order + 1)]
+            sign = (-1) ** (k - size)
+            with np.errstate(under="ignore"):
+                weight = sign * np.exp(K - ref)
+            c = []
+            for r, name in enumerate(("dK", "d2K", "d3K", "d4K")[:order], start=1):
+                T = _tensor_at(getattr(count, name), w, r)
+                c.append((T[(..., *np.ix_(*[lines] * r))], r))
+            for r, m in enumerate(_mvar_raw_moments(c)):
+                moments[r] += weight.reshape(weight.shape + (1,) * r) * m
+    with np.errstate(invalid="ignore", divide="ignore"):
+        total = np.where(moments[0] > 0, moments[0], np.nan)
+        K = ref + np.log(total)
+        m = [(M / total.reshape(total.shape + (1,) * r), r) for r, M in enumerate(moments)][1:]
+    out = _mvar_cumulants(m)
+    below = u < v
+    if np.any(below):  # N_j is fixed there, so that its higher cumulants are zero
+        out[0] = np.where(below, _whole(out[0]), out[0])
+        K = K + np.sum((u - v) * out[0], axis=-1)
+        for r in range(2, order + 1):
+            for axis in range(r):
+                shape = u.shape[:-1] + (1,) * axis + (k,) + (1,) * (r - 1 - axis)
+                out[r - 1] = np.where(below.reshape(shape), 0.0, out[r - 1])
+    return [K, *out[:requested]]
+
+
+def _mvar_raw_moments(c):
+    """
+    Raw moment tensors of order 0, 1, ... (at most 4) from the cumulant tensors ``c``, a list
+    of pairs ``(tensor, rank)`` as for :func:`_sym_outer`.
+    """
+    out = [1.0]
+    if len(c) >= 1:
+        k1 = c[0]
+        out.append(k1[0])
+    if len(c) >= 2:
+        k2 = c[1]
+        out.append(k2[0] + _sym_outer(k1, k1))
+    if len(c) >= 3:
+        k3 = c[2]
+        out.append(k3[0] + _sym_outer(k2, k1) + _sym_outer(k1, k1, k1))
+    if len(c) >= 4:
+        out.append(
+            c[3][0]
+            + _sym_outer(k3, k1)
+            + _sym_outer(k2, k2)
+            + _sym_outer(k2, k1, k1)
+            + _sym_outer(k1, k1, k1, k1)
+        )
+    return out
+
+
+def _mvar_cumulants(m):
+    """The inverse of :func:`_mvar_raw_moments`, without the order 0."""
+    out = []
+    if len(m) >= 1:
+        m1 = m[0]
+        out.append(m1[0])
+    if len(m) >= 2:
+        m2 = m[1]
+        out.append(m2[0] - _sym_outer(m1, m1))
+    if len(m) >= 3:
+        m3 = m[2]
+        out.append(m3[0] - _sym_outer(m2, m1) + 2 * _sym_outer(m1, m1, m1))
+    if len(m) >= 4:
+        out.append(
+            m[3][0]
+            - _sym_outer(m3, m1)
+            - _sym_outer(m2, m2)
+            + 2 * _sym_outer(m2, m1, m1)
+            - 6 * _sym_outer(m1, m1, m1, m1)
+        )
+    return out
+
+
+def _count_cells(count, prune=1e-10):
+    r"""
+    Split a vector count :math:`N\in\{0,1,\ldots\}^d` by the set :math:`A` of components that
+    are positive.
+
+    Returns the probability that all counts are zero, and a list of ``(A, p_A, cgf)`` with
+    ``A`` a tuple of indices, :math:`p_A=P(N_A>0,N_{A^c}=0)` and the cgf of :math:`N_A` given
+    that event, univariate if :math:`A` has one element. Events with a probability up to
+    ``prune`` are left out, and the other probabilities are scaled to sum to one.
+    """
+    d = count.dim
+    _check_count_lower_limit(count)
+    log_p0 = float(count.K(np.full(d, -700.0)))
+    with np.errstate(under="ignore"):
+        p0 = float(np.exp(log_p0))
+    cells = []
+    for size in range(1, d + 1):
+        # Below the floor, where P(N_j > 0) tilted by u_j is z, the cgf is extended linearly, with
+        # relative error O(z); above it rounding costs at most 1e-16 / z^size
+        z = 10.0 ** (-16 / (size + 1))
+        floors = np.array([_line_floor(count, j, z) for j in range(d)])
+        for A in itertools.combinations(range(d), size):
+            if size == 1:
+                p, cgf = _single_count_cell(count, A[0], log_p0)
+            else:
+                idx = np.array(A)
+                terms = functools.partial(_count_cell_terms, count, idx, floors[idx])
+                logp = float(terms(np.zeros(size), 0)[0])
+                p = np.exp(logp) if np.isfinite(logp) else 0.0
+                cgf = _mvar_from_terms(_normalized(terms, logp), size, None)
+            if p > prune:
+                cells.append((A, float(p), cgf))
+    if p0 <= prune:
+        p0 = 0.0
+    total = p0 + sum(p for _, p, _ in cells)
+    if not np.isclose(total, 1, rtol=0, atol=1e-6 + prune * 2**d):
+        raise ValueError(
+            f"The probabilities of the events N_j > 0 sum to {total}; is the count a vector with "
+            "values in {0, 1, ...}?"
+        )
+    return p0 / total, [(A, p / total, cgf) for A, p, cgf in cells]
+
+
+def _line_floor(count, j, z):
+    """:func:`_count_floor` for count ``j`` of a vector count, the others unrestricted."""
+
+    def K(u):
+        w = np.zeros(count.dim)
+        w[j] = u
+        return float(count.K(w))
+
+    K_lower = K(-700.0)
+    return _count_floor(lambda u: K(u) - K_lower, z)
+
+
+def _normalized(terms, logp):
+    """``terms(t, order)`` with ``logp`` subtracted from the cgf."""
+
+    def f(t, order):
+        K, *derivatives = terms(t, order)
+        return [K - logp, *derivatives]
+
+    return f
+
+
+def _check_count_lower_limit(count):
+    """Raise if a count takes negative values: then its cgf grows as ``u -> -inf``."""
+    for j in range(count.dim):
+        u = np.zeros(count.dim)
+        u[j] = -700.0
+        K = float(count.K(u))
+        if not K <= 1e-9:
+            raise ValueError(
+                f"The cgf of count {j} is {K} at u = -700; is it a count with values in "
+                "{0, 1, ...}?"
+            )
+
+
+def _single_count_cell(count, j, log_p0):
+    r"""
+    :math:`P(N_j>0,N_{-j}=0)` and the cgf of :math:`N_j` given that event, from the count
+    with cgf :math:`K_N(u_j,-\infty)-K_N(0,-\infty)`, truncated at zero.
+    """
+
+    def at(name, u, rank):
+        u = np.asarray(u, dtype=float)
+        w = np.full(u.shape + (count.dim,), -700.0)
+        w[..., j] = u
+        return _tensor_at(getattr(count, name), w, rank)[(..., *(j,) * rank)]
+
+    log_q = float(at("K", 0.0, 0))  # P(N_{-j} = 0)
+    given_rest = UnivariateCumulantGeneratingFunction(
+        lambda u: at("K", u, 0) - log_q,
+        dK=lambda u: at("dK", u, 1),
+        d2K=lambda u: at("d2K", u, 2),
+        d3K=lambda u: at("d3K", u, 3),
+        d4K=lambda u: at("d4K", u, 4),
+    )
+    with np.errstate(under="ignore"):
+        p = float(np.exp(log_q) * -np.expm1(log_p0 - log_q))
+        p0 = float(np.exp(log_p0 - log_q))
+    if not 0 < p0 < 1:
+        return p, given_rest
+    return p, _zero_truncated(given_rest, p0)
 
 
 def _compound(count, severity, given_positive=False, p0=None):

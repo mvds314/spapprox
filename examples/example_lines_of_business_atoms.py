@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Two lines of business with few claims: splitting off the years without claims.
+
+The model is that of ``example_lines_of_business.py``: bivariate Poisson claim counts, with
+events that hit both lines, and gamma claim sizes. But here only one or two claims are expected
+per line, so a line often has no claims at all and loses exactly zero. The joint distribution
+then has four parts:
+
+- no claims in either line, a lump of probability (an atom) at the origin,
+- claims in line 1 only: ``S_1`` is continuous and ``S_2 = 0``,
+- claims in line 2 only,
+- claims in both lines, with a joint density.
+
+The saddle point approximation of the joint cgf assumes a density and smears the lumps out.
+``spa.MultivariateMixtureSaddlePointApprox.from_compound`` approximates each part on its own,
+from the cgf of the counts given that part, and mixes them.
+
+Given the counts the losses are independent gamma variables, so the exact values are sums over
+the counts.
+
+References: Butler (2007), Saddlepoint Approximations with Applications; Kolassa and Li (2010),
+Multivariate saddlepoint approximations in tail probability and conditional inference.
+"""
+
+import matplotlib.pyplot as plt
+import numpy as np
+import scipy.stats as sps
+
+import spapprox as spa
+
+plt.close("all")
+
+mu = np.array([0.5, 1.0, 0.7])  # common events, line 1 only, line 2 only
+a, scale = np.array([2.0, 5.0]), 0.5  # gamma claim sizes with means 1 and 2.5
+
+count = spa.bivariate_poisson(mu)
+severities = [spa.gamma(a=ai, scale=scale) for ai in a]
+plain = spa.BivariateSaddlePointApprox(spa.compound(count, severities))
+split = spa.MultivariateMixtureSaddlePointApprox.from_compound(count, severities)
+
+print("The parts of the distribution")
+print(f"  no claims         {split.atoms[(0.0, 0.0)]:.4f}")
+for p, fixed in zip(split.weights, split.fixed):
+    lines = [f"line {j + 1}" for j in range(2) if j not in fixed]
+    print(f"  {' and '.join(lines):<17} {p:.4f}")
+
+# Exact values: sums over the counts
+m = np.arange(40)
+pmf = [sps.poisson.pmf(m, mi) for mi in mu]
+n = m[:, None] + m[None, :]
+
+
+def exact_joint_cdf(x1, x2):
+    F = []
+    for j, x in enumerate((x1, x2)):
+        cdf = np.where(n > 0, sps.gamma.cdf(x, np.maximum(n, 1) * a[j], scale=scale), 1)
+        F.append(cdf @ pmf[j + 1])
+    return np.sum(pmf[0] * F[0] * F[1])
+
+
+print("\nJoint cdf P(S_1 <= x_1, S_2 <= x_2)")
+print(f"{'x_1':>5} {'x_2':>5} {'exact':>9} {'split':>9} {'plain':>9}")
+for x in [(0, 0), (0, 3), (0.1, 0.1), (0.5, 0.5), (1, 2), (2, 4), (4, 8), (8, 16)]:
+    smeared = plain.cdf(x=np.array(x, dtype=float)) if min(x) > 0 else np.nan
+    print(f"{x[0]:5.1f} {x[1]:5.1f} {exact_joint_cdf(*x):9.5f} {split.cdf(x):9.5f} {smeared:9.5f}")
+
+# The marginals and the total are univariate mixtures, with quantiles and expected shortfall
+total = split.ldot([1, 1])
+print(f"\n{'':>7} {'P(S = 0)':>9} {'VaR 99%':>9} {'ES 99%':>9}")
+for name, approx in [("line 1", split[0]), ("line 2", split[1]), ("total", total)]:
+    print(
+        f"{name:>7} {approx.cdf(0.0):9.4f} {approx.ppf(0.99):9.3f} "
+        f"{approx.expected_shortfall(0.99):9.3f}"
+    )
+
+# Along the diagonal: the plain approximation misses the jump at the origin
+fig, ax = plt.subplots(figsize=(6, 4))
+s = np.linspace(0.02, 4, 14)
+diagonal = np.stack([s, 2 * s], axis=1)
+ax.plot(s, [exact_joint_cdf(*x) for x in diagonal], "k", label="exact")
+ax.plot(s, split.cdf(diagonal), "--", label="atoms split off")
+ax.plot(s, plain.cdf(x=diagonal), ":", label="plain")
+ax.plot(0, split.cdf([0, 0]), "ko", label="no claims")
+ax.set_xlabel("$s$")
+ax.set_ylabel("$P(S_1 \\leq s, S_2 \\leq 2s)$")
+ax.set_ylim(0, 1)
+ax.legend()
+fig.tight_layout()
+plt.show()
