@@ -51,7 +51,7 @@
     - [x] Reproduce risk factors example: `examples/example_expected_shortfall.py` (Figs.
           32.3-32.4)
   - [ ] Sort out extended empirical saddlepoint approximation
-    - [ ] How does it work?
+    - [x] How does it work? `docs/extended_empirical_plan.md`
     - [ ] What is the relation with Bayesian statistics?
   - [ ] Check Gatto, Jammalamadaka (2019) for M statst and more bootstraps applications
   - [ ] Check Gatto, Jammalamadaka (2006) for approximating the distribution of spacing
@@ -1331,16 +1331,10 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         sensitivity to the claim distribution, `RuinProbability.sensitivity`, see
         `docs/ruin_sensitivity_plan.md`; diffusion and the finite horizon,
         `RuinProbability(..., diffusion)` and `psi(u, t)`, see `docs/ruin_finite_horizon_plan.md`
-- [ ] extended empirical saddlepoint (Feuerverger 1989; Fasiolo, Wood, Hartig and Bravington
-      2018, Electron. J. Stat. 12(1), R package `esaddle`). The empirical cgf
-      `K_m(l) = log (1/m) sum_i exp(l^T s_i)` (`univariate_empirical` is the 1-d version) only has a
-      saddle point inside the convex hull of the sample and loses accuracy in the tails. EES mixes
-      it with a normal cgf: `g(s, gamma) K_m(l) + (1 - g(s, gamma)) (l^T mu + l^T Sigma l / 2)`,
-      with `g -> 0` as the Mahalanobis distance of `s` to the sample mean grows (their eq. (10)),
-      and `gamma` chosen by cross-validation. Note the cgf depends on the evaluation point `s`, so
-      it does not fit the plain CGF object. Use: density of non-normal summary statistics in
-      synthetic likelihood for models that can only be simulated. Needs a multivariate empirical
-      cgf factory first
+- [x] extended empirical saddlepoint (Feuerverger 1989; Fasiolo, Wood, Hartig and Bravington
+      2018, Electron. J. Stat. 12(1), R package `esaddle`): `ExtendedEmpiricalSaddlePointApprox`,
+      see `docs/extended_empirical_plan.md`. Left out: synthetic likelihood fitting, sampling,
+      marginals, conditionals and a cdf in more than one dimension
 - [x] truncated cgf for general statistics: the cgf from given cumulants, `truncated_cgf`, and
       the cumulants from data, `von_mises_cumulants`, see `docs/truncated_cgf_plan.md` (Easton and Ronchetti 1986; Gatto and Ronchetti
       1996; Wang 1992): build an approximate cgf from the first 3-4 cumulants of a statistic

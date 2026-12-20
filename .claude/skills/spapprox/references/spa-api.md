@@ -560,6 +560,27 @@ the tail quantiles. Raises if fewer than two observations lie within `k sigma`. 
 `examples/example_studentized_bootstrap_coverage.py`): Temme p-values for proposal 2 lower the
 coverage by 1-2 points (kinks), `"integrate"` does not; fixing the count costs 0.2-1.4 points.
 
+## Extended empirical saddle point
+
+`ExtendedEmpiricalSaddlePointApprox(x, gamma=None)` estimates a density from a sample, following
+Fasiolo et al. (2018); plan and measurements in `docs/extended_empirical_plan.md`. For a fixed
+point the blended cgf is an ordinary one, but it changes with the point, so the class holds the
+whitened sample (mean 0, covariance `I`, divisor `n`) instead of a CGF object.
+
+- `_ees_log_weight`: `log g = gamma (log(1 + u + u^2/2) - u)`, `u` the squared Mahalanobis
+  distance, a series for small `u`. Small `gamma` is empirical, `np.inf` is the normal.
+- `_ees_saddle(y, z, gamma, start)`: damped Newton for all points at once, in chunks of 4e6
+  point-observation pairs. The tolerance is relative, and the line search allows for rounding:
+  with a tiny `gamma`, `t` runs into the hundreds at the edge of the data and `K - t y` cancels.
+- Normalization: in 1-d `_ees_log_integral`, adaptive Gauss-Legendre panels split at the edges
+  of the sample (a fixed grid steps over the cliff there). In more dimensions
+  `_ees_log_importance` with `_ees_draws`: 30% `N(0, 2I)`, which bounds the weights, and 70% from
+  a kernel estimate, which halves the error for skewed data. Warns above 5% standard error.
+- `cdf`: Lugannani-Rice, interpolated at the mean. Not the integral of the pdf, and it can
+  decrease by up to 0.006 near the edge of the data for `gamma` of about 1e-3 or less. `ppf`
+  brackets from the mean, since the cdf underflows outside the data.
+- `select_gamma` goes from large to small `gamma`, each starting at the previous solution.
+
 ## Ratios
 
 `RatioSaddlePointApprox(cgf, definite_pair=None)` approximates the distribution of

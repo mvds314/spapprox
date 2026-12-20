@@ -53,6 +53,7 @@ from .imhof import imhof_sf
 from .spa import (
     BivariateSaddlePointApprox,
     EstimatingEquationSaddlePointApprox,
+    ExtendedEmpiricalSaddlePointApprox,
     MarginalSaddlePointApprox,
     MixtureSaddlePointApprox,
     MultivariateEstimatingEquationSaddlePointApprox,
@@ -93,6 +94,7 @@ __all__ = [
     "ConditionalBootstrap",
     "Domain",
     "EstimatingEquationSaddlePointApprox",
+    "ExtendedEmpiricalSaddlePointApprox",
     "MixtureSaddlePointApprox",
     "exponential",
     "gamma",
