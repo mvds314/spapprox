@@ -1,6 +1,6 @@
 # Plan: VaR and ES contributions in a multivariate mixture
 
-Status: planned. Follow-up of `docs/multivariate_mixture_atoms_plan.md` and
+Status: done (see Outcome). Follow-up of `docs/multivariate_mixture_atoms_plan.md` and
 `docs/mixture_contributions_plan.md`. Branch `feature/mvar-mixture-contributions`.
 
 ## Goal
@@ -80,6 +80,26 @@ Built from the existing methods, on bivariate Poisson counts with means 0.5 (com
 
 The VaR errors are largest at the 50% level; from the 90% level on VaR is within 0.6% at order 1.
 The prototype did not test the atom rules, since all its points lie above the atom at zero.
+
+## Outcome
+
+- As planned, in `spapprox/spa/mixture.py`: `_portfolio` (shared with `ldot`),
+  `_component_tilted_mean`, the two methods, and `atom_means` on the univariate mixture.
+  Tests in `tests/test_mvar_mixture_contributions.py`; contributions at the 99% VaR in
+  `examples/example_lines_of_business_atoms.py`.
+- **`ppf` returns the atom exactly** inside its jump. Before, Brent's method stopped within
+  `xtol` of it, so a test `x == a` missed the atom and the coherent split went wrong.
+- **Accuracy**, largest relative error against exact sums. Two lines with gamma(2) and
+  gamma(1.5) claims, at totals 4 to 30 (the 50% to beyond the 99.9% VaR): ES contributions
+  1.2% (order 1) and 0.12% (order 2), VaR contributions 2.0% and 0.27%. In the example's
+  portfolio (gamma(2) and gamma(5) claims, scale 0.5), at the 99% VaR: ES 0.8% and 0.06%, VaR
+  0.01% and 0.2%; there order 1 is the better VaR. Three lines (multinomial count), order 2:
+  0.26% (VaR) and 0.1% (ES). Claims of 1 + Poisson, a lattice, VaR at order 2: 0.9% at totals
+  5 and 12.
+- The sums: VaR contributions add up to `x` to 1e-10; ES contributions to the expected
+  shortfall of `ldot(w)` to 1e-10, also when the VaR is the atom at zero.
+- **Speed.** A contributions call at given `x` takes 0.25-0.8 s for two lines. With `q` most
+  time goes to the mixture's `ppf` (3.5 s at 99%), which this PR leaves as it is.
 
 ## Later
 
