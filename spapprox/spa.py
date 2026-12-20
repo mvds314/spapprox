@@ -5288,6 +5288,9 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         u = np.array([w1h, w2h - w2c])
         A = np.array([[1 + c**2, c], [c, 1.0]])
         b = A @ u
+        if not (np.isfinite(b).all() and np.isfinite(c)):
+            # K is infinite at (t_1, 0), see _kl_cdf; scipy's bivariate normal raises on NaN
+            return np.nan
         # C T is moderate, but C may overflow while T underflows, so C scales the tail in
         # log-space
         logC = -(w1h**2 + w2h**2) / 2 + u @ A @ u / 2
