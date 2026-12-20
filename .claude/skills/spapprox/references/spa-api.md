@@ -1,4 +1,4 @@
-# `spa.py` -- saddle point approximation API reference
+# `spa/` -- saddle point approximation API reference
 
 ```
 SaddlePointApprox (ABC)
@@ -736,7 +736,7 @@ in `eps`, which gives `K_dot` of `Z0` in closed form; then the exact derivative 
 `|z| < 0.5`). Cubic interpolation in `t` for `|t| sd0 < 2 * 0.02` (u near `E Z0`). `inf` when
 `t` is beyond `G`'s domain. Matches finite differences of `psi` to 1e-7, the exact derivative
 (hyperexponential) to 2%. `order=2`: forward difference in `eps` of `psi(order=2)` via
-`mixture([H, G])` (`_point_mass(x)` in `spa.py`), within 1%. Plan: `docs/ruin_sensitivity_plan.md`.
+`mixture([H, G])` (`_point_mass(x)` in `spa/ruin.py`), within 1%. Plan: `docs/ruin_sensitivity_plan.md`.
 
 Diffusion and finite horizon (`docs/ruin_finite_horizon_plan.md`): `kappa(v) = lam (M(v) - 1)
 - c v + sigma^2 v^2 / 2`, `h = kappa / v` (`_ruin_kappa`, `_ruin_h` in `cgf_base.py`). With
