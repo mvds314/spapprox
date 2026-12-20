@@ -697,6 +697,16 @@ is meant for further algebra (sums, means, compound sums).
 - `from_compound(count, severity, p0=None)`: atom `p0 = P(N = 0)` at 0 plus
   `compound(..., given_positive=True)`. Near zero this fixes a ~20% cdf error of the plain
   approximation at mean count 1.
+- `MultivariateMixtureSaddlePointApprox(components, weights, atoms=None, fixed=None)`: the same
+  for random vectors. `fixed[i] = {index: value}` fixes coordinates of component `i`, whose
+  approximation covers the others in increasing order; `atoms = {point tuple: mass}`.
+  `from_compound(count, severity, prune=1e-10)` makes one component per set of lines with claims
+  (`_count_cells`), or one atom at the origin for a univariate count. `cdf` (`tail="upper"` is
+  `P(X >= x)`, `delta`, `backend` for components with `dim >= 2`), `pdf` (components without fixed
+  coordinates only), `mean`, `cov`; `approx[i]` and `ldot(w)` give a `MixtureSaddlePointApprox`.
+  Above a component's support in some coordinate the marginal of the others is used. Within 1%
+  of exact (`KL`), 0.3% with `backend="Kolassa", order=2`. Plan:
+  `docs/multivariate_mixture_atoms_plan.md`.
 - `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)`: the bootstrap distribution of
   the mean with one outlier `x_j` (Kuonen 2001, section 5.2). Component `r` has cgf
   `r x_j t / n + (n - r) K_{-j}(t / n)`, weight `Binom(r; n, 1/n)`; `r = n` is an atom at

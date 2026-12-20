@@ -248,6 +248,11 @@ derivatives are analytic, so nothing is differentiated numerically.
   are batch dimensions). Only the severities' domain is declared: `{t : K_Y(t) < c}` is not
   linear, so for a bounded count the cgf is NaN beyond it, as `multivariate_quadratic_form`.
   `given_positive` works for a vector severity, not for a vector count.
+- `_count_cells(count, prune)` splits a vector count by the set `A` of positive components:
+  `P(N = 0)` and `(A, p_A, cgf of N_A | N_A > 0, N_rest = 0)`, by inclusion-exclusion over
+  `u_j = -700` on the moment tensors (`_count_cell_terms`). It and `_zero_truncated` extend the
+  cgf linearly in `u_j` below a floor (`_count_floor`), as the terms cancel for `u -> -inf`.
+  See `docs/multivariate_mixture_atoms_plan.md`.
 - `truncated_cgf(k1, k2, k3=0, k4=0, damping="auto")`: `t^2/2 + (r3 t^3/6 + r4 t^4/24)
   exp(-b^2 t^2/2)`, standardized. `"auto"` takes the smallest `b` with `K'' >= 0.4`
   (`_damping_bound`) and warns if `b > 0`; `0.5 / sqrt(n)` is Wang's (1992) choice; `None`

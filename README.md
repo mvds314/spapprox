@@ -140,6 +140,9 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   for normal components, it keeps every mode of a multimodal mixture, and
   `MixtureSaddlePointApprox.from_compound` splits off the atom `P(S = 0) = P(N = 0)` of a
   compound sum, with VaR and expected shortfall.
+  `MultivariateMixtureSaddlePointApprox` does the same for random vectors: its `from_compound`
+  splits off the years in which some lines of business have no claims and lose exactly zero,
+  with the joint cdf, the marginals and the total loss.
   `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
   of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
   number of times the outlier is resampled, so the bumps of the distribution survive.
@@ -279,6 +282,7 @@ needs `statsmodels`.
 | [`example_creditrisk_plus.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_creditrisk_plus.py) | loss distribution, VaR and expected shortfall of a CreditRisk+ portfolio, against an exact FFT, including the coherent lattice expected shortfall |
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
 | [`example_lines_of_business.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_lines_of_business.py) | two lines of business with common claims: joint cdf, VaR, expected shortfall and the contribution of each line, against exact values |
+| [`example_lines_of_business_atoms.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_lines_of_business_atoms.py) | the same with few claims, where a line can lose exactly zero: joint cdf, quantiles and expected shortfall with these atoms split off |
 | [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
 | [`example_ruin_finite_horizon.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_finite_horizon.py) | ruin before a time horizon, with and without diffusion, against exact values and Monte Carlo |
 | [`example_mixture.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_mixture.py) | a two-regime mixture: one day by mixing component approximations, the mean of 20 days with the mixture cgf |

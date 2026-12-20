@@ -35,6 +35,9 @@ Classes
 :class:`MixtureSaddlePointApprox`
     a finite mixture of approximations and atoms, e.g., a multimodal mixture or a compound
     sum with an atom at zero.
+:class:`MultivariateMixtureSaddlePointApprox`
+    the same for random vectors, e.g., the losses of several lines of business, some of which
+    can be exactly zero.
 :class:`ExtendedEmpiricalSaddlePointApprox`
     a density estimate from a sample, also outside its range (Fasiolo et al., 2018).
 
@@ -102,6 +105,7 @@ from .cgfs import (
 )
 from .cgf_base import (
     _compound,
+    _count_cells,
     _count_p0,
     _ruin_kappa,
     _ruin_maximum_cgf,
@@ -8843,7 +8847,8 @@ class MixtureSaddlePointApprox:
             raise ValueError("rho should lie in [0, 1)")
         return cls.from_gaussian_copula(v, p, np.sqrt(rho), nodes=nodes, prune=prune)
 
-    def _support(self, c):
+    @staticmethod
+    def _support(c):
         r"""
         Estimated support ``(lo, hi)`` of a component: :math:`K'(t)` at the ends of the domain,
         or at :math:`t=\pm10^6/\sigma` where the domain is unbounded. Cached on the component.
@@ -9655,6 +9660,432 @@ class MixtureSaddlePointApprox:
                 else:
                     c = (num - g * (P - lv)) / lv
         return _contributions_output(c, given, fillna)
+
+
+class MultivariateMixtureSaddlePointApprox:
+    r"""
+    Saddle point approximation of a finite mixture of random vectors, by mixing the joint
+    approximations of the components. The multivariate version of
+    :class:`MixtureSaddlePointApprox`.
+
+    In component :math:`i`, some coordinates :math:`D_i` can be fixed at known values
+    :math:`v_i`, and the others, :math:`C_i`, are a random vector with a joint saddle point
+    approximation:
+
+    .. math::
+        P(X\le x) = \sum_ip_i 1\{v_i\le x_{D_i}\}\hat F_i(x_{C_i})
+        + \sum_jq_j1\{a_j\le x\},
+
+    with point masses (atoms) :math:`q_j` at the points :math:`a_j`, where all coordinates are
+    fixed.
+
+    The main use is a vector of compound sums :math:`S_j=Y_{j1}+\cdots+Y_{jN_j}`, e.g., the
+    losses of several lines of business. With few expected claims, :math:`S_j=0` has a
+    positive probability, which the joint approximation of :func:`~spapprox.compound` smears
+    out. :meth:`from_compound` splits by the set of lines that have claims.
+
+    Only ``x`` is accepted, not the saddle point ``t``: every component has its own.
+
+    Parameters
+    ----------
+    components : sequence
+        Components, each a :class:`MultivariateSaddlePointApprox` or a
+        :class:`~spapprox.MultivariateCumulantGeneratingFunction`, which is wrapped in one
+        (in a :class:`BivariateSaddlePointApprox` for two dimensions). A component with one
+        coordinate that is not fixed is univariate.
+    weights : array_like
+        Their probabilities :math:`p_i`, positive.
+    atoms : dict, optional
+        Point masses ``{a_j: q_j}``, with the points as tuples. Weights and atom masses sum to
+        one.
+    fixed : sequence of dict, optional
+        For every component the fixed coordinates, ``{index: value}``; the component describes
+        the other coordinates, in increasing order. By default no coordinate is fixed.
+
+    Examples
+    --------
+    Two regimes for a pair of returns:
+
+    >>> import spapprox as spa
+    >>> calm = spa.multivariate_norm(loc=[1.0, 1.0], scale=[1.0, 1.0])
+    >>> crisis = spa.multivariate_norm(loc=[-4.0, -4.0], scale=[3.0, 3.0])
+    >>> approx = spa.MultivariateMixtureSaddlePointApprox([calm, crisis], [0.8, 0.2])
+    >>> round(approx.cdf([-2.0, -2.0]), 4)  # exact 0.1118
+    0.1118
+
+    Two lines of business with on average 0.5 common claims, 1 of the first line only and 0.7
+    of the second line only:
+
+    >>> approx = spa.MultivariateMixtureSaddlePointApprox.from_compound(
+    ...     spa.bivariate_poisson(mu=[0.5, 1, 0.7]), [spa.gamma(a=2), spa.exponential(scale=3)]
+    ... )
+    >>> round(approx.cdf([0, 0]), 4)  # no claims at all, exp(-2.2)
+    0.1108
+    >>> round(approx[0].cdf(0), 4)  # no claims in the first line, exp(-1.5)
+    0.2231
+
+    See ``examples/example_lines_of_business_atoms.py``.
+    """
+
+    def __init__(self, components, weights, atoms=None, fixed=None):
+        components = list(components)
+        fixed = [{} for _ in components] if fixed is None else [dict(f) for f in fixed]
+        if len(fixed) != len(components):
+            raise ValueError("There should be one dict of fixed coordinates per component")
+        atoms = {} if atoms is None else dict(atoms)
+        atoms = {tuple(float(v) for v in np.ravel(a)): float(q) for a, q in atoms.items()}
+        weights = np.asarray(weights, dtype=float).reshape(-1)
+        if weights.shape != (len(components),):
+            raise ValueError("There should be one weight per component")
+        masses = np.r_[weights, list(atoms.values())]
+        if masses.size == 0:
+            raise ValueError("A mixture needs at least one component or atom")
+        if not np.all(np.isfinite(masses)) or np.any(masses <= 0):
+            raise ValueError("Weights and atom masses should be positive")
+        if not np.isclose(masses.sum(), 1, rtol=0, atol=1e-8):
+            raise ValueError("Weights and atom masses should sum to one")
+        components = [self._as_approx(c) for c in components]
+        dims = {c.dim + len(f) for c, f in zip(components, fixed)} | {len(a) for a in atoms}
+        if len(dims) > 1:
+            raise ValueError(f"Components and atoms should have the same dimension, got {dims}")
+        self._dim = dims.pop()
+        if self._dim < 2:
+            raise ValueError("Use MixtureSaddlePointApprox for one dimension")
+        for f in fixed:
+            if not all(isinstance(i, (int, np.integer)) and 0 <= i < self._dim for i in f):
+                raise ValueError(f"Fixed coordinates should lie in 0, ..., {self._dim - 1}")
+        self.components = components
+        self.weights = weights
+        self.atoms = atoms
+        self.fixed = [{int(i): float(f[i]) for i in sorted(f)} for f in fixed]
+
+    @staticmethod
+    def _as_approx(c):
+        """Wrap a cgf in the approximation class of its dimension."""
+        if isinstance(c, (UnivariateSaddlePointApprox, MultivariateSaddlePointApprox)):
+            return c
+        if isinstance(c, UnivariateCumulantGeneratingFunction):
+            return UnivariateSaddlePointApprox(c)
+        if isinstance(c, MultivariateCumulantGeneratingFunction):
+            if c.dim == 1:
+                return UnivariateSaddlePointApprox(c[0])
+            return (BivariateSaddlePointApprox if c.dim == 2 else MultivariateSaddlePointApprox)(c)
+        raise TypeError("Components should be saddle point approximations or cgfs")
+
+    @classmethod
+    def from_compound(cls, count, severity, prune=1e-10):
+        r"""
+        The vector of compound sums of :func:`~spapprox.compound`, with its atoms split off.
+
+        * *Vector count*, one severity per line, :math:`S_j=\sum_{k\le N_j}Y_{jk}`: one
+          component for every set :math:`A` of lines that can have claims while the others
+          have none, with weight :math:`P(N_A>0,N_{A^c}=0)`. There :math:`S_j=0` for
+          :math:`j\notin A`, and :math:`S_A` has the joint cgf of the compound sum with the
+          count :math:`N_A\mid N_A>0,N_{A^c}=0`. The moment generating function of that count
+          follows by inclusion-exclusion over the limits :math:`u_j\to-\infty` of
+          :math:`K_N(u)`, which leave only :math:`N_j=0`:
+
+          .. math::
+              E\big[e^{\langle u,N_A\rangle}1\{N_A>0,N_{A^c}=0\}\big]
+              = \sum_{B\subseteq A}(-1)^{|A\setminus B|}e^{K_N(u_B,-\infty)}.
+
+          There are up to :math:`2^d-1` components for :math:`d` lines, with up to :math:`2^d`
+          terms each, so this is meant for a few lines.
+        * *Univariate count*, vector severity, :math:`S=\sum_{k\le N}Y_k`: an atom
+          :math:`P(N=0)` at the origin and the component :math:`S\mid N>0`.
+
+        The severities should have no atom at zero themselves.
+
+        Parameters
+        ----------
+        count : MultivariateCumulantGeneratingFunction or UnivariateCumulantGeneratingFunction
+            The cgf of the count(s), with values in :math:`\{0,1,\ldots\}`.
+        severity : list or MultivariateCumulantGeneratingFunction
+            One univariate severity per line for a vector count, or the cgf of a random vector
+            for a univariate count.
+        prune : float, optional
+            Sets of lines (and the atom at the origin) with a probability up to ``prune`` are
+            left out, and the weights scaled to sum to one. Default 1e-10.
+
+        Returns
+        -------
+        MultivariateMixtureSaddlePointApprox
+        """
+        if not 0 <= prune < 1:
+            raise ValueError("prune should be in [0, 1)")
+        if isinstance(count, UnivariateCumulantGeneratingFunction):
+            if not isinstance(severity, MultivariateCumulantGeneratingFunction):
+                raise TypeError("With a univariate count, the severity should be multivariate")
+            p0 = _count_p0(count)
+            if p0 <= prune:
+                return cls([_compound(count, severity)], [1.0])
+            positive = _compound(count, severity, given_positive=True, p0=p0)
+            return cls([positive], [1 - p0], atoms={(0.0,) * severity.dim: p0})
+        _compound(count, severity)  # validates the input
+        d = count.dim
+        p0, cells = _count_cells(count, prune=prune)
+        components, weights, fixed = [], [], []
+        for A, p, cgf in cells:
+            y = [severity[j] for j in A]
+            components.append(_compound(cgf, y[0] if len(A) == 1 else y))
+            weights.append(p)
+            fixed.append({j: 0.0 for j in range(d) if j not in A})
+        return cls(components, weights, atoms={(0.0,) * d: p0} if p0 > 0 else None, fixed=fixed)
+
+    @property
+    def dim(self):
+        """The dimension of the random vector."""
+        return self._dim
+
+    def _free(self, k):
+        """The coordinates that component ``k`` describes, those that are not fixed."""
+        return [j for j in range(self._dim) if j not in self.fixed[k]]
+
+    def _points(self, x):
+        """``x`` as an array of shape ``(n, dim)``, and the shape of the output."""
+        x = np.asarray(x, dtype=float)
+        if x.ndim == 0 or x.shape[-1] != self._dim:
+            raise ValueError(f"The last axis of x should have length {self._dim}")
+        return x.reshape(-1, self._dim), x.shape[:-1]
+
+    @staticmethod
+    def _out(y, shape, x, fillna):
+        """Reshape the values at the points ``x``, as a Series for a DataFrame ``x``."""
+        y = np.where(np.isnan(y), fillna, y).reshape(shape)
+        if y.ndim == 0:
+            return float(y)
+        return pd.Series(y, index=x.index) if isinstance(x, pd.DataFrame) else y
+
+    @staticmethod
+    def _supports(c):
+        """
+        Estimated supports ``(lo, hi)`` of the coordinates of a component, two arrays, see
+        :meth:`MixtureSaddlePointApprox._support`.
+        """
+        marginals = [c] if c.dim == 1 else [c[j] for j in range(c.dim)]
+        return np.array([MixtureSaddlePointApprox._support(m) for m in marginals]).T
+
+    def pdf(self, x, normalize_pdf=True, fillna=np.nan, **kwargs):
+        r"""
+        Density of the part of the distribution without fixed coordinates,
+        :math:`\sum_ip_i\hat f_i(x)` over the components with :math:`D_i=\emptyset`. The other
+        components and the atoms have no joint density; use :attr:`components` and
+        :attr:`fixed` for the densities on the faces where some coordinates are fixed.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate; the last axis indexes the coordinates.
+        normalize_pdf : bool, optional
+            Normalize each component's density by numerical integration, see
+            :meth:`MultivariateSaddlePointApprox.pdf`. Slow the first time.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **kwargs
+            Passed on to the components' ``pdf``, e.g., ``order``.
+        """
+        pts, shape = self._points(x)
+        y = np.zeros(len(pts))
+        for p, c, f in zip(self.weights, self.components, self.fixed):
+            if f:
+                continue
+            lo, hi = self._supports(c)
+            inside = ~np.any((pts <= lo) | (pts >= hi), axis=1)  # also NaN points
+            if np.any(inside):
+                val = c.pdf(x=pts[inside], normalize_pdf=normalize_pdf, **kwargs)
+                y[inside] += p * np.asarray(val, dtype=float).reshape(-1)
+        return self._out(y, shape, x, fillna)
+
+    def cdf(
+        self, x, fillna=np.nan, backend=None, delta=None, tail="lower", order=1, **solver_kwargs
+    ):
+        r"""
+        The joint cdf :math:`P(X\le x)`, see the class docstring, or the upper orthant
+        probability :math:`P(X\ge x)` for ``tail="upper"``.
+
+        A coordinate of :math:`x` above the support of a component does not restrict it, so
+        that the joint cdf of the other coordinates is used there; below the support the
+        component contributes nothing. Infinite coordinates are allowed.
+
+        Parameters
+        ----------
+        x : array_like
+            Points at which to evaluate; the last axis indexes the coordinates.
+        fillna : float, optional
+            The value to replace NaNs with.
+        backend : str, optional
+            Backend for the components in two or more dimensions, see
+            :meth:`MultivariateSaddlePointApprox.cdf` and
+            :meth:`BivariateSaddlePointApprox.cdf`. Default: theirs, ``"KL"`` in two dimensions
+            and ``"Kolassa"`` in more. Univariate components use Lugannani-Rice.
+        delta : float or array_like, optional
+            Spans of the lattices on which the coordinates lie, see
+            :meth:`MultivariateSaddlePointApprox.cdf`.
+        tail : str, optional
+            ``"lower"`` (default) or ``"upper"``.
+        order : int, optional
+            1 (default), or 2 for the second-order approximations, for which components in two
+            or more dimensions need ``backend="Kolassa"``.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        pts, shape = self._points(x)
+        delta = _parse_delta(delta, self._dim)
+        delta = np.zeros(self._dim) if delta is None else delta
+        kwargs = {"tail": tail, "order": order, **solver_kwargs}
+        y = np.zeros(len(pts))
+
+        def holds(v, pts):  # whether the point v lies in the orthants
+            return np.all(v <= pts if tail == "lower" else v >= pts, axis=-1)
+
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            free = self._free(k)
+            active = holds(list(f.values()), pts[:, list(f)])
+            y[active] += p * self._component_cdf(
+                c, pts[np.ix_(active, free)], delta[free], backend, **kwargs
+            )
+        for a, q in self.atoms.items():
+            y += q * holds(a, pts)
+        y[np.any(np.isnan(pts), axis=1)] = np.nan
+        return self._out(y, shape, x, fillna)
+
+    def _component_cdf(self, c, x, delta, backend, tail, **kwargs):
+        """The orthant probabilities of one component at the points ``x``, shape ``(n, dim)``."""
+        lo, hi = self._supports(c)
+        # Between the lattice points, where the saddle point is
+        mid = x + delta / 2 if tail == "lower" else x - delta / 2
+        below, above = mid <= lo, mid >= hi
+        empty, unrestricted = (below, above) if tail == "lower" else (above, below)
+        y = np.where(np.any(np.isnan(x), axis=1), np.nan, 1.0)
+        y[np.any(empty, axis=1)] = 0.0
+        for pattern in itertools.product([False, True], repeat=c.dim):
+            idx = [j for j, skip in enumerate(pattern) if not skip]
+            rows = (y == 1.0) & np.all(unrestricted == np.array(pattern), axis=1)
+            if not idx or not np.any(rows):
+                continue
+            xs, dl = x[np.ix_(rows, idx)], delta[idx]
+            if len(idx) == 1:
+                m = c if c.dim == 1 else c[idx[0]]
+                d = float(dl[0]) or None
+                # The univariate upper tail is P(X > x), not P(X >= x)
+                xs = xs[:, 0] - (dl[0] if tail == "upper" else 0.0)
+                val = m.cdf(x=xs, delta=d, tail=tail, **kwargs)
+            else:
+                m = c if len(idx) == c.dim else c[idx]
+                d = dl if np.any(dl > 0) else None
+                val = m.cdf(x=xs, delta=d, tail=tail, backend=backend, **kwargs)
+            y[rows] = np.asarray(val, dtype=float).reshape(-1)
+        return y
+
+    @property
+    def mean(self):
+        """The mean vector, from the components' cumulants, the fixed values and the atoms."""
+        return self._moments()[0]
+
+    @property
+    def cov(self):
+        """The covariance matrix, by the law of total covariance."""
+        return self._moments()[1]
+
+    def _moments(self):
+        """Mean vector and covariance matrix."""
+        d = self._dim
+        parts = [(q, np.array(a), np.zeros((d, d))) for a, q in self.atoms.items()]
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            free = self._free(k)
+            m, V = np.zeros(d), np.zeros((d, d))
+            m[list(f)] = list(f.values())
+            m[free] = c.cgf.dK0
+            V[np.ix_(free, free)] = c.cgf.d2K0
+            parts.append((p, m, V))
+        mean = sum(p * m for p, m, _ in parts)
+        cov = sum(p * (V + np.outer(m - mean, m - mean)) for p, m, V in parts)
+        return mean, cov
+
+    def __getitem__(self, item):
+        r"""
+        Marginal distribution of one or more coordinates, as the mixture of the marginals of
+        the components. A component whose selected coordinates are all fixed becomes an atom.
+
+        Parameters
+        ----------
+        item : int, list, tuple or slice
+            An integer gives a :class:`MixtureSaddlePointApprox`, with, e.g.,
+            ``expected_shortfall`` and ``ppf``. A list, tuple or slice of at least two
+            coordinates gives a :class:`MultivariateMixtureSaddlePointApprox`.
+        """
+        if isinstance(item, slice):
+            item = list(range(self._dim))[item]
+        single = not isinstance(item, (list, tuple, np.ndarray))
+        idx = []
+        for i in [item] if single else item:
+            i = operator.index(i)
+            if not -self._dim <= i < self._dim:
+                raise IndexError(f"Index {i} out of bounds for dimension {self._dim}")
+            idx.append(i % self._dim)
+        if len(set(idx)) != len(idx):
+            raise IndexError("Indices must be unique")
+        if not single and len(idx) < 2:
+            raise IndexError("Select at least two coordinates, or one with an integer")
+        atoms = {}
+        for a, q in self.atoms.items():
+            key = tuple(a[i] for i in idx)
+            atoms[key] = atoms.get(key, 0.0) + q
+        components, weights, fixed = [], [], []
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            free = self._free(k)
+            sel = [free.index(i) for i in idx if i not in f]
+            if not sel:
+                key = tuple(f[i] for i in idx)
+                atoms[key] = atoms.get(key, 0.0) + p
+                continue
+            if c.dim > 1 and sel != list(range(c.dim)):
+                c = c[sel[0]] if len(sel) == 1 else c[sel]
+            components.append(c)
+            weights.append(p)
+            fixed.append({n: f[i] for n, i in enumerate(idx) if i in f})
+        if single:
+            return MixtureSaddlePointApprox(
+                components, weights, atoms={a: q for (a,), q in atoms.items()}
+            )
+        return type(self)(components, weights, atoms=atoms, fixed=fixed)
+
+    def ldot(self, w):
+        r"""
+        The distribution of a portfolio :math:`w^\top X`, as a :class:`MixtureSaddlePointApprox`
+        of the approximations of :math:`w^\top X` in each component. E.g., ``ldot([1, 1])`` is
+        the total loss of two lines of business, with its quantiles and expected shortfall.
+
+        Parameters
+        ----------
+        w : array_like
+            The weights, a vector of length :attr:`dim`.
+        """
+        w = np.asarray(w, dtype=float)
+        if w.shape != (self._dim,):
+            raise ValueError(f"w should be a vector of length {self._dim}")
+        atoms, components, weights = {}, [], []
+        for a, q in self.atoms.items():
+            v = float(w @ np.array(a))
+            atoms[v] = atoms.get(v, 0.0) + q
+        for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
+            v = float(sum(w[i] * vi for i, vi in f.items()))
+            wf = w[self._free(k)]
+            used = np.flatnonzero(wf)
+            if used.size == 0:
+                atoms[v] = atoms.get(v, 0.0) + p
+                continue
+            if c.dim == 1:
+                cgf = float(wf[0]) * c.cgf
+            elif used.size == 1:
+                cgf = float(wf[used[0]]) * c.cgf[int(used[0])]
+            else:
+                cgf = c.cgf.ldot(wf)
+            components.append(cgf + v if v != 0 else cgf)
+            weights.append(p)
+        return MixtureSaddlePointApprox(components, weights, atoms=atoms)
 
 
 def _ees_log_weight(y, gamma):
