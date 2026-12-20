@@ -1303,9 +1303,9 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           `examples/example_studentized_bootstrap_coverage.py`. The mean's saddle point matches
           the Monte Carlo bootstrap-t; Temme undercovers by 1-2 points for proposal 2 (kinks);
           fixing the count costs 0.2-1.4 points
-    - [ ] Temme for piecewise smooth `psi`: smooth its derivatives across kinks (e.g. secant
-          gradients over a fraction of a standard deviation), so that the Huber class can use
-          Temme (0.05 s) instead of `"integrate"` (10 s) without the coverage loss
+    - [x] Temme for piecewise smooth `psi`: smoothing its derivatives across the kinks, or
+          `psi` itself, does not reach the accuracy of `"integrate"`. Instead `"integrate"` now
+          solves its saddle points in batches: 1-2 s instead of 6-15 s, with the same accuracy
   - [x] coupon collector's problem (chapter 4): saddle point approximation of the number of
         draws needed, a sum of independent geometric variables: the `geometric` factory and
         `examples/example_coupon_collector.py`

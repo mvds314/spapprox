@@ -250,7 +250,8 @@ says. For the copper data the 95% intervals are (2.833, 3.456) by saddle point, 
 by Monte Carlo with the count fixed, and (2.866, 3.490) with the count random. Which of the two
 covers better is a question for step 6.
 
-**Speed.** 6-15 s per approximation for the `"integrate"` grid, about 1 s with `"temme"`.
+**Speed.** 6-15 s per approximation for the `"integrate"` grid (1-2 s since step 7), about 1 s
+with `"temme"`.
 
 `StudentizedHuberSaddlePointApprox(x, k=1.345, scale="proposal2")`, sharing `pdf`, `cdf`,
 `ppf` and `interval` with `StudentizedMeanSaddlePointApprox` through
@@ -296,3 +297,51 @@ Findings:
 - Not done: Kuonen's Huber with fixed scale and MAD scale, the Cauchy, slash and folded
   distributions, other `n`, and interval lengths (his 7.2.4).
 
+
+### Step 7 (26.12.55): the kinks, Temme against a faster `"integrate"`
+
+The aim was the speed of Temme (0.05 s per cdf value) for proposal 2 without its error at the
+kinks, by smoothing its derivatives. We compared the cdf at 12 quantiles with 40,000 Monte Carlo
+resamples of the fixed-count statistic, for 15 samples: EMT6, Michelson, copper, and 12
+simulated ones with n = 20 (5 normal, 5 t3, 2 chi2_5).
+
+| method | rms error | max error |
+|---|---|---|
+| Temme | 0.0075 | 0.042 |
+| Temme, slope of the minimized exponent as a secant over +-0.02 sd | 0.0126 | 0.136 |
+| the same over +-0.1 sd | 0.0130 | 0.120 |
+| the same over +-0.25 sd | 0.0201 | 0.161 |
+| the same over +-0.5 sd | 0.0492 | 0.290 |
+| Temme, `psi_k` rounded over `k +- 0.1` | 0.0086 | 0.049 |
+| Temme, `psi_k` rounded over `k +- 0.2` | 0.0060 | 0.028 |
+| Temme, `psi_k` rounded over `k +- 0.4` | 0.0064 | 0.021 |
+| Temme, `psi_k` rounded over `k +- 0.8` | 0.0084 | 0.025 |
+| `"integrate"`, one saddle point at a time | 0.0026 | 0.012 |
+| `"integrate"`, in batches (prototype) | 0.0022 | 0.010 |
+
+- Smoothing does not repair Temme. The secants make it worse, also with the integrated density
+  in place of Laplace's (rms 0.029 and up). Temme's formula integrates by parts and drops a
+  remainder that is small only if the ratio of the density to the normal one varies slowly; at
+  a kink it jumps. Rounding `psi_k` helps little, and changes the statistic.
+- The time of `"integrate"` went into about 10,000 saddle points, solved one by one in Python.
+  `_solve_batch` solves all points of one `z` together, and each `z` starts from the solutions
+  of the previous one. It no longer minimizes the exponent first. The whole distribution takes
+  0.6 s (MAD) to 1.7 s (proposal 2) on Kuonen's data instead of 6-15 s; a 95% interval for EMT6
+  takes 1.7 s, against 0.9 s with Temme.
+- One integral over the nuisance component errs by up to 1% where the density jumps; the sign
+  varies with `z`, so the cdf does not suffer.
+- `psi` and `dpsi` may be vectorized over `tau` (`vectorized=True`); other functions are looped.
+
+Coverage in % at nominal 90 / 95 for 500 new samples of n = 20 per distribution (standard errors
+1.3 / 1.0; smaller for the differences, as the samples are the same), and the rms difference of
+the p-values with a Monte Carlo bootstrap of the fixed-count statistic. That bootstrap has 2000
+resamples, so its own noise is up to 0.011:
+
+| method | normal | rms | t3 | rms | time per sample |
+|---|---|---|---|---|---|
+| Temme | 89.8 / 94.2 | 0.018 | 90.2 / 94.2 | 0.038 | 0.06 s |
+| `"integrate"` | 90.2 / 94.4 | 0.010 | 92.0 / 95.2 | 0.009 | 1.7 s |
+| Monte Carlo, count fixed | 90.2 / 94.6 | | 91.4 / 95.0 | | |
+
+`"integrate"` agrees with Monte Carlo up to the noise. A single p-value needs the whole grid, so
+there Temme remains much faster; for an interval the two are within a factor of two.

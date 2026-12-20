@@ -180,6 +180,40 @@ def test_no_warnings():
         m.marginal_cdf(0, [-2.5, 0.5], backend="temme")
 
 
+@pytest.mark.parametrize("given", [10, None])
+def test_vectorized_psi_gives_the_same_integral(given):
+    # psi of one tau, a vectorized psi with and without its derivatives
+    def build(**kwargs):
+        return MultivariateEstimatingEquationSaddlePointApprox(
+            x=DY_DATA,
+            weights=poisson(1),
+            given=given,
+            bracket=[(-3, 3), (0, 140)],
+            tau_hat=[0.0, DY_DATA.std() ** 2],
+            **kwargs,
+        )
+
+    psi, dpsi = StudentizedMeanSaddlePointApprox._psi, StudentizedMeanSaddlePointApprox._dpsi
+    z = [-1.0, 0.2]
+    ref = build(psi=lambda x, t: psi(x, t)).marginal_pdf(0, z, "integrate", normalize_pdf=False)
+    for kwargs in [dict(), dict(dpsi=dpsi)]:
+        m = build(psi=psi, vectorized=True, **kwargs)
+        f = m.marginal_pdf(0, z, "integrate", normalize_pdf=False)
+        np.testing.assert_allclose(f, ref, rtol=1e-6)
+    start = np.tile(m._start(2 if given is None else 3), (2, 1))
+    taus = np.array([[-1.0, 30.0], [0.2, 80.0]])
+    f = m._pdf_batch(taus, start)[0]
+    np.testing.assert_allclose(f, [m._pdf_at(t) for t in taus], rtol=1e-8)
+
+
+def test_vectorized_psi_shape_is_checked():
+    m = MultivariateEstimatingEquationSaddlePointApprox(
+        lambda x, t: np.zeros((len(x), 2)), DY_DATA, poisson(1), given=10, vectorized=True
+    )
+    with pytest.raises(ValueError, match="vectorized psi"):
+        m._pdf_batch(np.ones((3, 2)), np.zeros((3, 3)))
+
+
 @pytest.mark.slow
 def test_grid_daniels_young():
     # The two-dimensional grid reproduces Daniels and Young's "Integrated" column, Table 3(a)
