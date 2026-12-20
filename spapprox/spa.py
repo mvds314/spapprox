@@ -6248,6 +6248,10 @@ class MultivariateEstimatingEquationSaddlePointApprox:
     tau_hat : array_like, optional
         The observed estimate, the root of :math:`\sum_i\psi(x_i;\tau)=0`, or a starting value
         for it. By default, the search starts at the middle of ``bracket``, or at zero.
+    vectorized : bool, optional
+        Whether ``psi`` and ``dpsi`` also accept an array ``tau`` of shape ``(m, p)`` and then
+        return arrays of shape ``(m, n, p)`` and ``(m, n, p, p)``. Not required, but it makes
+        ``backend="integrate"`` faster. Default is ``False``.
 
     Notes
     -----
@@ -6267,10 +6271,11 @@ class MultivariateEstimatingEquationSaddlePointApprox:
       at the minimum. As the exponent and the minimum do not depend on the parametrization of
       the other components, neither does this approximation. The density is normalized on
       the grid of :meth:`_marginal_grid`.
-    - ``"integrate"``: integrates the density over the other component numerically, from the
-      same minimum outwards, see :meth:`_integrated_at`; only for :math:`p=2`. Slower than
-      ``"laplace"``, but it does not assume that the exponent is quadratic in the other
-      component. Daniels and Young [4] call it the safest method.
+    - ``"integrate"``: integrates the density over the other component numerically, around its
+      maximum, see :meth:`_integrated_at`; only for :math:`p=2`. It does not assume that the
+      exponent is quadratic in the other component, nor that :math:`\psi` is smooth. Daniels
+      and Young [4] call it the safest method. It solves the saddle points in batches, so that
+      the whole distribution takes about a second.
     - ``"temme"`` (cdf and ppf only): Temme's approximation of the integral of the Laplace
       density [4], [6], a Lugannani-Rice formula :math:`\Phi(w)+\phi(w)(1/w-1/u)` with
       :math:`w=\operatorname{sgn}(\tau_j-\hat\tau_j)\sqrt{2E}` and
@@ -6311,7 +6316,17 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         inference for scalar parameters
     """
 
-    def __init__(self, psi, x, weights, given=None, dpsi=None, bracket=None, tau_hat=None):
+    def __init__(
+        self,
+        psi,
+        x,
+        weights,
+        given=None,
+        dpsi=None,
+        bracket=None,
+        tau_hat=None,
+        vectorized=False,
+    ):
         if not isinstance(weights, UnivariateCumulantGeneratingFunction):
             raise TypeError("weights must be a UnivariateCumulantGeneratingFunction")
         if not callable(psi):
@@ -6319,6 +6334,7 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         self._tau_hat_start = None if tau_hat is None else np.asarray(tau_hat, dtype=float)
         self.psi = psi
         self.dpsi = dpsi
+        self.vectorized = bool(vectorized)
         self.x = np.asanyarray(x, dtype=float)
         self.n = len(self.x)
         self.weights = weights
@@ -6354,6 +6370,32 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             e[j] = h
             d[:, :, j] = (self._psi(tau + e) - self._psi(tau - e)) / (2 * h)
         return d
+
+    def _psi_batch(self, taus):
+        """``psi`` and ``dpsi`` at each row of ``taus``, shapes ``(m, n, p)``, ``(m, n, p, p)``."""
+        m, p = taus.shape
+        if not self.vectorized:
+            return (
+                np.stack([self._psi(tau) for tau in taus]),
+                np.stack([self._dpsi(tau) for tau in taus]),
+            )
+        z = np.asarray(self.psi(self.x, taus), dtype=float)
+        if z.shape != (m, self.n, p):
+            raise ValueError(f"A vectorized psi must return an array of shape ({m}, {self.n}, {p})")
+        if self.dpsi is not None:
+            d = np.asarray(self.dpsi(self.x, taus), dtype=float)
+            if d.shape != (m, self.n, p, p):
+                raise ValueError(
+                    f"A vectorized dpsi must return an array of shape ({m}, {self.n}, {p}, {p})"
+                )
+            return z, d
+        d = np.empty((m, self.n, p, p))
+        for j in range(p):
+            h = np.zeros((m, p))
+            h[:, j] = 1e-5 * np.maximum(1.0, np.abs(taus[:, j]))
+            up, down = self.psi(self.x, taus + h), self.psi(self.x, taus - h)
+            d[..., j] = (np.asarray(up) - np.asarray(down)) / (2 * h[:, j, None, None])
+        return z, d
 
     def _design(self, z):
         """The vectors :math:`(1,\\psi_i)`, or :math:`\\psi_i` without conditioning, and the
@@ -6496,6 +6538,85 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             if obj < floor:
                 break
         return np.full_like(s, np.nan)
+
+    def _solve_batch(self, A, target, s, floor, max_iter=100):
+        r"""
+        :meth:`_solve` for a batch of designs ``A`` of shape ``(m, n, d)`` and starting values
+        ``s`` of shape ``(m, d)``. Rows become NaN if they have no minimum, or one below
+        ``floor``. Where the objective is not finite at ``s``, :meth:`_start` replaces it.
+        """
+        K, dK, d2K = self._weight_fns
+
+        def objective(A, s):
+            return np.sum(K((A @ s[..., None])[..., 0]), axis=1) - s @ target
+
+        s, out = s.copy(), np.full_like(s, np.nan)
+        obj = objective(A, s)
+        bad = ~np.isfinite(obj)
+        if bad.any():
+            s[bad] = self._start(s.shape[1])
+            obj[bad] = objective(A[bad], s[bad])
+        todo = np.arange(len(s))  # the original indices of the rows still iterated
+        for _ in range(max_iter):
+            keep = np.isfinite(obj) & (obj >= floor)
+            if not keep.all():
+                A, s, obj, todo = (v[keep] for v in (A, s, obj, todo))
+            if not len(todo):
+                break
+            a = (A @ s[..., None])[..., 0]
+            g = (dK(a)[:, None, :] @ A)[:, 0] - target
+            H = (A * d2K(a)[..., None]).transpose(0, 2, 1) @ A
+            sign, logdet = np.linalg.slogdet(H)
+            regular = (sign > 0) & np.isfinite(logdet)
+            H[~regular] = np.eye(H.shape[1])
+            step = np.linalg.solve(H, g[..., None])[..., 0]
+            decrement = np.sum(g * step, axis=1)
+            regular &= np.isfinite(decrement)
+            # Close to the minimum, the decrease is below the resolution of the objective: take
+            # full Newton steps, as in _solve
+            search = regular & (decrement >= 1e-10)
+            lam = np.ones(len(s))
+            s_new = s - step
+            obj_new = objective(A, s_new)
+            for _ in range(50):
+                search &= ~(obj_new <= obj - 1e-4 * lam * decrement)
+                if not search.any():
+                    break
+                lam[search] /= 2
+                s_new[search] = s[search] - lam[search, None] * step[search]
+                obj_new[search] = objective(A[search], s_new[search])
+            s, obj = s_new, obj_new
+            obj[~regular | search] = np.nan
+            # Newton converges quadratically, so the step just taken squares this decrement
+            done = regular & (decrement < 1e-12) & np.isfinite(obj)
+            out[todo[done]] = s[done]
+            obj[done] = np.nan
+        return out
+
+    def _pdf_batch(self, taus, s, max_exponent=750.0):
+        r"""
+        :meth:`_pdf_at` for each row of ``taus``, the exponents and the saddle points, with the
+        iterations started at the rows of ``s``. The density is zero where the saddle point does
+        not exist, or where the exponent exceeds ``max_exponent``: the objective bounds it from
+        below, so the iterations stop as soon as that is certain.
+        """
+        with np.errstate(all="ignore"):
+            z, d = self._psi_batch(taus)
+            A, target = z, np.zeros(z.shape[2])
+            if self.given is not None:
+                A = np.concatenate([np.ones(z.shape[:2] + (1,)), z], axis=2)
+                target = np.append(self.given, target)
+            exponent_T, logP_T = (0.0, 0.0) if self.given is None else self._marginal_terms
+            s = self._solve_batch(A, target, s, floor=exponent_T - max_exponent)
+            K, dK, d2K = self._weight_fns
+            a = (A @ s[..., None])[..., 0]
+            H = (A * d2K(a)[..., None]).transpose(0, 2, 1) @ A
+            sign, logdet = np.linalg.slogdet(H)
+            exponent = exponent_T - (np.sum(K(a), axis=1) - s @ target)
+            logP = logP_T - (s.shape[1] * np.log(2 * np.pi) + logdet) / 2
+            J = np.einsum("mi,mijk->mjk", dK(a), d)
+            f = np.abs(np.linalg.det(J)) * np.exp(logP - exponent)
+        return np.where((sign > 0) & np.isfinite(f), f, 0.0), exponent, s
 
     def _terms(self, tau):
         r"""
@@ -6687,13 +6808,13 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             tau, terms = new_tau, new_terms
         return None
 
-    def _profile(self, j, tau_j, max_step=0.5, warn=True):
+    def _profile(self, j, tau_j, max_step=0.5):
         r"""
         The minimum of the exponent over :math:`\tau_{-j}` at ``tau_j``. Starts from the nearest
         minimum found before, the observed estimate at first, and moves to ``tau_j`` in steps of
         at most ``max_step`` standard deviations: a start far away may lie outside the support.
         Also starts from the observed estimate directly, if that is inside the support, and
-        warns if the two end in different minima, unless ``warn`` is false.
+        warns if the two end in different minima.
         """
         j = operator.index(j)
         known = self.__dict__.setdefault("_profile_cache", {}).setdefault(j, {})
@@ -6715,7 +6836,7 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             several = (
                 direct is not None and np.max(np.abs(res[0] - direct[0]) / self._tau_scale) > 1e-3
             )
-            if several and warn:
+            if several:
                 warnings.warn(
                     f"The exponent has several minima at tau[{j}] = {tau_j}, so Laplace's method "
                     'is unreliable there; use backend="integrate" or "grid"',
@@ -6771,37 +6892,119 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         order = np.argsort(pts)
         return np.asarray(pts)[order], np.asarray(vals)[order]
 
-    def _integrated_at(self, j, tau_j):
+    @staticmethod
+    def _row_offsets(num=400, growth=0.05):
+        """Increasing offsets from zero in steps of one, or ``growth`` times the offset if that
+        is larger, as in :meth:`_sweep`."""
+        u = [0.0]
+        while len(u) < num:
+            u.append(u[-1] + max(1.0, growth * u[-1]))
+        return np.array(u)
+
+    def _integrate_row(self, j, tau_j, center, h, start, exponent=0.0, rtol=1e-10, chunk=48):
         r"""
-        Unnormalized marginal density of :math:`\tau_j`, by integrating the joint density over
-        the other component numerically: a :meth:`_sweep` from the minimum of the exponent, in
-        steps of a quarter of the standard deviation that its curvature implies, integrated
-        with a cubic spline. Only for :math:`p=2`.
+        Integrate the joint density over the other component of a two-dimensional :math:`\tau`
+        at ``tau_j``, outwards from ``center`` in steps of ``h`` that grow in the tails, until
+        the density drops below ``rtol`` times its maximum. ``start(b)`` gives the starting
+        values of the saddle points. If the density turns out to be narrow compared with ``h``,
+        or its maximum to lie far from ``center``, it starts again with a better step and
+        center.
+
+        ``exponent`` is about that at the maximum; the density is taken to be zero where the
+        exponent is more than 100 larger.
+
+        Returns ``(integral, center, h, b, s, exponent)`` with the maximum, a tenth of the
+        standard deviation, the points, their saddle points and the exponent at the maximum, or
+        ``None`` if the density is zero.
         """
-        # Only the starting point of the sweep, which crosses between connected minima
-        res = self._profile(j, tau_j, warn=False)
-        if res is None:
-            return np.nan
-        tau0, _, H = res
-        if H.shape != (1, 1):
-            raise NotImplementedError('backend="integrate" needs p = 2; use "laplace" or "grid"')
         k = 1 - j
         lo, hi = (-np.inf, np.inf) if self.bracket is None else self.bracket[k]
-
-        def joint(b):
-            t = tau0.copy()
-            t[k] = b
-            return self._pdf_at(t)
-
-        # The step follows the curvature, but not below 1% of a standard deviation, as the
-        # curvature is unbounded at a kink
-        h = max(0.25 / np.sqrt(H[0, 0]), 0.01 * self._tau_scale[k])
-        swept = self._sweep(joint, tau0[k], h, lo, hi)
-        if swept is None or len(swept[0]) < 4:
-            return np.nan
-        b, f = swept
+        u = self._row_offsets()
+        for _ in range(10):
+            parts, top, sides = [], 0.0, [1, -1]
+            for first in range(0, len(u), chunk):
+                # Both sides in one batch, the center only once
+                b = [center + side * h * u[max(first, side < 0) : first + chunk] for side in sides]
+                b = [v[(v > lo) & (v < hi)] for v in b]
+                flat = np.concatenate(b)
+                if not len(flat):
+                    break
+                taus = np.empty((len(flat), 2))
+                taus[:, j], taus[:, k] = tau_j, flat
+                f, E, s = self._pdf_batch(taus, start(flat), exponent + 100)
+                split, more = len(b[0]), []
+                for side, sl in zip(sides, (slice(0, split), slice(split, None))):
+                    fs = f[sl]
+                    # Only up to the edge of the support
+                    end = len(fs) if np.all(fs > 0) else int(np.argmin(fs > 0))
+                    parts.append((flat[sl][:end], fs[:end], E[sl][:end], s[sl][:end]))
+                    top = max(top, fs[:end].max(initial=0.0))
+                    if end and end == len(fs) and fs[-1] >= rtol * top:
+                        more.append(side)
+                sides = more
+                if not sides:
+                    break
+            if not parts:
+                return None
+            b, f, E, s = (np.concatenate(v) for v in zip(*parts))
+            if len(b) < 4:
+                return None
+            order = np.argsort(b)
+            b, f, E, s = b[order], f[order], E[order], s[order]
+            mass = np.gradient(b) * f
+            mass /= mass.sum()
+            sd = np.sqrt(mass @ (b - mass @ b) ** 2)
+            top = np.argmax(f)
+            mode = b[top]
+            # The steps are constant up to 1 / growth = 20 steps from the center
+            if h <= sd / 5 and abs(mode - center) <= 15 * h:
+                break
+            center, h = mode, min(h / 2, sd / 10) if h > sd / 5 else h
         spline = CubicSpline(b, f).antiderivative()
-        return float(spline(b[-1]) - spline(b[0]))
+        return float(spline(b[-1]) - spline(b[0])), mode, sd / 10, b, s, E[top]
+
+    def _integrated_at(self, j, tau_j, max_step=0.5):
+        r"""
+        Unnormalized marginal density of :math:`\tau_j`, by integrating the joint density over
+        the other component numerically, see :meth:`_integrate_row`. Only for :math:`p=2`.
+
+        Continues from the nearest value of :math:`\tau_j` computed before, the observed estimate
+        at first, in steps of at most ``max_step`` standard deviations, or 5% of the distance to
+        the observed estimate: that row gives the center, the step and the starting values. It
+        uses no derivatives of the density, so kinks in :math:`\psi` do no harm.
+        """
+        tau_hat = self.tau_hat
+        if len(tau_hat) != 2:
+            raise NotImplementedError('backend="integrate" needs p = 2; use "laplace" or "grid"')
+        rows = self.__dict__.setdefault("_rows_cache", {}).setdefault(j, {})
+        if not rows:
+            dim = 2 if self.given is None else 3
+            rows[tau_hat[j]] = self._integrate_row(
+                j,
+                tau_hat[j],
+                tau_hat[1 - j],
+                self._tau_scale[1 - j] / 10,
+                lambda b: np.tile(self._start(dim), (len(b), 1)),
+            )
+        if tau_j not in rows:
+            keys = np.array([t for t, row in rows.items() if row is not None])
+            if not len(keys) or not np.isfinite(tau_j):
+                return np.nan
+            t = keys[np.argmin(np.abs(keys - tau_j))]
+            row = rows[t]
+            while t != tau_j and row is not None:
+                step = max(max_step * self._tau_scale[j], 0.05 * abs(t - tau_hat[j]))
+                # Not a last step that only roundoff separates from tau_j
+                near = abs(tau_j - t) <= step * (1 + 1e-9)
+                t = tau_j if near else t + np.sign(tau_j - t) * step
+                _, center, h, b, s, E = row
+
+                def start(b_new, b=b, s=s):
+                    return np.stack([np.interp(b_new, b, v) for v in s.T], axis=1)
+
+                row = rows[t] = self._integrate_row(j, t, center, h, start, E)
+            rows[tau_j] = row
+        return np.nan if rows[tau_j] is None else rows[tau_j][0]
 
     def _marginal_grid(self, j, backend, step=0.25):
         r"""
@@ -7237,21 +7440,22 @@ class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
             dpsi=self._dpsi,
             bracket=[(-r, r), (0.0, np.ptp(x) ** 2 / 4)],
             tau_hat=[0.0, self.s**2],
+            vectorized=True,
         )
 
     @staticmethod
     def _psi(x, tau):
-        z, v = tau
-        return np.stack([x - z * np.sqrt(v), x**2 - v * (1 + z**2)], axis=1)
+        z, v = tau[..., :1], tau[..., 1:]
+        return np.stack([x - z * np.sqrt(v), x**2 - v * (1 + z**2)], axis=-1)
 
     @staticmethod
     def _dpsi(x, tau):
-        z, v = tau
-        d = np.empty((len(x), 2, 2))
-        d[:, 0, 0] = -np.sqrt(v)
-        d[:, 0, 1] = -z / (2 * np.sqrt(v))
-        d[:, 1, 0] = -2 * v * z
-        d[:, 1, 1] = -(1 + z**2)
+        z, v = tau[..., :1], tau[..., 1:]
+        d = np.empty(tau.shape[:-1] + (len(x), 2, 2))
+        d[..., 0, 0] = -np.sqrt(v)
+        d[..., 0, 1] = -z / (2 * np.sqrt(v))
+        d[..., 1, 0] = -2 * v * z
+        d[..., 1, 1] = -(1 + z**2)
         return d
 
 
@@ -7315,8 +7519,11 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     Huber's :math:`\psi_k` has kinks, so the joint density jumps where an observation crosses
     :math:`|e_i|=k`. Laplace's method and Temme's approximation use local derivatives, which
     can fail there: for proposal 2 Temme's cdf was off by 0.28 at one point. Therefore the
-    default backend is ``"integrate"``, which integrates over the kinks. For the fixed scales
-    ``"temme"`` was as accurate in the tests (0.002) and much faster.
+    default backend is ``"integrate"``, which integrates over the kinks, in about one to two seconds
+    for the whole distribution. ``"temme"`` takes about 0.05 seconds per value of the cdf, and
+    for the fixed scales it was as accurate in the tests (0.002). Smoothing its derivatives
+    across the kinks, or :math:`\psi_k` itself, did not make it as accurate as
+    ``"integrate"`` for proposal 2.
 
     See ``examples/example_studentized_huber.py``.
 
@@ -7375,6 +7582,7 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
             dpsi=self._dpsi,
             bracket=[(-np.inf, np.inf), nuisance],
             tau_hat=[0.0, self.sigma if self.proposal2 else self.A],
+            vectorized=True,
         )
 
     @staticmethod
@@ -7418,18 +7626,18 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         raise RuntimeError("Huber's proposal 2 did not converge")
 
     def _residuals(self, x, tau):
-        z, nuisance = tau
+        z, nuisance = tau[..., :1], tau[..., 1:]
         if self.proposal2:
             return (x - self.theta) / nuisance - z * self._shift
         return (x - self.theta) / self.sigma - z * np.sqrt(nuisance) / (self.c * np.sqrt(self.n))
 
     def _psi(self, x, tau):
         p = np.clip(self._residuals(x, tau), -self.k, self.k)
-        A = self.gamma if self.proposal2 else tau[1]
-        return np.stack([p, p**2 - A], axis=1)
+        A = self.gamma if self.proposal2 else tau[..., 1:]
+        return np.stack([p, p**2 - A], axis=-1)
 
     def _dpsi(self, x, tau):
-        z, nuisance = tau
+        z, nuisance = tau[..., :1], tau[..., 1:]
         e = self._residuals(x, tau)
         p, dp = np.clip(e, -self.k, self.k), (np.abs(e) < self.k).astype(float)
         if self.proposal2:
@@ -7438,11 +7646,11 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         else:
             de_dz = np.full_like(e, -np.sqrt(nuisance) / (self.c * np.sqrt(self.n)))
             de_dn = -z / (2 * self.c * np.sqrt(self.n * nuisance))
-        d = np.empty((len(x), 2, 2))
-        d[:, 0, 0] = dp * de_dz
-        d[:, 0, 1] = dp * de_dn
-        d[:, 1, 0] = 2 * p * dp * de_dz
-        d[:, 1, 1] = 2 * p * dp * de_dn - (0.0 if self.proposal2 else 1.0)
+        d = np.empty(e.shape + (2, 2))
+        d[..., 0, 0] = dp * de_dz
+        d[..., 0, 1] = dp * de_dn
+        d[..., 1, 0] = 2 * p * dp * de_dz
+        d[..., 1, 1] = 2 * p * dp * de_dn - (0.0 if self.proposal2 else 1.0)
         return d
 
 

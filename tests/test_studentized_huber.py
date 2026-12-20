@@ -159,3 +159,39 @@ def test_invalid_arguments(kwargs):
 def test_default_backend_against_monte_carlo(x, scale):
     h = StudentizedHuberSaddlePointApprox(x, scale=scale)
     assert _max_cdf_error(h) < 0.015
+
+
+def test_integrate_fast_path_matches_density():
+    # The batch solver against the solver for one tau, on both sides of the kinks in sigma
+    h = StudentizedHuberSaddlePointApprox(EMT6)
+    m = h.approx
+    taus = np.array([[z, s] for z in [-1.5, 0.0, 0.8] for s in h.sigma * np.linspace(0.6, 1.6, 9)])
+    start = np.tile(m._start(3), (len(taus), 1))
+    f, exponent, _ = m._pdf_batch(taus, start)
+    ref = np.array([m._pdf_at(tau) for tau in taus])
+    assert np.isfinite(ref).any()
+    np.testing.assert_allclose(f, np.nan_to_num(ref), rtol=1e-8)
+    for e, tau in zip(exponent[f > 0], taus[f > 0]):
+        assert e == pytest.approx(m._terms(tau)[0], abs=1e-8)
+
+
+@pytest.mark.parametrize("scale", ["mad", "proposal2"])
+def test_integrated_row_against_fine_grid(scale):
+    # The adaptive integral over the nuisance component against a brute force trapezoidal rule.
+    # The density jumps at the kinks, so one row errs by the step times the jump, up to 1%; the
+    # sign varies from row to row, and the error averages out in the cdf
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale)
+    m = h.approx
+    for z in [-1.5, 0.8]:
+        value = m._integrated_at(0, z)
+        hi = 4 * h.sigma if h.proposal2 else h.k**2
+        b = np.linspace(0, hi, 8002)[1:-1]
+        taus = np.stack([np.full_like(b, z), b], axis=1)
+        f = m._pdf_batch(taus, np.tile(m._start(3), (len(b), 1)))[0]
+        assert value == pytest.approx(f.sum() * (b[1] - b[0]), rel=1.5e-2)
+
+
+def test_integrate_far_tails():
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad")
+    np.testing.assert_allclose(h.cdf([-1e3, 1e3]), [0, 1], atol=1e-9)
+    assert np.all(h.pdf([-1e3, 1e3]) < 1e-12)

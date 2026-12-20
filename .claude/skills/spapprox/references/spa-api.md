@@ -527,14 +527,18 @@ check misses minima in disconnected pieces of the support. Backends:
   (|det J| exp(logP) (2 pi)^(p/2) det(H)^(-1/2))`; for `p = 1` exactly the scalar class's LR.
   Interpolated linearly within 0.01 sd of `tau_hat`. No normalization; the most accurate
   against Monte Carlo for the studentized mean.
-- `"integrate"` (`p = 2` only): `_integrated_at` sweeps the joint density along the other
-  component from the minimum (step from the curvature) and integrates a cubic spline. Use it
-  when `E` is far from quadratic (the Laplace density wobbles, e.g. data with an outlier).
+- `"integrate"` (`p = 2` only): `_integrated_at` integrates the joint density along the other
+  component (`_integrate_row`, cubic spline), continuing from the nearest row computed before
+  (`_rows_cache`: center, step and saddle points as starting values). No `_profile`, no
+  derivatives of `E`, so kinks in `psi` do no harm. The saddle points of a row are solved in one
+  batch (`_pdf_batch`, `_solve_batch`, the vectorized `_solve`); with `vectorized=True`, `psi`
+  and `dpsi` take `tau` of shape `(m, p)` (the studentized classes do), else they are looped. Use
+  it when `E` is far from quadratic (the Laplace density wobbles, e.g. data with an outlier).
 - The `"laplace"`/`"integrate"` normalization and cdf come from `_marginal_grid(j, backend)`:
   a `_sweep` from `tau_hat` in 0.25 sd steps that grow 5% of the distance in the tails, until
   the density drops below 1e-10 of its center value or `bracket` ends; cubic spline integral.
 - Speed: `_weight_fns` evaluates `K_W`, `K_W'`, `K_W''` without the cgf wrappers (5x faster);
-  about 20 ms per Temme point, a few seconds per marginal grid.
+  about 20-50 ms per Temme point, 0.5-2 s per `"integrate"` grid.
 
 `StudentizedMeanSaddlePointApprox(x)`: `psi = (x - z sqrt(v), x^2 - v(1 + z^2))` on centred
 data, Poisson weights given `n`, analytic `dpsi`, bracket `|z| <= sqrt(n-1)`,
@@ -548,7 +552,8 @@ proposal 2), `se = sigma sqrt(A) / (c sqrt n)`. The count is fixed at `n c` (Dav
 Example 9.20), so `e = (x - theta)/sigma - z sqrt(A)/(c sqrt n)`, `psi = (psi_k(e), psi_k(e)^2 -
 A)`, nuisance `sigma` (proposal 2) or `A` (fixed scale); analytic `dpsi`. Kinks at `|e| = k`:
 `_minimize_exponent` falls back to Brent (`_brent_exponent`, secant curvature) when Newton
-fails, and the default backend is `"integrate"` (Temme was off by 0.28 at a kink). Cdf error
+fails, and the default backend is `"integrate"` (Temme was off by 0.28 at a kink; secant
+derivatives across the kinks or a rounded `psi_k` do not repair it, see the plan, step 7). Cdf error
 <= 0.012 against Monte Carlo with the count fixed; the full statistic differs by up to 20% in
 the tail quantiles. Raises if fewer than two observations lie within `k sigma`. Tests:
 `tests/test_studentized_huber.py`; plan Outcome, step 5. Coverage study (step 6,
