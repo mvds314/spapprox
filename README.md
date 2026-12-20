@@ -156,6 +156,12 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   the coherent expected shortfall with `q=` and `delta=`), of first or second order, for
   CreditRisk+ (`creditrisk_plus_tilted_mean`), the Gaussian copula and any portfolio with a
   joint cgf.
+- **Density estimation from a sample** (`ExtendedEmpiricalSaddlePointApprox`): the extended
+  empirical saddle point density of Fasiolo et al. (2018), in any dimension, which blends the
+  empirical cgf with a normal one so that it also exists outside the data. The tuning parameter
+  is chosen by cross-validation. Best for skewed data and several dimensions; the tails are
+  normal in the end, so do not extrapolate the risk of a heavy-tailed variable with it. In one
+  dimension also the cdf and quantiles.
 - **Marginals of transformed vectors** (`MarginalSaddlePointApprox`): the density and cdf of
   `Y_1` where `X = g(Y)` has a bivariate cgf (Daniels and Young, 1991), e.g., the noncentral
   and doubly noncentral t, which have no moment generating function themselves.

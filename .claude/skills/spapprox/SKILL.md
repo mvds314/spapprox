@@ -282,6 +282,12 @@ smoothing bias (2.14), so the paper's numbers include a favourable bias, not a b
   distribution of the mean of a sample with one outlier, one component per resample count `r`
   of the outlier (Kuonen, section 5.2). Components are not evaluated outside their support, estimated as `K'` at the
   ends of the domain. Only `x`, no `t`. Not a `SaddlePointApprox` subclass.
+- `ExtendedEmpiricalSaddlePointApprox(x, gamma=None, rng=None, num_draws=4000)` -- density
+  estimate from a sample `(n,)` or `(n, d)`, Fasiolo et al. (2018): the empirical cgf blended
+  with a normal one by a weight that depends on the point, so it exists outside the data.
+  `pdf`, `logpdf`, `weight`, `select_gamma` (cross-validation, the default for `gamma`), and
+  `cdf` / `ppf` in one dimension. Tails are normal. Holds no cgf, takes only `x`, no `t`; not a
+  `SaddlePointApprox` subclass.
 - `RuinProbability(claims, intensity, premium)` -- infinite-horizon ruin probability
   `psi(u)` (Cramér-Lundberg model) as `rho (1 - F(u))`, `F` the approximation of the compound
   geometric sum of `equilibrium(claims)` given `N > 0`. `adjustment_coefficient` is the upper
