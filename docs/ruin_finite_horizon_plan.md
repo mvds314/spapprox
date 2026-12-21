@@ -1,6 +1,8 @@
 # Plan: finite-horizon ruin, and ruin with a diffusion term
 
-Status: done, shipped with its accuracy documented (see "Findings"). Branch
+Status: done, shipped with its accuracy documented (see "Findings"). Superseded as the
+default by `docs/ruin_seal_plan.md`, which also explains why this method is poor for small
+capital (the "Open" item below); it remains as `backend="Skovgaard"`. Branch
 `feature/ruin-finite-horizon`. Builds on `RuinProbability`
 (`docs/ruin_probability_plan.md`, "Later").
 

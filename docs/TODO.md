@@ -1332,8 +1332,10 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         atoms included: `var_contributions`, `es_contributions`, see
         `docs/multivariate_mixture_contributions_plan.md`
   - [ ] conditional distributions for `MultivariateMixtureSaddlePointApprox`
-  - [ ] follow-ups: a more accurate finite-horizon ruin
-        probability, especially with diffusion (see `docs/ruin_finite_horizon_plan.md`) ("Later" in `docs/ruin_probability_plan.md`).
+  - [x] follow-ups: a more accurate finite-horizon ruin
+        probability, especially with diffusion: a generalized Seal formula, `psi(u, t)` with
+        `backend="Seal"` (default), within 1% at second order, see `docs/ruin_seal_plan.md`.
+        Open: speed (about 5 s per distinct `t`, mostly the generic saddle point solver).
         Done: the outlier bootstrap mixture (above),
         `MixtureSaddlePointApprox.from_bootstrap_outlier`; ruin probabilities,
         `RuinProbability` and `equilibrium`, see `docs/ruin_probability_plan.md`; their
