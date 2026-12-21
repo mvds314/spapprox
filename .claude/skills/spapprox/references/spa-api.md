@@ -754,11 +754,25 @@ in `eps`, which gives `K_dot` of `Z0` in closed form; then the exact derivative 
 Diffusion and finite horizon (`docs/ruin_finite_horizon_plan.md`): `kappa(v) = lam (M(v) - 1)
 - c v + sigma^2 v^2 / 2`, `h = kappa / v` (`_ruin_kappa`, `_ruin_h` in `cgf_base.py`). With
 `sigma > 0`, `approx` is the maximum `M` of the claim surplus, `K_M = log(-h(0)) - log(-h(b))`
-(`_ruin_maximum_cgf`), no atom, `psi(0) = 1`. `psi(u, t)` = `psi(u)` times
+(`_ruin_maximum_cgf`), no atom, `psi(0) = 1`.
+
+`psi(u, t)`, default `backend="Seal"` (`docs/ruin_seal_plan.md`, `_psi_seal`): exactly
+`P(X_t > u) + int_0^t f_{t-s}(u) E[X_s^-] / s ds`, `X_s` the claim surplus at time `s` (time
+reversal plus Kendall's identity; Seal's formula for `sigma = 0`). `_SurplusAtTime(ruin, s)`
+splits `X_s` on `N_s`: no claim is the exact normal (point mass for `sigma = 0`), at least one
+is `compound(poisson(lam s), claims, given_positive=True)` (+ `norm(0, sigma sqrt(s))`), shifted
+by `-c s`; the plain saddle point of `X_s` fails for small `lam s`. Quadrature: `nodes`
+Gauss-Legendre nodes (default 20) on each half, `s = (t/2) w^2` on the first, `tau = t - s =
+e^z` over 14 units on the second. One pass per distinct `t`. `order=2` within 1% (exponential
+and gamma claims, with and without diffusion); `u = 0` works. Tests: Asmussen, and the same
+formula with exact densities (stored values, checked against Monte Carlo).
+
+`backend="Skovgaard"` (the method of Gatto and Baumgartner 2016, same as their R package
+`finiteruinprob`): `psi(u, t)` = `psi(u)` times
 `BivariateSaddlePointApprox.conditional_cdf(t, given={1: u})` on the joint cgf of `(T, X)`
 under `nu(ds, dx) = P_x(T in ds) dx` (`_ruin_time_cgf`, class `_RuinTimeCGF`):
 `K(a, b) = log h[b, r(a)] - log(-kappa[b, r(a)]) - log int psi`, divided differences, analytic
 gradient and Hessian, `d3K`/`d4K` by differences of the Hessian (for `order=2`, Kolassa), and
 a damped Newton `dK_inv` (convex objective, stays in the curved domain `a < a_max`,
-`b < r_bar(a)`). Accuracy table in the `psi` docstring: fine at large `u`, poor at small `u` and
-with diffusion. Tests: Asmussen's exact formula, Dufresne-Gerber, stored Monte Carlo.
+`b < r_bar(a)`). Fine at large `u`, poor at small `u` and with diffusion: the time of ruin
+itself defeats Lugannani-Rice (even on its exact transform). Tests: Asmussen's exact formula, Dufresne-Gerber, stored Monte Carlo.

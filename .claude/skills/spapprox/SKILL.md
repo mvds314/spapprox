@@ -312,8 +312,10 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   geometric sum of `equilibrium(claims)` given `N > 0`. `adjustment_coefficient` is the upper
   bound of that cgf's domain; `lundberg(u)` is `C exp(-R u)`; `sensitivity(u, x=None, cgf=None)`
   is the Gâteaux derivative of `psi(u)` towards a point mass at `x` or a distribution `G`.
-  `diffusion=sigma` adds a Brownian motion; `psi(u, t)` is ruin before `t`, a conditional cdf
-  of the time of ruin given the capital (`_ruin_time_cgf`; accurate only for large capital). Not a `SaddlePointApprox` subclass.
+  `diffusion=sigma` adds a Brownian motion; `psi(u, t)` is ruin before `t`, by a generalized
+  Seal formula over the claim surplus at fixed times (`backend="Seal"`, default; `order=2`
+  within 1%), or the older conditional cdf of the time of ruin (`backend="Skovgaard"`,
+  `_ruin_time_cgf`, accurate only for large capital). Not a `SaddlePointApprox` subclass.
 - `RatioSaddlePointApprox(cgf, definite_pair=None)` -- ratio `X / Y` from the bivariate
   cgf of `(X, Y)`, denominator of either sign (Broda and Kan, 2016). The cdf is assembled
   from existing cdfs, `P(W<0) + P(Y<0) - 2 P(W<0, Y<0)` with `W = X - rY`; the density is

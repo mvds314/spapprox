@@ -4,7 +4,14 @@ import numpy as np
 import scipy.stats as sps
 
 from ..cgf_base import _compound, _ruin_kappa, _ruin_maximum_cgf, _ruin_time_cgf
-from ..cgfs import UnivariateCumulantGeneratingFunction, equilibrium, mixture, negative_binomial
+from ..cgfs import (
+    UnivariateCumulantGeneratingFunction,
+    equilibrium,
+    mixture,
+    negative_binomial,
+    norm,
+    poisson,
+)
 from ..util import PandasWrapper, type_wrapper
 from .base import _check_order
 from .multivariate import BivariateSaddlePointApprox
@@ -157,10 +164,46 @@ class RuinProbability:
         Saddle point approximation of the ruin probability :math:`\psi(u)`, or, with ``t``,
         of the probability :math:`\psi(u,t)=P(T\le t)` of ruin before time :math:`t`.
 
-        **Finite horizon** (Gatto and Baumgartner, 2016). Treat the capital as a variable
-        :math:`X`: :math:`\nu(ds,dx)=P_x(T\in ds)\,dx` is a joint (defective) distribution of
-        :math:`(T,X)`, and :math:`\psi(u,t)=\psi(u)\,P_\nu(T\le t\mid X=u)`, a conditional
-        cdf, approximated by Skovgaard's formula,
+        **Finite horizon** (``backend="Seal"``, the default). Let :math:`X_s=S_s-cs-\sigma W_s`
+        be the claim surplus at time :math:`s` (claims less premiums less the Brownian part),
+        :math:`f_s` its density and :math:`X_s^-=\max(-X_s,0)`. Then
+
+        .. math::
+            \psi(u,t) = P(X_t>u) + \int_0^t f_{t-s}(u)\,\frac{E[X_s^-]}{s}\,ds,
+
+        exactly. Reverse time, so that :math:`\psi(u,t)` becomes the probability that the
+        reversed capital ends more than :math:`u` below its running maximum, and apply
+        Kendall's identity for the time the maximum first passes a level (Borovkov and Burq,
+        2001). For :math:`\sigma=0` this is Seal's formula (Asmussen and Albrecher, 2010,
+        chapter V). Each term is a distribution at a fixed time, which a saddle point
+        approximates well, unlike the time of ruin itself. The approximation splits
+        :math:`X_s` on the number of claims: without a claim it is exactly normal (a point mass
+        for :math:`\sigma=0`), with at least one it is the saddle point approximation of
+        :func:`~spapprox.compound` with ``given_positive=True``. The integral uses ``nodes``
+        Gauss-Legendre nodes on each half of :math:`[0,t]`. See ``docs/ruin_seal_plan.md``.
+
+        Against the exact :math:`\psi(u,t)` for exponential claims (mean 1,
+        :math:`\lambda=0.7`, :math:`c=1`, :math:`\sigma=0`), for :math:`t` from 1 to 100, the
+        largest relative errors are:
+
+        ============  ===========  ===========
+        :math:`u`     order 1      order 2
+        ============  ===========  ===========
+        0.5           +6.2%        -0.6%
+        1             +6.1%        -0.5%
+        3             +5.2%        +0.3%
+        10            +4.4%        +0.4%
+        ============  ===========  ===========
+
+        With diffusion (:math:`\lambda=1`, :math:`c=1.1`, :math:`\sigma=0.5`, :math:`u` from
+        0.5 to 10) ``order=2`` is within 1% and ``order=1`` within 3.5%; for gamma claims within
+        0.6% and 5%. The largest errors are at short horizons and small capital. About 5 s per
+        distinct ``t`` (values of ``u`` with the same ``t`` share the work).
+
+        ``backend="Skovgaard"`` is the method of Gatto and Baumgartner (2016): treat the
+        capital as a variable :math:`X`, so that :math:`\nu(ds,dx)=P_x(T\in ds)\,dx` is a joint
+        (defective) distribution of :math:`(T,X)`, and :math:`\psi(u,t)=\psi(u)\,
+        P_\nu(T\le t\mid X=u)`, a conditional cdf by Skovgaard's formula,
         :meth:`BivariateSaddlePointApprox.conditional_cdf`. With :math:`r(a)` the smaller root
         of :math:`\kappa(r)=-a`, the fluctuation identity for spectrally negative Lévy
         processes (Kyprianou, 2014, Theorem 8.1) gives the transform
@@ -169,29 +212,12 @@ class RuinProbability:
             \int\!\!\int e^{as+bx}\,\nu(ds,dx) = \frac{h[b,r(a)]}{-\kappa[b,r(a)]},
 
         with :math:`f[b,r]=(f(b)-f(r))/(b-r)` the divided difference, normalized by
-        :math:`\int\psi=(\lambda E[Y^2]+\sigma^2)/(2(c-\lambda\mu))`. Its gradient and Hessian
-        are analytic; its saddle point minimizes a convex function, by damped Newton steps.
-
-        This is accurate for large capital only, and poor with diffusion. Against the exact
-        :math:`\psi(u,t)` for exponential claims (mean 1, :math:`\lambda=0.7`, :math:`c=1`,
-        :math:`\sigma=0`), for :math:`t` from 1 to 100, the largest relative errors are:
-
-        ============  ===========  ===========
-        :math:`u`     order 1      order 2
-        ============  ===========  ===========
-        0.5           +19%         -35%
-        1             +15%         -22%
-        3             +8%          -7%
-        10            +4%          -1.8%
-        20            +3.2%        -1.0%
-        ============  ===========  ===========
-
-        With diffusion (:math:`\lambda=1`, :math:`c=1.1`, :math:`\sigma=0.5`, against Monte
-        Carlo) ``order=1`` is 24-34% too high for :math:`u\le3` and 11% at :math:`u=10`;
-        ``order=2`` is worse. The difficulty is the time of ruin itself: under :math:`\nu` its
-        density is positive at 0 and it has a long tail (its cgf is finite only for
-        :math:`a<0.027` against :math:`E[T]=11`, and with diffusion :math:`a<0.0021` against
-        :math:`E[T]=121`). About 1.5 s per point.
+        :math:`\int\psi=(\lambda E[Y^2]+\sigma^2)/(2(c-\lambda\mu))`. It is accurate for large
+        capital only: in the case above it is off by +19% / -35% (order 1 / 2) at
+        :math:`u=0.5`, +8% / -7% at :math:`u=3` and +4% / -1.8% at :math:`u=10`, and with
+        diffusion by 24-34% for :math:`u\le3`. The time of ruin itself is the difficulty: the
+        Lugannani-Rice formula applied to its exact transform for fixed :math:`u` gives the
+        same errors.
 
         Parameters
         ----------
@@ -200,15 +226,16 @@ class RuinProbability:
             :math:`\sigma=0` and 1 for :math:`\sigma>0`.
         t : array_like, optional
             Time horizon, broadcast against ``u``. Default ``None``: infinite.
-            :math:`\psi(u,t)=0` for :math:`t\le0`. For :math:`u=0` and :math:`\sigma=0` the
-            result is NaN.
+            :math:`\psi(u,t)=0` for :math:`t\le0`. With ``backend="Skovgaard"``, :math:`u=0`
+            and :math:`\sigma=0` give NaN.
         fillna : float, optional
             Replaces NaNs, see :meth:`UnivariateSaddlePointApprox.cdf`.
         **kwargs
             Passed to :meth:`UnivariateSaddlePointApprox.cdf`, e.g., ``backend`` or ``order``.
-            With ``t``, only ``order``: 2 uses the second-order conditional approximation of
-            Kolassa (1996), ``backend="Kolassa"``, with third and fourth derivatives by
-            differences of the analytic Hessian.
+            With ``t``: ``order`` (2 is recommended, about 1.3 times the cost); ``backend``,
+            ``"Seal"`` (default) or ``"Skovgaard"``, where ``order=2`` uses the second-order
+            conditional approximation of Kolassa (1996); and ``nodes``, the number of
+            quadrature nodes on each half of :math:`[0,t]` for ``"Seal"``, default 20.
 
         Returns
         -------
@@ -219,8 +246,10 @@ class RuinProbability:
         --------
         >>> import spapprox as spa
         >>> ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1)
-        >>> round(float(ruin.psi(10.0, t=30.0)), 4)  # exact 0.0240
-        0.0247
+        >>> round(float(ruin.psi(10.0, t=30.0)), 4)  # exact 0.02405
+        0.0244
+        >>> round(float(ruin.psi(10.0, t=30.0, order=2)), 5)
+        0.02405
 
         References
         ----------
@@ -229,6 +258,8 @@ class RuinProbability:
         [2] Kyprianou (2014) - Fluctuations of Lévy Processes with Applications, Theorem 8.1
         [3] Asmussen, Albrecher (2010) - Ruin Probabilities, chapter V
         [4] Kolassa (1996) - Higher-order approximations to conditional distribution functions
+        [5] Borovkov, Burq (2001) - Kendall's identity for the first crossing time revisited,
+            Electron. Commun. Probab. 6
         """
         if t is not None:
             return self._psi_finite(u, t, fillna=fillna, **kwargs)
@@ -241,32 +272,80 @@ class RuinProbability:
             out[pos] = (1.0 if self.diffusion > 0 else self.rho) * (1 - F)
         return out
 
-    def _psi_finite(self, u, t, fillna=np.nan, order=1):
+    def _psi_finite(self, u, t, fillna=np.nan, order=1, backend="Seal", nodes=20):
         r""":meth:`psi` with a finite horizon ``t``."""
         _check_order(order)
+        if backend not in ("Seal", "Skovgaard"):
+            raise ValueError(f"backend should be 'Seal' or 'Skovgaard', got {backend!r}")
+        nodes = int(nodes)
+        if nodes < 1:
+            raise ValueError(f"nodes should be a positive integer, got {nodes}")
         u, t = np.broadcast_arrays(np.asarray(u, dtype=float), np.asarray(t, dtype=float))
         out = np.where(u < 0, 1.0, np.nan)
         out = np.where((u >= 0) & (t <= 0), 0.0, out)
         if self.diffusion > 0:
             out = np.where((u == 0) & (t > 0), 1.0, out)
-        todo = (u > 0) & (t > 0)
+        if backend == "Seal":
+            todo = (u >= 0) & (t > 0) & np.isnan(out)
+        else:
+            todo = (u > 0) & (t > 0)
         if np.any(todo):
-            if not hasattr(self, "_time_approx_cache"):
-                cgf, _ = _ruin_time_cgf(self.claims, self.intensity, self.premium, self.diffusion)
-                self._time_approx_cache = BivariateSaddlePointApprox(cgf)
-            approx = self._time_approx_cache
-            backend = "Kolassa" if order == 2 else "Skovgaard"
-            psi_u = np.asarray(self.psi(u[todo], order=order), dtype=float)
-            cond = np.array(
-                [
-                    approx.conditional_cdf(float(tt), given={1: float(uu)}, backend=backend)
-                    for uu, tt in zip(u[todo], t[todo])
-                ],
-                dtype=float,
-            )
             out = out.copy()
-            out[todo] = psi_u * np.clip(cond, 0.0, 1.0)
+            if backend == "Seal":
+                out[todo] = self._psi_seal(u[todo], t[todo], order, nodes)
+            else:
+                out[todo] = self._psi_skovgaard(u[todo], t[todo], order)
         return np.where(np.isnan(out), fillna, out)
+
+    def _psi_skovgaard(self, u, t, order):
+        r""":math:`\psi(u)P_\nu(T\le t\mid X=u)` by Skovgaard's conditional cdf."""
+        if not hasattr(self, "_time_approx_cache"):
+            cgf, _ = _ruin_time_cgf(self.claims, self.intensity, self.premium, self.diffusion)
+            self._time_approx_cache = BivariateSaddlePointApprox(cgf)
+        approx = self._time_approx_cache
+        backend = "Kolassa" if order == 2 else "Skovgaard"
+        psi_u = np.asarray(self.psi(u, order=order), dtype=float)
+        cond = np.array(
+            [
+                approx.conditional_cdf(float(tt), given={1: float(uu)}, backend=backend)
+                for uu, tt in zip(u, t)
+            ],
+            dtype=float,
+        )
+        return psi_u * np.clip(cond, 0.0, 1.0)
+
+    def _psi_seal(self, u, t, order, nodes):
+        r"""
+        :math:`\psi(u,t)=P(X_t>u)+\int_0^tf_{t-s}(u)E[X_s^-]/s\,ds`, see :meth:`psi`, by
+        Gauss-Legendre rules on two halves. On :math:`s\le t/2`, :math:`s=(t/2)w^2` removes
+        the :math:`s^{-1/2}` singularity of :math:`E[X_s^-]/s` (:math:`\sigma>0`). On
+        :math:`\tau=t-s\le t/2`, :math:`\tau=e^z` with :math:`z` over 14 units: the density
+        :math:`f_\tau(u)` lives on :math:`\tau` of a few times :math:`u/(c-\lambda\mu)`,
+        however long the horizon, and vanishes as :math:`\tau\to0` (it needs a claim). One
+        pass per distinct ``t``.
+        """
+        x, wx = np.polynomial.legendre.leggauss(nodes)
+        x, wx = (x + 1) / 2, wx / 2
+        out = np.empty_like(u)
+        for tt in np.unique(t):
+            sel = t == tt
+            uu = u[sel]
+            half = tt / 2
+            total = _SurplusAtTime(self, tt).tail(uu, order)
+            # s = half * x^2, ds = 2 half x dx
+            for xi, wi in zip(x, wx):
+                s = half * xi**2
+                neg = _SurplusAtTime(self, s).negative_part(order)
+                dens = _SurplusAtTime(self, tt - s).pdf(uu, order)
+                total = total + wi * 2 * half * xi * dens * neg / s
+            # tau = exp(z), z in [log(half) - 14, log(half)], dtau = tau dz
+            for xi, wi in zip(x, wx):
+                tau = half * np.exp(14.0 * (xi - 1))
+                neg = _SurplusAtTime(self, tt - tau).negative_part(order)
+                dens = _SurplusAtTime(self, tau).pdf(uu, order)
+                total = total + wi * 14.0 * tau * dens * neg / (tt - tau)
+            out[sel] = total
+        return np.clip(out, 0.0, 1.0)
 
     @type_wrapper(xloc=1)
     def lundberg(self, u):
@@ -539,3 +618,55 @@ def _point_mass(x):
         d3K=zero,
         d4K=zero,
     )
+
+
+class _SurplusAtTime:
+    r"""
+    The claim surplus :math:`X_s=S_s-cs-\sigma W_s` at a fixed time :math:`s`, split on the
+    number of claims :math:`N_s`: :math:`N_s=0` (probability :math:`p_0=e^{-\lambda s}`) is
+    the normal :math:`-cs+\sigma W_s`, exact (a point mass for :math:`\sigma=0`);
+    :math:`N_s\ge1` is the saddle point approximation of the compound Poisson sum given a
+    claim, plus :math:`\sigma W_s`, shifted by :math:`-cs`. Where :math:`p_0` underflows,
+    the plain compound sum. The plain saddle point approximation of :math:`X_s` fails for
+    small :math:`\lambda s`, where :math:`X_s` is nearly the point mass plus one claim.
+    """
+
+    def __init__(self, ruin, s):
+        lam, c, sigma = ruin.intensity, ruin.premium, ruin.diffusion
+        self.p0 = float(np.exp(-lam * s))
+        self.m = -c * s
+        self.sd = sigma * np.sqrt(s)
+        if 0 < self.p0 < 1:
+            cgf = _compound(poisson(lam * s), ruin.claims, given_positive=True, p0=self.p0)
+        else:
+            cgf, self.p0 = _compound(poisson(lam * s), ruin.claims), 0.0
+        if self.sd > 0:
+            cgf = cgf + norm(0, self.sd)
+        self.approx = UnivariateSaddlePointApprox(cgf)
+
+    def pdf(self, x, order):
+        r"""The density of :math:`X_s` at ``x``, for :math:`x>-cs` if :math:`\sigma=0`."""
+        d = np.asarray(self.approx.pdf(x - self.m, normalize_pdf=False, order=order), dtype=float)
+        d0 = sps.norm.pdf(x, self.m, self.sd) if self.sd > 0 else 0.0
+        return self.p0 * d0 + (1 - self.p0) * d
+
+    def tail(self, x, order):
+        r""":math:`P(X_s>x)`, for :math:`x>-cs` if :math:`\sigma=0`."""
+        F = np.asarray(self.approx.cdf(x - self.m, order=order), dtype=float)
+        t0 = sps.norm.sf(x, self.m, self.sd) if self.sd > 0 else 0.0
+        return self.p0 * t0 + (1 - self.p0) * (1 - F)
+
+    def negative_part(self, order):
+        r"""
+        :math:`E[X_s^-]=-E[X_s;X_s\le0]`. With :math:`X_s=Z+m`, :math:`m=-cs`:
+        :math:`E[X_s;X_s\le0]=E[Z;Z\le-m]+mP(Z\le-m)`.
+        """
+        m, sd = self.m, self.sd
+        if sd > 0:
+            e0 = -m * sps.norm.cdf(-m / sd) + sd * sps.norm.pdf(m / sd)
+        else:
+            e0 = -m
+        t = self.approx.cgf.dK_inv(-m)
+        G = float(self.approx.partial_expectation(t=t, order=order))
+        G += m * float(self.approx.cdf(t=t, order=order))
+        return self.p0 * e0 + (1 - self.p0) * (-G)
