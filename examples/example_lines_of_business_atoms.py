@@ -112,6 +112,27 @@ rows = [
 for name, c in rows:
     print(f"{name:>13} {c[0]:8.3f} {c[1]:8.3f} {c.sum():8.3f}")
 
+# Line 1 given the loss of line 2, by Bayes' rule over the parts. Given that line 2 has no
+# claims, the parts are the atom and "line 1 only": line 1 has no claims with probability
+# exp(-1). Given a positive loss of line 2, they are "line 2 only" and "both lines".
+P = np.zeros((m.size, m.size))  # P(N_1 = i, N_2 = j)
+for c in m:
+    P[c:, c:] += pmf[0][c] * np.outer(pmf[1][: m.size - c], pmf[2][: m.size - c])
+
+
+def exact_conditional_cdf(x1, s2):
+    w = P[:, 0] if s2 == 0 else P[:, 1:] @ sps.gamma.pdf(s2, m[1:] * a[1], scale=scale)
+    F = np.where(m > 0, sps.gamma.cdf(x1, np.maximum(m, 1) * a[0], scale=scale), x1 >= 0)
+    return (w @ F) / w.sum()
+
+
+print("\nP(S_1 <= x | S_2 = s)")
+print(f"{'s':>5} {'x':>5} {'exact':>9} {'approx':>9}")
+for s2 in (0.0, 5.0):
+    for x1 in (0.0, 1.0, 5.0):
+        approx = split.conditional_cdf(x1, given={1: s2})
+        print(f"{s2:5.1f} {x1:5.1f} {exact_conditional_cdf(x1, s2):9.5f} {approx:9.5f}")
+
 # Along the diagonal: the plain approximation misses the jump at the origin
 fig, ax = plt.subplots(figsize=(6, 4))
 s = np.linspace(0.02, 4, 14)

@@ -720,6 +720,19 @@ is meant for further algebra (sums, means, compound sums).
   `atom_means`. Two lines, 1.5 and 1.2 expected claims: ES 1.2% (order 1), 0.12% (order 2).
   Plan `docs/multivariate_mixture_contributions_plan.md`, tests
   `tests/test_mvar_mixture_contributions.py`.
+  `conditional_cdf(x, given, i, order, delta, given_delta, normalize_pdf)`, `conditional_pdf`
+  (scalar `i`; components' conditional densities not normalized by default: that takes minutes
+  for a compound sum) and `conditional_ppf` (scalar `i`, continuous; bracket from the parts'
+  quantiles): `given` a dict only. `_conditional_parts` applies Bayes' rule per distinct given
+  row: a part fits if its fixed given coordinates equal `x_J` and its free ones lie in its
+  support; only the parts with the fewest continuous free given coordinates keep weight (an
+  atom has none; `given_delta` makes a lattice coordinate count as a probability, factor
+  `delta_j`); weight `p_k` times the marginal density of its free given coordinates (first
+  order when normalized). `_part_cdf` uses the component's `conditional_cdf` (`order=2`:
+  `"Kolassa"`) or, without free given coordinates, `_component_cdf` of its marginal. Two lines,
+  compound gamma: cdf 1.5% (order 1), 0.4% (order 2); pdf 3-8% unnormalized at order 1, 1% at
+  order 2. Plan `docs/multivariate_mixture_conditional_plan.md`, tests
+  `tests/test_mvar_mixture_conditional.py`.
 - `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)`: the bootstrap distribution of
   the mean with one outlier `x_j` (Kuonen 2001, section 5.2). Component `r` has cgf
   `r x_j t / n + (n - r) K_{-j}(t / n)`, weight `Binom(r; n, 1/n)`; `r = n` is an atom at
