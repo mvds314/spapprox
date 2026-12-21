@@ -1991,12 +1991,12 @@ class MultivariateMixtureSaddlePointApprox:
             return c
         return c[local[0]] if len(local) == 1 else c[local]
 
-    def _conditional_setup(self, given, i, given_delta, n):
+    def _conditional_setup(self, given, i, given_delta):
         """
-        Validate the input of the conditional methods. Returns ``(I, scalar, J, xJ, spans)``:
-        the variables of interest, whether ``i`` is a scalar, the given variables in
-        increasing order, their values, shape ``(n, len(J))``, and the lattice spans of the
-        given variables, 0 for a continuous one.
+        Validate the input of the conditional methods. Returns ``(I, J, values, spans)``: the
+        variables of interest, the given variables in increasing order, their values (1-d
+        arrays, in the order of ``J``), and the lattice spans of the given variables, 0 for a
+        continuous one.
         """
         if not isinstance(given, Mapping):
             raise TypeError("given should be a dict {index: value}")
@@ -2013,14 +2013,13 @@ class MultivariateMixtureSaddlePointApprox:
             if j in values:
                 raise ValueError(f"Variable {j} is given twice")
             values[j] = np.asarray(v, dtype=float)
-            if values[j].ndim > 1 or values[j].size not in (1, n):
-                raise ValueError(f"Each given value should be a scalar or a vector of length {n}")
+            if values[j].ndim > 1:
+                raise ValueError("Each given value should be a scalar or a vector")
         J = sorted(values)
         if not J:
             raise ValueError("given should name at least one variable")
         if i is None:
             I = [j for j in range(self._dim) if j not in values]  # noqa: E741
-            scalar = len(I) == 1
         else:
             scalar = not isinstance(i, (list, tuple, np.ndarray))
             I = [index(j) for j in ([i] if scalar else i)]  # noqa: E741
@@ -2030,7 +2029,6 @@ class MultivariateMixtureSaddlePointApprox:
             raise ValueError("A variable of interest is named twice")
         if set(I) & set(J):
             raise ValueError("A variable cannot be both of interest and given")
-        xJ = np.column_stack([np.broadcast_to(values[j].reshape(-1), (n,)) for j in J])
         given_delta = {} if given_delta is None else dict(given_delta)
         spans = np.zeros(len(J))
         for j, d in given_delta.items():
@@ -2040,7 +2038,18 @@ class MultivariateMixtureSaddlePointApprox:
             if not (np.isfinite(d) and d > 0):
                 raise ValueError("The spans in given_delta should be positive")
             spans[J.index(j)] = float(d)
-        return I, scalar, J, xJ, spans
+        return I, J, [values[j].reshape(-1) for j in J], spans
+
+    @staticmethod
+    def _given_rows(values, size):
+        """
+        The number of points ``n``, the larger of ``size`` (of ``x`` or ``q``) and the lengths
+        of the given values, and the given values as an array of shape ``(n, len(J))``.
+        """
+        n = max([size] + [v.size for v in values])
+        if any(m not in (1, n) for m in [size] + [v.size for v in values]):
+            raise ValueError("x (or q) and the given values should have the same length")
+        return n, np.column_stack([np.broadcast_to(v, (n,)) for v in values])
 
     def _conditional_parts(self, I, J, xJ, spans, order, normalize_pdf, **solver_kwargs):  # noqa: E741
         r"""
@@ -2050,7 +2059,8 @@ class MultivariateMixtureSaddlePointApprox:
         support of its component. Of the fitting parts, only those with the fewest continuous
         free coordinates in :math:`J` keep weight: the others have a density where these have
         a probability. The weight of a component is :math:`p_k` times the density of its free
-        coordinates in :math:`J` at :math:`x_J`, times the span of each of them on a lattice. With
+        coordinates in :math:`J` at :math:`x_J`, times the span of each of them on a lattice
+        (for a single one on a lattice, its probability from the lattice cdf instead). With
         ``normalize_pdf``, these densities are of first order: normalizing removes most of the
         second-order correction, and a second-order density costs much more to normalize.
 
@@ -2092,15 +2102,32 @@ class MultivariateMixtureSaddlePointApprox:
             if not np.all(inside):
                 continue
             marginal = self._component_marginal(k, locJ)
-            dens = marginal.pdf(
-                x=xs[0] if len(locJ) == 1 else xs,
-                normalize_pdf=normalize_pdf,
-                # Normalizing removes most of the second-order correction, at a high cost
-                order=1 if normalize_pdf else order,
-                **solver_kwargs,
-            )
-            dens = float(np.asarray(dens, dtype=float).reshape(-1)[0]) * np.prod(sp[sp > 0])
-            if not (np.isfinite(dens) and dens > 0):
+            if len(locJ) == 1 and sp[0] > 0:
+                # A probability, from the lattice cdf: also at a bound of the support, where
+                # the density has no saddle point
+                d = float(sp[0])
+                below = xs[0] - d
+                kw = {"delta": d, "order": order, **solver_kwargs}
+                Fb = 0.0 if below + d / 2 <= lo[0] else marginal.cdf(x=below, **kw)
+                dens = float(marginal.cdf(x=xs[0], **kw)) - float(Fb)
+            else:
+                dens = marginal.pdf(
+                    x=xs[0] if len(locJ) == 1 else xs,
+                    normalize_pdf=normalize_pdf,
+                    # Normalizing removes most of the second-order correction, at a high cost
+                    order=1 if normalize_pdf else order,
+                    **solver_kwargs,
+                )
+                dens = float(np.asarray(dens, dtype=float).reshape(-1)[0]) * np.prod(sp[sp > 0])
+            if not np.isfinite(dens):
+                warnings.warn(
+                    f"Component {k} fits the given values, but its density there is NaN; "
+                    "it is left out",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+                continue
+            if not dens > 0:
                 continue
             candidates.append((int(np.sum(sp == 0)), p * dens, part))
         if not candidates:
@@ -2236,7 +2263,9 @@ class MultivariateMixtureSaddlePointApprox:
         given_delta : dict, optional
             Lattice spans of given variables, ``{index: span}``. Such a variable has a
             probability, not a density, :math:`P(X_j=x_j)\approx\delta_j\hat f(x_j)`, so it
-            does not count in :math:`m`.
+            does not count in :math:`m`; a single one takes its probability from the lattice
+            cdf instead. At a bound of the support, e.g., a count of 0, the conditional cdf of
+            a component has no saddle point, and the result is NaN.
         normalize_pdf : bool, optional
             Normalize the densities :math:`\hat f_k`, see
             :meth:`MultivariateSaddlePointApprox.pdf`. Default True.
@@ -2259,27 +2288,20 @@ class MultivariateMixtureSaddlePointApprox:
         0.3679
         """
         _check_order(order)
-        if not isinstance(given, Mapping):
-            raise TypeError("given should be a dict {index: value}")
+        I, J, values, spans = self._conditional_setup(given, i, given_delta)  # noqa: E741
+        n_vars = len(I)
         x_arr = np.asarray(x, dtype=float)
-        if i is None:
-            n_vars = self._dim - len(given)
-        else:
-            n_vars = len(i) if isinstance(i, (list, tuple, np.ndarray)) else 1
         if n_vars == 1:
             pts, shape = x_arr.reshape(-1, 1), x_arr.shape
         else:
             if x_arr.shape[-1:] != (n_vars,):
                 raise ValueError(f"The last axis of x should have length {n_vars}")
             pts, shape = x_arr.reshape(-1, n_vars), x_arr.shape[:-1]
-        n = max([len(pts)] + [np.size(v) for v in given.values()])
-        if len(pts) not in (1, n):
-            raise ValueError("x and the given values should have the same length")
+        n, xJ = self._given_rows(values, len(pts))
         if len(pts) != n:
             shape = (n,)
         pts = np.broadcast_to(pts, (n, n_vars))
-        I, scalar, J, xJ, spans = self._conditional_setup(given, i, given_delta, n)  # noqa: E741
-        delta = _parse_delta(delta, len(I))
+        delta = _parse_delta(delta, n_vars)
         y = np.full(n, np.nan)
         rows, inverse = self._conditional_rows(xJ)
         for r, row in enumerate(rows):
@@ -2343,14 +2365,10 @@ class MultivariateMixtureSaddlePointApprox:
         wrapper = PandasWrapper(x)
         x_arr = np.asarray(x, dtype=float)
         flat = x_arr.reshape(-1)
-        n = (
-            max([flat.size] + [np.size(v) for v in given.values()])
-            if isinstance(given, Mapping)
-            else flat.size
-        )
-        I, scalar, J, xJ, spans = self._conditional_setup(given, i, given_delta, n)  # noqa: E741
+        I, J, values, spans = self._conditional_setup(given, i, given_delta)  # noqa: E741
         if len(I) != 1:
             raise ValueError("conditional_pdf needs a single variable of interest")
+        n, xJ = self._given_rows(values, flat.size)
         flat = np.broadcast_to(flat, (n,))
         shape = x_arr.shape if x_arr.size == n else (n,)
         y = np.full(n, np.nan)
@@ -2453,14 +2471,10 @@ class MultivariateMixtureSaddlePointApprox:
         if np.any((q_arr <= 0) | (q_arr >= 1)):
             raise ValueError("q must lie in (0, 1)")
         flat = q_arr.reshape(-1)
-        n = (
-            max([flat.size] + [np.size(v) for v in given.values()])
-            if isinstance(given, Mapping)
-            else flat.size
-        )
-        I, scalar, J, xJ, spans = self._conditional_setup(given, i, given_delta, n)  # noqa: E741
+        I, J, values, spans = self._conditional_setup(given, i, given_delta)  # noqa: E741
         if len(I) != 1:
             raise ValueError("conditional_ppf needs a single variable of interest")
+        n, xJ = self._given_rows(values, flat.size)
         flat = np.broadcast_to(flat, (n,))
         shape = q_arr.shape if q_arr.size == n else (n,)
         y = np.full(n, np.nan)
@@ -2499,6 +2513,8 @@ class MultivariateMixtureSaddlePointApprox:
                 fa, fb = F(a), F(b)
                 for step in range(60):
                     if fa < qq <= fb or (fa == qq and a in points):
+                        break
+                    if np.isnan(fa) or np.isnan(fb):
                         break
                     if not fa < qq:
                         a -= width * 2**step

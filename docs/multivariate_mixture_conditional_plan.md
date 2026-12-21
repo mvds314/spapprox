@@ -114,6 +114,11 @@ order 2, most of it in normalizing the densities, once per given value.
   second-order marginal density needs `d4K` of the compound cgf at every step of the integral,
   which took over a minute; normalizing removes most of the second-order correction anyway.
   The second-order cdf still meets the 0.6% tolerance of the tests.
+- **A single given coordinate on a lattice** takes its probability from the lattice cdf,
+  `F(x) - F(x - delta)`, not `delta` times the density: the density has no saddle point at a
+  bound of the support, e.g., a count of 0. The component's conditional cdf has none there
+  either, so the result is NaN at the bound. Before, such a part was dropped without a word, which gave a
+  wrong value. A part that fits but has a NaN density now raises a warning.
 - **Speed**, two lines: about 20 s for the first point at a new given value (supports and
   normalizing constants, cached), then 0.2-0.4 s per point.
 

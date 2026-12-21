@@ -727,7 +727,7 @@ is meant for further algebra (sums, means, compound sums).
   row: a part fits if its fixed given coordinates equal `x_J` and its free ones lie in its
   support; only the parts with the fewest continuous free given coordinates keep weight (an
   atom has none; `given_delta` makes a lattice coordinate count as a probability, factor
-  `delta_j`); weight `p_k` times the marginal density of its free given coordinates (first
+  `delta_j`, or for a single one the lattice cdf difference; NaN at a support bound); weight `p_k` times the marginal density of its free given coordinates (first
   order when normalized). `_part_cdf` uses the component's `conditional_cdf` (`order=2`:
   `"Kolassa"`) or, without free given coordinates, `_component_cdf` of its marginal. Two lines,
   compound gamma: cdf 1.5% (order 1), 0.4% (order 2); pdf 3-8% unnormalized at order 1, 1% at

@@ -194,6 +194,52 @@ def test_given_delta():
     assert approx.conditional_cdf(0.0, given={1: 2.0}) == 1.0
 
 
+@pytest.mark.filterwarnings("ignore:Could not expand t range")
+def test_given_delta_counts():
+    """Counts: the weight comes from the lattice cdf. At the bound of the support the
+    component's conditional cdf has no saddle point, so the result is NaN, not a wrong value."""
+    rates = [2.0, 3.0]
+    comp = spa.MultivariateCumulantGeneratingFunction.from_univariate(
+        *[spa.poisson(r) for r in rates]
+    )
+    approx = MVMixture([comp], [0.7], atoms={(5.0, 1.0): 0.3})
+    q = 0.7 * sps.poisson.pmf(1, rates[1])
+    exact = q * sps.poisson.cdf(4, rates[0]) / (0.3 + q)
+    y = approx.conditional_cdf(4.0, given={1: 1.0}, delta=1, given_delta={1: 1})
+    assert y == pytest.approx(exact, rel=0.03)
+    assert np.isnan(approx.conditional_cdf(4.0, given={1: 0.0}, delta=1, given_delta={1: 1}))
+
+
+def test_vector_with_fixed_coordinate():
+    """Two variables of interest, one of them fixed in a component."""
+    full = spa.multivariate_norm(loc=MEANS[0], cov=COVS[0])
+    sub = [0, 2]  # the free coordinates of the second component
+    part = spa.multivariate_norm(loc=MEANS[1][sub], cov=COVS[1][np.ix_(sub, sub)])
+    approx = MVMixture([full, part], WEIGHTS, fixed=[{}, {1: 0.5}])
+    s, x = 0.4, np.array([[0.0, 0.3], [1.5, 1.0]])
+    m, C = MEANS[1][sub], COVS[1][np.ix_(sub, sub)]
+    w = np.array(
+        [
+            WEIGHTS[0] * sps.norm.pdf(s, MEANS[0][2], np.sqrt(COVS[0][2, 2])),
+            WEIGHTS[1] * sps.norm.pdf(s, m[1], np.sqrt(C[1, 1])),
+        ]
+    )
+    w /= w.sum()
+    _, m0, C0 = _normal_parts([0, 1], [2], np.array([s]))
+    # the full component: its conditional of (X_0, X_1); the other: X_1 = 0.5 and X_0 | X_2
+    mean1 = m[0] + C[0, 1] / C[1, 1] * (s - m[1])
+    sd1 = np.sqrt(C[0, 0] - C[0, 1] ** 2 / C[1, 1])
+    exact = [
+        w[0] * sps.multivariate_normal(m0[0], C0[0]).cdf(xx)
+        + w[1] * (xx[1] >= 0.5) * sps.norm.cdf(xx[0], mean1, sd1)
+        for xx in x
+    ]
+    y = approx.conditional_cdf(x, given={2: s}, normalize_pdf=False)
+    np.testing.assert_allclose(y, exact, rtol=1e-4)
+    with pytest.raises(NotImplementedError, match="single free variable"):
+        approx.conditional_cdf(x, given={2: s}, order=2)
+
+
 def test_no_part_fits(lines):
     """A negative loss: no part fits, NaN or fillna."""
     assert np.isnan(lines.conditional_cdf(1.0, given={1: -1.0}))
