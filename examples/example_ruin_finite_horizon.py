@@ -4,19 +4,18 @@
 Ruin in finite time, with and without diffusion.
 
 ``psi(u, t)`` is the probability that an insurer with initial capital ``u`` is ruined before
-time ``t``. ``RuinProbability.psi(u, t=t)`` approximates it as in Gatto and Baumgartner
-(2016): treat the capital as a variable ``X``, so that the time of ruin ``T`` and ``X`` have a
-joint cgf, and ``psi(u, t) / psi(u)`` is the conditional cdf of ``T`` given ``X = u``
-(Skovgaard's approximation; ``order=2`` uses Kolassa's second-order version).
+time ``t``. ``RuinProbability.psi(u, t=t)`` writes it, exactly, through the claim surplus at
+fixed times (a generalized Seal formula), and approximates each of those distributions by a
+saddle point; see ``docs/ruin_seal_plan.md``. ``backend="Skovgaard"`` is the older method of
+Gatto and Baumgartner (2016), a conditional cdf of the time of ruin.
 
 Left: exponential claims (mean 1, ``lam = 0.7``, ``c = 1``), against the exact ``psi(u, t)``
-of Asmussen (1984). At ``u = 10`` the first order is within 4% and the second within 2%. At
-``u = 1`` they are up to 15% and 22% off: the approximation is meant for capital of several mean claims.
+of Asmussen (1984). The second order is within 0.6% for ``u = 1`` and ``u = 10``, the first
+order within 6%. The older method is up to 15% off at ``u = 1``.
 
 Right: the same claims with ``lam = 1``, ``c = 1.1`` and a Brownian perturbation
-``sigma = 0.5``, against Monte Carlo. Here the first order is up to 11% too high at ``u = 10``
-and up to 26% at ``u = 3``: with diffusion, ruin is either almost immediate or very late, which a
-single saddle point does not capture well.
+``sigma = 0.5``, against Monte Carlo. The second order is within the simulation's error, the
+first order within 2%; the older method was 26% too high at ``u = 3``.
 """
 
 import matplotlib.pyplot as plt
@@ -65,20 +64,25 @@ def monte_carlo_psi(u, t, lam, c, sigma, n=100_000, seed=0):
 fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
 
 ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
-t = np.array([1.0, 2, 5, 10, 20, 50, 100])
+t = np.array([1.0, 3, 10, 30, 100])
+u = np.array([1.0, 10.0])
+# one pass per distinct t: both values of u share it
+p1 = ruin.psi(u[:, None], t=t[None, :])
+p2 = ruin.psi(u[:, None], t=t[None, :], order=2)
+old = ruin.psi(u[:, None], t=t[None, :], backend="Skovgaard")
 print("No diffusion: relative error against the exact psi(u, t)")
-print(f"{'u':>4} {'t':>6} {'exact':>9} {'order 1':>9} {'order 2':>9}")
-for u, color in [(1.0, "C0"), (10.0, "C1")]:
-    exact = np.array([asmussen_psi(u, tt, 0.7) for tt in t])
-    p1, p2 = ruin.psi(u, t=t), ruin.psi(u, t=t, order=2)
+print(f"{'u':>4} {'t':>6} {'exact':>9} {'order 1':>9} {'order 2':>9} {'Skovgaard':>10}")
+for j, color in enumerate(["C0", "C1"]):
+    exact = np.array([asmussen_psi(u[j], tt, 0.7) for tt in t])
     for k in range(len(t)):
         print(
-            f"{u:>4.0f} {t[k]:>6.0f} {exact[k]:>9.4g} {p1[k] / exact[k] - 1:>+9.3f}"
-            f" {p2[k] / exact[k] - 1:>+9.3f}"
+            f"{u[j]:>4.0f} {t[k]:>6.0f} {exact[k]:>9.4g} {p1[j, k] / exact[k] - 1:>+9.3f}"
+            f" {p2[j, k] / exact[k] - 1:>+9.3f} {old[j, k] / exact[k] - 1:>+10.3f}"
         )
-    axes[0].plot(t, exact / ruin.psi(u), "k.-", lw=1)
-    axes[0].plot(t, p1 / ruin.psi(u), "--", color=color, label=f"u = {u:.0f}, order 1")
-    axes[0].plot(t, p2 / ruin.psi(u), ":", color=color, label=f"u = {u:.0f}, order 2")
+    psi_u = ruin.psi(u[j])
+    axes[0].plot(t, exact / psi_u, "k.-", lw=1)
+    axes[0].plot(t, p2[j] / psi_u, "--", color=color, label=f"u = {u[j]:.0f}, order 2")
+    axes[0].plot(t, old[j] / psi_u, ":", color=color, label=f"u = {u[j]:.0f}, Skovgaard")
 axes[0].set(
     xscale="log",
     xlabel="horizon t",
@@ -89,14 +93,21 @@ axes[0].legend()
 
 ruin = spa.RuinProbability(spa.exponential(), intensity=1.0, premium=1.1, diffusion=0.5)
 t = np.array([2.0, 5, 10, 30, 100])
-print("\nDiffusion sigma = 0.5: against Monte Carlo (1e5 paths)")
-for u, color in [(3.0, "C0"), (10.0, "C1")]:
-    mc = np.array([monte_carlo_psi(u, tt, 1.0, 1.1, 0.5) for tt in t])
-    p1 = ruin.psi(u, t=t)
+u = np.array([3.0, 10.0])
+p1 = ruin.psi(u[:, None], t=t[None, :])
+p2 = ruin.psi(u[:, None], t=t[None, :], order=2)
+print("\nDiffusion sigma = 0.5: against Monte Carlo (1e5 paths, standard error up to 0.0016)")
+print(f"{'u':>4} {'t':>6} {'MC':>9} {'order 1':>9} {'order 2':>9}")
+for j, color in enumerate(["C0", "C1"]):
+    mc = np.array([monte_carlo_psi(u[j], tt, 1.0, 1.1, 0.5) for tt in t])
     for k in range(len(t)):
-        print(f"{u:>4.0f} {t[k]:>6.0f} {mc[k]:>9.4g} {p1[k] / mc[k] - 1:>+9.3f}")
+        print(
+            f"{u[j]:>4.0f} {t[k]:>6.0f} {mc[k]:>9.4g} {p1[j, k] / mc[k] - 1:>+9.3f}"
+            f" {p2[j, k] / mc[k] - 1:>+9.3f}"
+        )
     axes[1].plot(t, mc, "k.-", lw=1)
-    axes[1].plot(t, p1, "--", color=color, label=f"u = {u:.0f}, order 1")
+    axes[1].plot(t, p1[j], "--", color=color, label=f"u = {u[j]:.0f}, order 1")
+    axes[1].plot(t, p2[j], ":", color=color, label=f"u = {u[j]:.0f}, order 2")
 axes[1].set(xscale="log", xlabel="horizon t", ylabel="psi(u, t)", title="Diffusion (black: MC)")
 axes[1].legend()
 fig.tight_layout()

@@ -399,8 +399,14 @@ def test_ruin_time_cgf(sigma):
         z = np.array(z)
         _, g, H = rt.terms(z, 2)
         e, E = 1e-6, np.eye(2)
-        gn = [(rt.terms(z + e * E[i], 0)[0] - rt.terms(z - e * E[i], 0)[0]) / (2 * e) for i in range(2)]
-        Hn = [(rt.terms(z + e * E[i], 1)[1] - rt.terms(z - e * E[i], 1)[1]) / (2 * e) for i in range(2)]
+        gn = [
+            (rt.terms(z + e * E[i], 0)[0] - rt.terms(z - e * E[i], 0)[0]) / (2 * e)
+            for i in range(2)
+        ]
+        Hn = [
+            (rt.terms(z + e * E[i], 1)[1] - rt.terms(z - e * E[i], 1)[1]) / (2 * e)
+            for i in range(2)
+        ]
         np.testing.assert_allclose(g, gn, rtol=1e-6)
         np.testing.assert_allclose(H, np.array(Hn), rtol=1e-6)
     # the saddle point solves the gradient equation
@@ -411,12 +417,27 @@ def test_ruin_time_cgf(sigma):
 def test_ruin_finite_horizon_exponential():
     ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
     exact = _asmussen_psi(10.0, 30.0, 0.7)
-    assert ruin.psi(10.0, t=30.0) == pytest.approx(exact, rel=4e-2)
-    assert ruin.psi(10.0, t=30.0, order=2) == pytest.approx(exact, rel=2e-2)
+    assert ruin.psi(10.0, t=30.0, nodes=10) == pytest.approx(exact, rel=2e-2)
+    assert ruin.psi(10.0, t=30.0, order=2, nodes=10) == pytest.approx(exact, rel=2e-3)
+    # u = 0 works too, and several u share the work of one t
+    u = np.array([0.0, 0.5, 3.0])
+    exact = [_asmussen_psi(uu, 10.0, 0.7) for uu in u]
+    np.testing.assert_allclose(ruin.psi(u, t=10.0, order=2, nodes=10), exact, rtol=3e-3)
+
+
+def test_ruin_finite_horizon_skovgaard():
+    ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
+    exact = _asmussen_psi(10.0, 30.0, 0.7)
+    assert ruin.psi(10.0, t=30.0, backend="Skovgaard") == pytest.approx(exact, rel=4e-2)
+    assert ruin.psi(10.0, t=30.0, backend="Skovgaard", order=2) == pytest.approx(exact, rel=2e-2)
+    assert np.isnan(ruin.psi(0.0, t=5.0, backend="Skovgaard"))
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("u, rtol1, rtol2", [(3.0, 9e-2, 8e-2), (10.0, 4.5e-2, 2e-2)])
+@pytest.mark.parametrize(
+    "u, rtol1, rtol2",
+    [(0.5, 7e-2, 7e-3), (1.0, 7e-2, 6e-3), (3.0, 6e-2, 4e-3), (10.0, 5e-2, 5e-3)],
+)
 def test_ruin_finite_horizon_exponential_grid(u, rtol1, rtol2):
     # pins the accuracy table of the docstring of RuinProbability.psi
     ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
@@ -427,27 +448,90 @@ def test_ruin_finite_horizon_exponential_grid(u, rtol1, rtol2):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("u, rtol1, rtol2", [(3.0, 9e-2, 8e-2), (10.0, 4.5e-2, 2e-2)])
+def test_ruin_finite_horizon_skovgaard_grid(u, rtol1, rtol2):
+    ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
+    t = np.array([1.0, 3.0, 10.0, 30.0, 100.0])
+    exact = np.array([_asmussen_psi(u, tt, 0.7) for tt in t])
+    np.testing.assert_allclose(ruin.psi(u, t=t, backend="Skovgaard"), exact, rtol=rtol1)
+    np.testing.assert_allclose(ruin.psi(u, t=t, backend="Skovgaard", order=2), exact, rtol=rtol2)
+
+
+# psi(u, t) with diffusion (lambda = 1, c = 1.1, sigma = 0.5, exponential claims): the formula of
+# RuinProbability.psi with exact densities (the compound Poisson density, a Bessel series,
+# convolved with the normal by quadrature). It agrees with a Monte Carlo of 10^6 paths, exact in
+# time (Brownian bridge crossings between claims), seed 0: 0.384066, 0.143788 and 0.290778 at
+# (3, 10), (10, 30) and (10, 100), standard errors 4e-4 to 5e-4.
+_DIFFUSION_REF = {
+    (0.5, 1.0): 0.37117478264519127,
+    (0.5, 10.0): 0.7290580727805436,
+    (1.0, 3.0): 0.4617273073579574,
+    (1.0, 30.0): 0.7533380912838662,
+    (3.0, 10.0): 0.3836077323961841,
+    (10.0, 30.0): 0.14372922237942293,
+    (10.0, 100.0): 0.29122478578697336,
+}
+
+
 def test_ruin_finite_horizon_diffusion():
-    # Monte Carlo, 10^6 paths, exact in time (Brownian bridge crossing between claims), seed 0;
-    # standard errors 4e-4 and 5e-4. The approximation is poor here: these pin it.
     ruin = spa.RuinProbability(spa.exponential(), intensity=1.0, premium=1.1, diffusion=0.5)
+    assert ruin.psi(3.0, t=10.0, order=2, nodes=10) == pytest.approx(
+        _DIFFUSION_REF[(3.0, 10.0)], rel=2e-3
+    )
+    assert ruin.psi(3.0, t=10.0, nodes=10) == pytest.approx(0.384066, rel=3e-2)  # Monte Carlo
+
+
+@pytest.mark.slow
+def test_ruin_finite_horizon_diffusion_grid():
+    ruin = spa.RuinProbability(spa.exponential(), intensity=1.0, premium=1.1, diffusion=0.5)
+    for (u, t), v in _DIFFUSION_REF.items():
+        assert ruin.psi(u, t=t) == pytest.approx(v, rel=4e-2)
+        assert ruin.psi(u, t=t, order=2) == pytest.approx(v, rel=1.2e-2)
+    # the old method, poor here: these pin it
     mc = {(3.0, 10.0): 0.384066, (10.0, 30.0): 0.143788, (10.0, 100.0): 0.290778}
     for (u, t), v in mc.items():
-        assert ruin.psi(u, t=t) == pytest.approx(v, rel=0.3)
-    assert ruin.psi(10.0, t=30.0) == pytest.approx(0.143788, rel=0.12)
+        assert ruin.psi(u, t=t, backend="Skovgaard") == pytest.approx(v, rel=0.3)
+
+
+@pytest.mark.slow
+def test_ruin_finite_horizon_gamma():
+    # gamma claims (shape 2, mean 1), lambda = 0.7, c = 1: the formula with exact densities
+    # (a Poisson mixture of gamma densities)
+    ref = {
+        (0.5, 1.0): 0.27978951667393887,
+        (1.0, 3.0): 0.30806604854999603,
+        (3.0, 10.0): 0.14820986233124037,
+        (10.0, 30.0): 0.007834064585790002,
+        (3.0, 100.0): 0.21007992097421174,
+    }
+    ruin = spa.RuinProbability(spa.gamma(a=2, scale=0.5), intensity=0.7, premium=1.0)
+    for (u, t), v in ref.items():
+        assert ruin.psi(u, t=t) == pytest.approx(v, rel=6e-2)
+        assert ruin.psi(u, t=t, order=2) == pytest.approx(v, rel=7e-3)
+
+
+@pytest.mark.slow
+def test_ruin_finite_horizon_long():
+    # a long horizon gives the infinite-horizon probability
+    ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
+    exact = 0.7 * np.exp(-0.3 * 3.0)
+    assert ruin.psi(3.0, t=3000.0, order=2) == pytest.approx(exact, rel=2e-3)
 
 
 def test_ruin_finite_horizon_edge_cases():
     ruin = spa.RuinProbability(spa.exponential(), intensity=0.7, premium=1.0)
     assert ruin.psi(-1.0, t=5.0) == 1.0
     assert ruin.psi(5.0, t=0.0) == 0.0
-    assert np.isnan(ruin.psi(0.0, t=5.0))
     out = ruin.psi(np.array([[-1.0], [10.0]]), t=np.array([0.0, 30.0]))
     assert out.shape == (2, 2)
     np.testing.assert_allclose(out[0], [1.0, 1.0])
     assert out[1, 0] == 0.0
     # the horizon only adds ruin events
-    assert ruin.psi(10.0, t=30.0) < ruin.psi(10.0)
+    assert ruin.psi(10.0, t=30.0, nodes=5) < ruin.psi(10.0)
+    with pytest.raises(ValueError, match="backend"):
+        ruin.psi(1.0, t=1.0, backend="LR")
+    with pytest.raises(ValueError, match="nodes"):
+        ruin.psi(1.0, t=1.0, nodes=0)
     ruin = spa.RuinProbability(spa.exponential(), intensity=1.0, premium=1.1, diffusion=0.5)
     assert ruin.psi(0.0, t=1.0) == 1.0
     with pytest.raises(ValueError, match="order"):
