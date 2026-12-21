@@ -50,7 +50,7 @@ spapprox/
 |   +-- multivariate.py (3442 loc)   multivariate, bivariate, conditional, lattice
 |   +-- bootstrap.py    (1878 loc)   estimating equations, studentized mean and Huber
 |   +-- ratio.py         (815 loc)   ratios, marginal after a nonlinear transformation
-|   +-- mixture.py      (1655 loc)   mixtures with atoms, univariate and multivariate
+|   +-- mixture.py      (1981 loc)   mixtures with atoms, univariate and multivariate
 |   +-- empirical.py     (660 loc)   extended empirical density estimate
 |   `-- ruin.py          (541 loc)   ruin probabilities
 +-- bootstrap.py  (487 loc)   Monte Carlo conditional bootstrap, Booth, Hall & Wood (1992)
@@ -288,7 +288,7 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   `variance`, `partial_expectation`, `expected_shortfall` (atoms via Acerbi-Tasche; `backend="Gordy"`
   with `delta` for the coherent lattice ES), and
   `var_contributions` / `es_contributions` with one tilted-mean list per component (e.g. the
-  Vasicek model over its factor nodes; no atoms). `from_gaussian_copula(exposures, pd,
+  Vasicek model over its factor nodes; atoms need `atom_means`). `from_gaussian_copula(exposures, pd,
   loadings, factor_corr, nodes)` / `from_vasicek(exposures, pd, rho)` build credit portfolio
   losses over factor nodes and store `tilted_mean`; `ppf(q, delta=...)` is the lattice quantile.
   `from_compound(count, severity)` splits a compound sum into the atom `P(N = 0)` at 0 and
@@ -299,7 +299,8 @@ five do not import each other. A helper that two of them need goes in `base.py`.
 - `MultivariateMixtureSaddlePointApprox(components, weights, atoms=None, fixed=None)` -- the
   same for random vectors, where a component can have fixed coordinates. `from_compound(count,
   severity)` splits a vector of compound sums by the set of lines with claims. `cdf`, `pdf`,
-  `mean`, `cov`; `approx[i]` and `ldot(w)` give a `MixtureSaddlePointApprox`.
+  `mean`, `cov`; `approx[i]` and `ldot(w)` give a `MixtureSaddlePointApprox`;
+  `var_contributions` / `es_contributions(x or q, weights)` per coordinate, atoms included.
 - `ExtendedEmpiricalSaddlePointApprox(x, gamma=None, rng=None, num_draws=4000)` -- density
   estimate from a sample `(n,)` or `(n, d)`, Fasiolo et al. (2018): the empirical cgf blended
   with a normal one by a weight that depends on the point, so it exists outside the data.
