@@ -659,7 +659,8 @@ is meant for further algebra (sums, means, compound sums).
   `_batched_cdf` handles `tail` too. The Gordy ES and ES contributions take their size-biased
   tails this way, not as `1 - cdf`.
 - `ppf` widens a bracket from the mean in steps of the standard deviation, then `brentq`;
-  inside an atom's jump it returns the atom.
+  inside an atom's jump it returns the atom exactly (needed by the contributions, which test
+  `x == a` up to 1e-9).
 - `expected_shortfall(q, tail, backend, order, delta, correction)` uses Acerbi-Tasche,
   `(E[X 1{X>v}] + v (F(v) - q)) / (1 - q)`, correct with atoms. `backend="Gordy"` (upper tail,
   nonnegative loss) takes `E[X 1{X>v}] = mu P(X~ > v)` from `_size_biased_mixture` (the
@@ -669,8 +670,11 @@ is meant for further algebra (sums, means, compound sums).
 - `var_contributions(x, tilted_mean, order, normalize_pdf=False, delta)` and
   `es_contributions(x, tilted_mean, tail, order, backend, delta, correction, q)`: one tilted-mean
   list per component; `sum_k p_k f_k c_ik / sum_k p_k f_k` and `sum_k p_k E_k[Y 1{tail}] /
-  sum_k p_k P_k(tail)`, from the univariate `_var_contributions` and `_tail_parts`. No atoms;
-  `q` only without `delta`. `_component_saddle_points` solves the components in the order of
+  sum_k p_k P_k(tail)`, from the univariate `_var_contributions` and `_tail_parts`. Atoms need
+  `atom_means={a: E[Y | X = a]}` (else ValueError): a continuous VaR contribution at an atom is
+  its mean (`_at_atom`); with `delta` atoms add to numerator and probability; ES adds atoms in
+  the closed tail, and with `q` splits the atom at the VaR (coherent, also without `delta`), so
+  the sum equals `expected_shortfall`. Gordy skips columns with mean zero (contribution 0). `_component_saddle_points` solves the components in the order of
   their means, warm-starting each from its neighbour (outer Vasicek nodes: 2.6 s -> 3 ms);
   NaN parts of components with negligible tail mass are dropped. Vasicek Table 5.1, 99% VaR:
   VaR 1%, ES 0.01% (lattice). `docs/mixture_contributions_plan.md`,
@@ -707,6 +711,15 @@ is meant for further algebra (sums, means, compound sums).
   Above a component's support in some coordinate the marginal of the others is used. Within 1%
   of exact (`KL`), 0.3% with `backend="Kolassa", order=2`. Plan:
   `docs/multivariate_mixture_atoms_plan.md`.
+  `var_contributions(x, weights, order, normalize_pdf, delta)` and `es_contributions(x, weights,
+  tail, order, backend, delta, correction, q)`: `_portfolio(w)` (shared with `ldot`, cached per
+  `w` in `_cached_portfolio`) returns the `ldot` mixture, per component the tilted means
+  `_component_tilted_mean` (full cgf via `_tilted_mean`, so zero weights keep their coordinate;
+  fixed coordinates constant) and the means at the atoms of `L` (atoms of `X` and components
+  with all free weights zero, merged by value); then the univariate mixture methods with
+  `atom_means`. Two lines, 1.5 and 1.2 expected claims: ES 1.2% (order 1), 0.12% (order 2).
+  Plan `docs/multivariate_mixture_contributions_plan.md`, tests
+  `tests/test_mvar_mixture_contributions.py`.
 - `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)`: the bootstrap distribution of
   the mean with one outlier `x_j` (Kuonen 2001, section 5.2). Component `r` has cgf
   `r x_j t / n + (n - r) K_{-j}(t / n)`, weight `Binom(r; n, 1/n)`; `r = n` is an atom at
