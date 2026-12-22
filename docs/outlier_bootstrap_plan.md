@@ -100,6 +100,7 @@ The enumeration helper lives in the test file (n = 10 takes well under a second)
 
 ## Out of scope (follow-ups for `docs/TODO.md`)
 
-- Several outliers: the joint counts are multinomial, one component per count vector.
+- Several outliers: the joint counts are multinomial, one component per count vector. Done, see
+  `docs/several_outliers_plan.md`.
 - Statistics other than the mean (Huber M-estimates through
   `EstimatingEquationSaddlePointApprox`, conditioned on the outlier count).

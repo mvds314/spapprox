@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
+from scipy.special import gammaln
 
 from ..cgf_base import _compound, _count_cells, _count_p0
 from ..cgfs import (
@@ -157,19 +158,31 @@ class MixtureSaddlePointApprox:
     @classmethod
     def from_bootstrap_outlier(cls, x, outlier=None, tail_tol=1e-10):
         r"""
-        The bootstrap distribution of the mean of a sample with one outlier :math:`x_j`, split
-        by the number of times :math:`r` the outlier is resampled (Kuonen, 2001, section 5.2).
+        The bootstrap distribution of the mean of a sample with one or more outliers, split by
+        the number of times each outlier is resampled (Kuonen, 2001, section 5.2, for one).
 
-        The resample count :math:`f_j^*` of :math:`x_j` is :math:`\text{Binom}(n, 1/n)`. Given
-        :math:`f_j^*=r`, the other :math:`n-r` draws are i.i.d. from the remaining :math:`n-1`
-        points, with empirical cgf :math:`K_{-j}`, so the mean has cgf
-        :math:`K_r(t)=rx_jt/n+(n-r)K_{-j}(t/n)` and
+        With one outlier :math:`x_j`, its resample count :math:`f_j^*` is
+        :math:`\text{Binom}(n, 1/n)`. Given :math:`f_j^*=r`, the other :math:`n-r` draws are
+        i.i.d. from the remaining :math:`n-1` points, with empirical cgf :math:`K_{-j}`, so the
+        mean has cgf :math:`K_r(t)=rx_jt/n+(n-r)K_{-j}(t/n)` and
 
         .. math::
             P(\bar X^*\le x) = \sum_{r=0}^{n}\binom{n}{r}\frac{(n-1)^{n-r}}{n^n}\hat F_r(x),
 
         with :math:`\hat F_r` the saddle point approximation of :math:`K_r`. For :math:`r=n`
         the mean is :math:`x_j`, an atom of mass :math:`n^{-n}`.
+
+        With outliers :math:`x_j,\ j\in J`, the counts :math:`r=(r_j)_{j\in J}` and the number
+        of other draws :math:`n-s,\ s=\sum_jr_j`, are multinomial with probabilities
+        :math:`1/n` for each outlier and :math:`1-|J|/n` for the rest. There is one component
+        for each :math:`r`, with weight and cgf
+
+        .. math::
+            p_r = \frac{n!}{(n-s)!\prod_jr_j!}\frac{(n-|J|)^{n-s}}{n^n},\qquad
+            K_r(t) = \frac{t}{n}\sum_{j\in J}r_jx_j+(n-s)K_{-J}(t/n),
+
+        and for :math:`s=n` an atom at :math:`\sum_jr_jx_j/n`. Outliers with the same value
+        are counted together.
 
         The plain approximation, of :math:`nK(t/n)` with :math:`K` the empirical cgf of the
         whole sample, is unimodal; with an outlier the bootstrap distribution has a bump for
@@ -181,12 +194,16 @@ class MixtureSaddlePointApprox:
         ----------
         x : array_like
             The sample, one-dimensional, at least 3 points.
-        outlier : int, optional
-            The index :math:`j` of the outlier. By default the point farthest from the median.
+        outlier : int or sequence of int, optional
+            The index :math:`j` of the outlier, or the indices of several, which leave at least
+            two different values among the other points. By default the one point farthest from
+            the median.
         tail_tol : float, optional
-            Keep :math:`r` up to the first with :math:`P(f_j^*>r)<` ``tail_tol``, and
-            renormalize the weights. Default ``1e-10``, which keeps all :math:`r` for
-            :math:`n\le10` and about 12 components for any larger :math:`n`; ``0`` keeps all.
+            Leave out the least likely counts, of total probability below ``tail_tol``, and
+            renormalize the weights. Default ``1e-10``, which for one outlier keeps all
+            :math:`r` for :math:`n\le10` and about 12 components for any larger :math:`n`. The
+            number of components grows fast with the number of distinct outliers: about 130 for
+            two, 1,200 for three and 10,000 for four, or 70, 500 and 3,500 with ``1e-6``. ``0`` keeps all.
 
         Returns
         -------
@@ -218,27 +235,48 @@ class MixtureSaddlePointApprox:
             raise ValueError("x should be finite")
         n = x.size
         if outlier is None:
-            j = int(np.argmax(np.abs(x - np.median(x))))
+            J = [int(np.argmax(np.abs(x - np.median(x))))]
         else:
-            if isinstance(outlier, bool) or not isinstance(outlier, (int, np.integer)):
-                raise ValueError("outlier should be an integer index")
-            if not -n <= outlier < n:
-                raise ValueError(f"outlier index {outlier} out of range for {n} points")
-            j = int(outlier) % n
+            J = [outlier] if np.ndim(outlier) == 0 else list(outlier)
+            if not J:
+                raise ValueError("outlier should name at least one point")
+            for j in J:
+                if isinstance(j, (bool, np.bool_)) or not isinstance(j, (int, np.integer)):
+                    raise ValueError("outlier should be an integer index, or a list of them")
+                if not -n <= j < n:
+                    raise ValueError(f"outlier index {j} out of range for {n} points")
+            J = [int(j) % n for j in J]
+            if len(set(J)) != len(J):
+                raise ValueError("An outlier is named twice")
         if not 0 <= tail_tol < 1:
             raise ValueError("tail_tol should be in [0, 1)")
-        xj, rest = x[j], np.delete(x, j)
-        r = np.arange(n + 1)
-        pmf = sps.binom.pmf(r, n, 1 / n)
-        r_max = n if tail_tol == 0 else int(np.argmax(sps.binom.sf(r, n, 1 / n) < tail_tol))
-        pmf = pmf[: r_max + 1] / pmf[: r_max + 1].sum()
+        rest = np.delete(x, J)
+        if rest.size < 2 or np.ptp(rest) == 0:
+            raise ValueError("The points other than the outliers should not all be equal")
+        values, copies = np.unique(x[J], return_counts=True)
+        counts, pmf = _outlier_counts(n, copies, tail_tol)
+        s, shift = counts.sum(axis=1), counts @ values / n
+        # The outliers fill all n draws: the mean is a fixed value
+        atoms = {}
+        for a, p in zip(shift[s == n], pmf[s == n]):
+            atoms[float(a)] = atoms.get(float(a), 0.0) + float(p)
+        m, shift, pmf = (n - s)[s < n], shift[s < n], pmf[s < n]
         K_rest = univariate_empirical(rest)
-        components = [
-            univariate_sample_mean(K_rest, n - k) * ((n - k) / n) + k * xj / n
-            for k in range(min(r_max, n - 1) + 1)
-        ]
-        atoms = {float(xj): float(pmf[n])} if r_max == n else None
-        return cls(components, pmf[: len(components)], atoms=atoms)
+        base = {
+            int(k): UnivariateSaddlePointApprox(univariate_sample_mean(K_rest, int(k)) * (k / n))
+            for k in np.unique(m)
+        }
+        components = [_ShiftedSaddlePointApprox(base[int(k)], c) for k, c in zip(m, shift)]
+        mix = cls(components, pmf, atoms=atoms)
+        # All components share the cgf of the other points: solve their saddle points in one go
+        mix._batch_saddle_points = functools.partial(
+            _bootstrap_outlier_saddle_points, rest, n, m, shift
+        )
+        mix._batch_derivatives = functools.partial(
+            _bootstrap_outlier_derivatives, rest, n, m, shift
+        )
+        mix._seed_supports((shift + m / n * rest.min(), shift + m / n * rest.max()))
+        return mix
 
     @classmethod
     def from_gaussian_copula(
@@ -489,7 +527,8 @@ class MixtureSaddlePointApprox:
         r"""
         The Lugannani-Rice cdfs of all components at their saddle points at once, shape
         ``(components, points)``, for a mixture whose components share their structure, from
-        ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`).
+        ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`, the
+        resample counts of :meth:`from_bootstrap_outlier`).
         It is what each component's ``cdf(t=...)`` computes (also with ``tail="upper"``), the
         interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
@@ -1300,6 +1339,133 @@ class MixtureSaddlePointApprox:
                 else:
                     c[split] = (num[split] - g * (P - lv)) / lv
         return _contributions_output(c, given, fillna)
+
+
+class _ShiftedSaddlePointApprox(UnivariateSaddlePointApprox):
+    """The approximation of ``base`` plus a constant, which shares its slow normalization."""
+
+    def __init__(self, base, shift):
+        super().__init__(base.cgf + float(shift))
+        self._base = base
+
+    @property
+    def _pdf_normalization(self):
+        return self._base._pdf_normalization
+
+    @property
+    def _pdf_normalization_order2(self):
+        return self._base._pdf_normalization_order2
+
+
+def _outlier_counts(n, copies, tail_tol):
+    r"""
+    The resample counts of :math:`k` distinct outlying values, of which the sample of size ``n``
+    holds ``copies`` each, and their multinomial probabilities: an integer array of shape
+    ``(R, k)`` and an array of shape ``(R,)``. The least likely counts, with a total probability
+    below ``tail_tol``, are left out, and the other probabilities scaled to sum to one.
+    """
+    k, p = len(copies), np.asarray(copies) / n
+    s = np.arange(n + 1)
+    tail = sps.binom.sf(s, n, p.sum())
+    s_max = n if tail_tol == 0 else int(np.argmax(tail < tail_tol))
+    # Stars and bars: every k counts with a sum of at most s_max
+    bars = np.array(list(itertools.combinations(range(s_max + k), k)), dtype=int)
+    counts = np.diff(bars, axis=1, prepend=-1) - 1
+    rest = n - counts.sum(axis=1)
+    pmf = np.exp(
+        gammaln(n + 1)
+        - gammaln(counts + 1).sum(axis=1)
+        - gammaln(rest + 1)
+        + counts @ np.log(p)
+        + rest * np.log1p(-p.sum())
+    )
+    if tail_tol > 0:
+        order = np.argsort(pmf)
+        dropped = np.cumsum(pmf[order]) < tail_tol - tail[s_max]
+        pmf[order[dropped]] = 0
+    keep = pmf > 0  # also drops the counts whose probability underflows
+    counts, pmf = counts[keep], pmf[keep]
+    return counts, pmf / pmf.sum()
+
+
+def _empirical_cumulants(x, t, chunk=4_000_000):
+    r"""
+    :math:`K` and its first four derivatives of the empirical cgf of ``x`` at any array ``t``,
+    as a list of five arrays of its shape.
+    """
+    loc, flat = x.mean(), np.asarray(t, dtype=float).reshape(-1)
+    z = x - loc
+    out = np.empty((5, flat.size))
+    rows = max(1, chunk // x.size)
+    for start in range(0, flat.size, rows):
+        sl = slice(start, start + rows)
+        tz = flat[sl, None] * z
+        top = tz.max(axis=1, keepdims=True)
+        w = np.exp(tz - top)
+        total = w.sum(axis=1, keepdims=True)
+        w /= total
+        m = w @ z
+        d = z - m[:, None]
+        w2 = w * d * d
+        m2, m3, m4 = w2.sum(axis=1), (w2 * d).sum(axis=1), (w2 * d * d).sum(axis=1)
+        K = (top + np.log(total / x.size))[:, 0] + loc * flat[sl]
+        out[:, sl] = K, m + loc, m2, m3, m4 - 3 * m2**2
+    return [o.reshape(np.shape(t)) for o in out]
+
+
+def _bootstrap_outlier_derivatives(rest, n, m, shift, t):
+    r"""
+    :math:`K` and its first four derivatives of the components of
+    :meth:`MixtureSaddlePointApprox.from_bootstrap_outlier`,
+    :math:`K_k(t)=c_kt+m_kK_{-J}(t/n)` with ``shift`` :math:`c_k`, at ``t`` of shape
+    ``(components, points)``.
+    """
+    m, shift = m[:, None], shift[:, None]
+    K, d1, d2, d3, d4 = _empirical_cumulants(rest, t / n)
+    r = m / n
+    return [shift * t + m * K, shift + r * d1, r * d2 / n, r * d3 / n**2, r * d4 / n**3]
+
+
+def _bootstrap_outlier_saddle_points(rest, n, m, shift, points, tol=1e-12, max_iter=200):
+    r"""
+    The saddle points of :func:`_bootstrap_outlier_derivatives` at ``points``, of shape
+    ``(components, points)``: :math:`K_{-J}'(t/n)=(x-c_k)n/m_k`, by one vectorized Newton
+    iteration from a tabulated start. The derivative of a cgf increases, so each sign of the
+    residual narrows a bracket; a step out of the bracket bisects it. Steps are capped at four
+    over the standard deviation, or at the size of the iterate, so that they can grow towards a
+    bound of the support. NaN outside the open support and where the iteration did not converge.
+    """
+    y = (points[None, :] - shift[:, None]) * n / m[:, None]
+    out = np.full(y.shape, np.nan)
+    inside = (y > rest.min()) & (y < rest.max())
+    target = y[inside]
+    xtol, cap = tol * np.ptp(rest), 4 / rest.std()
+    # Start from a table of the derivative, which also gives the bracket
+    grid = cap * np.sinh(np.linspace(-10, 10, 1001))
+    table = np.maximum.accumulate(_empirical_cumulants(rest, grid)[1])
+    u, i = np.interp(target, table, grid), np.searchsorted(table, target)
+    grid = np.r_[-np.inf, grid, np.inf]
+    a, b = grid[i], grid[i + 1]
+    done = np.zeros(target.shape, dtype=bool)
+    for _ in range(max_iter):
+        todo = np.flatnonzero(~done)
+        if todo.size == 0:
+            break
+        ut = u[todo]
+        _, d1, d2, _, _ = _empirical_cumulants(rest, ut)
+        f = d1 - target[todo]
+        done[todo] = np.abs(f) <= xtol
+        a[todo] = at = np.where(f < 0, ut, a[todo])
+        b[todo] = bt = np.where(f > 0, ut, b[todo])
+        step = np.maximum(cap, np.abs(ut))
+        with np.errstate(all="ignore"):
+            new = np.where(d2 > 0, ut - f / d2, -np.sign(f) * np.inf)
+            new = np.clip(new, ut - step, ut + step)
+            mid = (at + bt) / 2
+        new = np.where((new > at) & (new < bt), new, mid)
+        u[todo] = np.where(done[todo], ut, new)
+    out[inside] = np.where(done, n * u, np.nan)
+    return out
 
 
 class MultivariateMixtureSaddlePointApprox:

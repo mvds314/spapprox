@@ -755,7 +755,13 @@ is meant for further algebra (sums, means, compound sums).
   `r ~ 4` with renormalized weights lifts the upper tail visibly (0.9996 vs exact 0.9979 at
   0.8 for Daniels-Young). Default `outlier` is the point farthest from the median. Against
   exact enumeration (`tests/test_outlier_bootstrap.py`) the cdf error is below 1e-3; the
-  plain approximation is 0.025 off.
+  plain approximation is 0.025 off. Several outliers, `outlier=[i, j]`: one component per
+  vector of multinomial counts (`_outlier_counts`, equal values counted together, the least
+  likely counts dropped up to `tail_tol`), about 130 / 1,200 / 10,000 components for 2 / 3 / 4.
+  All share the cgf of the other points, so the saddle points and cdfs are batched
+  (`_batch_saddle_points`, `_batch_derivatives`), and components with the same number of other
+  draws share their pdf normalization (`_ShiftedSaddlePointApprox`). Plan
+  `docs/several_outliers_plan.md`.
 
 ## RuinProbability
 
