@@ -417,6 +417,37 @@ Manual note: indeed, this seems to need a fix
 - **Fix:** `pip install -e ".[numdiff]"`; bump actions; consider a version
   matrix that includes the declared floor (see item 16).
 
+### [ ] 65. `dK_inv` loops forever for `x` outside the support
+
+- **Where:** `spapprox/cgf_base.py:792`, `UnivariateCumulantGeneratingFunction.dK_inv`
+- **What:** the list fallback calls `self.dK_inv(xx, ...)` without `_safeguard=False`. A
+  point with no saddle point goes back to the safeguarded Newton step, whose failures are
+  sent (line 680) to the general root finders, whose failure lands in the list fallback
+  again. Item 6 capped the bracket loops, but this cycle passes through them.
+- **Repro (hangs, checked with a 60 s timeout):**
+  `x = np.array([1.2, 2.4, 1.3, 1.3, 0.0, 1.0, 1.8, 0.8, 4.6, 1.4])`,
+  `spa.UnivariateSaddlePointApproxMean(spa.univariate_empirical(x), 10).pdf(x=5.0, normalize_pdf=False)`.
+  The same call at `x=2.0` returns 0.5078. Any point outside `(min x, max x)` of an
+  empirical cgf hangs; a permutation statistic just above its maximum (`cdf(x=M+0.1)`) too.
+- **Fix:** pass `_safeguard=False` in the fallback, or return `fillna` for `x` outside the
+  range of `dK` (`dK(-inf)`, `dK(inf)`) before any root finding. Regression test in a
+  subprocess with a timeout, as for item 6.
+
+### [ ] 66. Upper-tail cdf at the support maximum is not 0
+
+- **Where:** `UnivariateSaddlePointApprox.cdf(..., tail="upper")`, all backends
+- **What:** at `x` equal to the largest attainable value the upper tail should be 0 (or the
+  atom there), but the approximation returns nonsense. Just below the maximum LR is not
+  monotone.
+- **Repro:** sign-flip statistic of Robinson (1982), sleep data without the zero:
+  `a = np.array([1.2, 2.4, 1.3, 1.3, 1.0, 1.8, 0.8, 4.6, 1.4])`,
+  `cgf = spa.MultivariateCumulantGeneratingFunction.from_univariate(*[2*spa.binomial(1, .5) - 1]*9).ldot(a)`,
+  `spa.UnivariateSaddlePointApprox(cgf).cdf(x=a.sum(), tail="upper", backend=b)` gives 10.93
+  for `"LR"` and 0.319 for `"BN"` (Kolassa gave 4990); at `a.sum() - 0.1` both give 0.0010.
+- **Fix:** return the exact value at and beyond the support ends (from `support()`), and
+  check monotonicity near them. The lattice route (`delta=0.2`) already gives Robinson's
+  0.002.
+
 ---
 
 ## Medium severity
@@ -716,9 +747,53 @@ Contract violations and silently wrong results in narrower situations.
 - **Resolved:** applied as proposed. Regression test:
   `test_laplace_dK_inv_at_mean` in `tests/test_cgfs.py`.
 
+### [ ] 67. Analgesia data in the two-sample permutation example has a sign typo
+
+- **Where:** `examples/example_permutation_two_sample.py:74`
+- **What:** Class II ends in `10.5`; Robinson (1982, p. 98, Table 2) prints `-10.5`. This is
+  why the example misses the published level (see the analgesia item under Applications).
+  Exact one-sided level by full enumeration of the 19,448 splits: 0.0440 with `+10.5`,
+  0.00591 with `-10.5`, i.e. 0.0118 two-sided, the published 0.012. On the corrected data
+  the Skovgaard conditional cdf gives 0.0110 (Booth and Butler 0.011) and the 95% interval
+  (1.915, 13.571) against their (1.92, 13.56).
+- **Fix:** change the value, drop the note at lines 54-56 of the example, and check the
+  example's other printed numbers.
+
+### [ ] 68. `MarginalSaddlePointApprox` normalization is very slow on an infinite support
+
+- **Where:** `spapprox/spa/ratio.py:743-756`, `MarginalSaddlePointApprox._normalization`;
+  also `RatioSaddlePointApprox._pdf_normalization` (`ratio.py:481`)
+- **What:** `quad` over `(-inf, inf)` follows the continuation out to huge `|y1|`. For the
+  Daniels and Young (1991) normal-mixture `lambda` marginal, `pdf(normalize_pdf=True)` ran
+  over 10 minutes; with `support=(-6, 6)` it takes 12 s. The ratio density of Daniels (1954)
+  Ex. 9.1 takes 7-9 s with one Python call per point; with `definite_pair=(np.inf, 1)` it
+  could integrate over `(0, inf)` only.
+- **Fix:** find the effective support first (where the log density drops below a threshold)
+  and integrate there, vectorized.
+
+### [ ] 69. `MarginalSaddlePointApprox._solve` can land on a maximum
+
+- **Where:** `spapprox/spa/ratio.py:657`
+- **What:** it root-finds the stationarity condition in the nuisance variable. When the
+  inner function has two wells, e.g. the Daniels and Young (1991) mixture with `c = 2` and
+  `s <= 1.7`, it finds the stationary point at `lambda = 0`, which is a maximum, and the
+  Laplace marginal of `s` comes out NaN at those six points. NaN is better than the paper's
+  silent half value, but there is no integrated backend to fall back on.
+- **Fix:** minimize instead of root finding (check the second derivative), or offer a
+  `backend="integrate"` for the marginal.
+
 ---
 
 ## Low severity / robustness
+
+### [ ] 70. Bare assertions without a message
+
+- `spapprox/spa/univariate.py:264`: `_integrate_pdf` raises `AssertionError: ()` when the
+  integrand is NaN, e.g. `K = log(sinh t / t)` given alone, NaN at `t = 0`, so the default
+  normalized pdf of a mean of uniforms fails without a hint.
+- `spapprox/cgf_base.py:176`: `assert isinstance(domain, Domain)`; passing a lambda as
+  `domain` gives an empty `AssertionError`.
+- **Fix:** raise `ValueError`/`TypeError` with a message.
 
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 
@@ -959,6 +1034,78 @@ Spotted while documenting the public API (first release plan, item 3).
 - [x] `fit_ppf` solves `dK_inv` on its x grid, where the t grid would avoid root finding: it now
       uses `_dK_inv`, which reuses a fit of the saddle point equation when there is one.
 
+## Findings from the literature check (2026-12)
+
+Found while turning eleven papers into skills in the `literature_skills` repository and
+checking their tables against spapprox: Reid (1988), Daniels (1954), Lugannani and Rice
+(1980), Daniels (1987), Robinson (1982), Feuerverger (1989), Monti and Ronchetti (1993), Wang
+(1990, resampling), Wang (1992), Daniels and Young (1991), Jing, Feuerverger and Robinson
+(1994). Most methods agree with the papers and with independent numpy/scipy code to many
+digits. Bugs are items 65-70 above; the rest is below. Each skill's
+`references/implementation/` has the comparison code.
+
+Accuracy and interface:
+
+- [ ] The marginal `cdf` methods (`spa/bootstrap.py:1396`, `spa/ratio.py:758`) are lower tail
+      only, so an upper-tail p-value is `1 - cdf` and loses relative accuracy below about
+      1e-12, against a relative-error theorem (Jing et al. 1994). Add `tail="upper"`, or an
+      r\* backend.
+- [ ] Lattice `tail="upper"` means `P(X > x)` in the univariate class (`spa/univariate.py:490`)
+      but the orthant `P(X >= x)` in the multivariate class, so `P(S >= s)` needs `x=s-1` in
+      one and `x=s` in the other. Document or unify.
+- [ ] Near the mean the order-2 cdf term is interpolated (`spa/univariate.py:537-553`, "its
+      limit needs K^(5)"). Daniels (1987) (4.8) gives the limit in closed form, with `λ₃³`
+      where the paper misprints `λ₃²`. The at-mean Lugannani-Rice formula (17) of Lugannani
+      and Rice (1980) also has a closed second term, where `_interpolate_near_zero_poly`
+      (`spa/univariate.py:1254`) interpolates.
+- [ ] Bootstrap `cdf` calls of `UnivariateSaddlePointApproxMean` on an empirical cgf take
+      0.2-0.5 s each; a plain implementation of Wang (1990) takes milliseconds.
+
+Docs:
+
+- [ ] `UnivariateSaddlePointApproxMean.pdf(delta=)` needs the span of the mean, `1/n`;
+      `delta=1` silently gives n times the pmf.
+- [ ] `order=2` in the univariate cdf is Daniels (1987) (4.5)-(4.6), the LR form with `b₁`,
+      not his Esscher-type `Q⁽²⁾` (3.11); the docstrings cite "Daniels (1987), B-P (32.15)".
+- [ ] `backend="BN"` is Barndorff-Nielsen's 1986 tail formula, not his p\* density of the
+      MLE (Reid 1988, (13)).
+- [ ] The default lattice `correction=2` is Daniels' `2 sinh` form; Wang (1990) is
+      `correction=1`.
+- [ ] `cgfs.py:2869`: the `damping` docstring says a numeric damping raises if `K` is not
+      convex with it, but `cgfs.py:2930` only checks when the undamped cgf is non-convex. For
+      Wang (1992) Table 1, `damping=0.5/np.sqrt(33)` is accepted although the damped `K''`
+      goes negative far out (results stay correct). `damping="auto"` is not Wang's rule for
+      `b`, `max(1/2, inf{a : R''(T; a) >= 0})`.
+- [ ] The README (line 377) and the items near 60 and 990 cite Wang (1990) on bivariate
+      distributions (J. Appl. Probab. 27). Wang (1990) "Saddlepoint approximations in
+      resampling analysis" (Ann. Inst. Statist. Math. 42) is a different paper; disambiguate.
+- [ ] `StudentizedMeanSaddlePointApprox` works with `λ = (X̄* - x̄)/S*`, without the `√n` in
+      the `a₁` of Jing et al. (1994) and Daniels and Young (1991) Section 6.
+
+Missing features (only if wanted):
+
+- [ ] Lugannani-Rice terms past order 2 (`_check_order`, `spa/base.py:170`, allows 1 or 2):
+      the recurrence (13)-(14) of Lugannani and Rice (1980), Daniels' higher density terms,
+      and the error bound (31). For order 3 and up, compute `f₀` without cancellation near
+      the mean (`f₀ = -N ∫₀^{t₀} s φ''(s) ds`).
+- [ ] Barndorff-Nielsen's p\* density of the MLE, conditioning on an ancillary, the Bartlett
+      correction and the signed root `R⁺` (Reid 1988).
+- [ ] Robinson's (1982) first approximation `A₁` and his two-sample `B₁`; spapprox has the
+      one-sample `B₁` (Kolassa, `d = 1`) and Skovgaard/Kolassa for two samples.
+- [ ] Wang (1990): the half-step `G̃₁`, the atom term at `c = 0`, the higher-order terms.
+- [ ] Wang (1992): his rule for `b` as an option; the AR(1) bootstrap cumulants (lag products
+      under resampling are not a weighted functional, so `von_mises_cumulants` cannot give
+      them).
+- [ ] Owen's empirical likelihood and the `Γ` correction linking it to the empirical
+      saddlepoint (Monti and Ronchetti 1993).
+- [ ] An Edgeworth density and the tilted family (4.3) of Daniels (1954); a uniform cgf
+      factory.
+- [ ] A p-value helper for `H0: μ = μ0`, and exact enumeration for small bootstrap and
+      permutation distributions (practical up to n of about 11).
+- [ ] Feuerverger (1989): a check of the zone `I/2` (where `M(2t)` is finite) and a warning when
+      the cgf is estimated from the same sample (`m` must be much larger than `n²` unless the
+      approximation is normalized and centred).
+
 ## Tooling / packaging
 
 ### [x] 16. Python version floor conflicts with the syntax in use
@@ -1182,7 +1329,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         to 0.0502 (exact 0.0507)
   - the analgesia data of Booth and Butler (1990), Table 1 (b), do not reproduce the published
     exact significance level (0.012; we get 0.044 one-sided); find Robinson (1982), Lehmann
-    (1975) p. 92 to check the data
+    (1975) p. 92 to check the data. Found: a sign typo in our data, see item 67 (Robinson
+    1982 prints `-10.5`, the example has `10.5`)
 - implement multivariate saddle point approximations
   - cdf for any dimension: phase A of `docs/multivariate_cdf_plan.md` is done,
     `MultivariateSaddlePointApprox.cdf(backend="Kolassa")` (Kolassa 2003). Error
@@ -1290,6 +1438,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `P(X* <= x) = sum_r F_s(x | f_j* = r) Binom(r; n, 1/n)`, truncated at `r ~ 4`, with `F_s` the
         saddle point cdf given `f_j* = r`. Benchmark: Daniels and Young (1991) data,
         `-0.4621, -0.4608, -0.4492, -0.3830, -0.3109, -0.2282, -0.0896, 0.0927, 0.2183, 2.0723`.
+        (Daniels and Young print `0.2183` for the squared datum; recomputing it gives `0.2186`,
+        which moves the density by at most 0.0002.)
         Natural on top of a generic mixture combinator (below). Kuonen's rule of thumb: the plain
         approximation fails beyond the boxplot fence at about 3 IQR. Done:
         `MixtureSaddlePointApprox.from_bootstrap_outlier`, keeping every `r` (truncating at 4
