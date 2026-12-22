@@ -1,6 +1,6 @@
 """
-Tests for ``MultivariateMixtureSaddlePointApprox.conditional_cdf``, ``conditional_pdf`` and
-``conditional_ppf``.
+Tests for ``MultivariateMixtureSaddlePointApprox.conditional_cdf``, ``conditional_pdf``,
+``conditional_ppf`` and ``conditional_weights``.
 
 A mixture of normal vectors is exact at every step: the weights of the components given
 ``x_J`` are normal densities, and their conditionals are normal. For compound sums with
@@ -264,3 +264,104 @@ def test_bad_input(normals):
         normals.conditional_pdf([0.0, 0.0], given={2: 0.5})
     with pytest.raises(ValueError, match="q must"):
         normals.conditional_ppf(1.0, given={1: 0.5, 2: 0.0})
+
+
+def test_normal_weights(normals):
+    s = np.array([[0.5, -0.2], [2.0, 1.0]])
+    exact = [_normal_parts([0], [1, 2], row)[0] for row in s]
+    w, atoms = normals.conditional_weights(given={1: s[:, 0], 2: s[:, 1]}, normalize_pdf=False)
+    np.testing.assert_allclose(w, exact, rtol=1e-6)
+    assert atoms == {}
+    # A scalar given value gives one weight per component; all variables can be given
+    w, _ = normals.conditional_weights(given={1: 0.5, 2: -0.2}, normalize_pdf=False)
+    np.testing.assert_allclose(w, exact[0], rtol=1e-6)
+    x = np.array([0.3, 0.5, -0.2])
+    f = [p * sps.multivariate_normal(m, C).pdf(x) for p, m, C in zip(WEIGHTS, MEANS, COVS)]
+    w, _ = normals.conditional_weights(given=dict(enumerate(x)), normalize_pdf=False)
+    np.testing.assert_allclose(w, np.array(f) / sum(f), rtol=1e-6)
+
+
+def test_lines_weights(lines):
+    """The probability that the first line had no claims, given the loss of the second."""
+    s = np.array([1.0, 5.0, 10.0])
+    w, atoms = lines.conditional_weights(given={1: s}, order=2, normalize_pdf=False)
+    none = [k for k, f in enumerate(lines.fixed) if f.get(0) == 0]
+    np.testing.assert_allclose(
+        w[:, none].sum(axis=1), [_exact_lines(0.0, v) for v in s], rtol=0.005
+    )
+    np.testing.assert_allclose(w.sum(axis=1), 1, rtol=1e-12)
+    np.testing.assert_array_equal(atoms[(0.0, 0.0)], 0.0)
+    # No loss of the second line: the atom, or claims of the first line only
+    w, atoms = lines.conditional_weights(given={1: 0.0})
+    assert atoms == {(0.0, 0.0): pytest.approx(np.exp(-1), rel=1e-12)}
+    assert w.sum() == pytest.approx(1 - np.exp(-1), rel=1e-12)
+    # No part fits a negative loss
+    w, atoms = lines.conditional_weights(given={1: -1.0}, fillna=-1.0)
+    np.testing.assert_array_equal(w, -1.0)
+    assert atoms == {(0.0, 0.0): -1.0}
+
+
+SEVERITIES = [np.array([0, 0.5, 0.3, 0.2]), np.array([0, 0.6, 0.4])]  # P(claim = 0, 1, ...)
+
+
+@pytest.fixture(scope="module")
+def lattice_lines():
+    """Two lines with integer claims, and the exact joint probabilities of their losses."""
+    severities = [spa.discrete(np.arange(1, p.size), p[1:]) for p in SEVERITIES]
+    approx = MVMixture.from_compound(spa.bivariate_poisson(MU), severities)
+    P, size = _count_pmf(30), 80
+    sums = []
+    for p in SEVERITIES:
+        S = np.zeros((P.shape[0], size))  # S[n]: the probabilities of the sum of n claims
+        S[0, 0] = 1
+        for n in range(1, P.shape[0]):
+            S[n] = np.convolve(S[n - 1], p)[:size]
+        sums.append(S)
+    return approx, sums[0].T @ P @ sums[1]
+
+
+@pytest.mark.parametrize("s", [0, 3, 6])
+def test_lattice_ppf(lattice_lines, s):
+    approx, joint = lattice_lines
+    F = np.cumsum(joint[:, s]) / joint[:, s].sum()
+    q = np.array([0.1, 0.3, 0.75, 0.99])  # not within the approximation error of a jump of F
+    v = approx.conditional_ppf(q, given={1: s}, delta=1, given_delta={1: 1})
+    np.testing.assert_array_equal(v, [np.argmax(F >= p) for p in q])
+
+
+def test_lattice_ppf_inverts_cdf(lattice_lines):
+    """The smallest lattice point whose cdf reaches q, also when there are only components."""
+    given = {1: 3.0}
+    rates = [2.0, 3.0]
+    comps = [
+        spa.MultivariateCumulantGeneratingFunction.from_univariate(
+            *[spa.poisson(r * m) + 1 for r in rates]
+        )
+        for m in (1, 3)
+    ]
+    for approx in (lattice_lines[0], MVMixture(comps, [0.5, 0.5])):
+        kw = {"given": given, "delta": 1, "given_delta": {1: 1}}
+        for q in (0.4, 0.9):
+            v = approx.conditional_ppf(q, **kw)
+            assert v == round(v)
+            assert approx.conditional_cdf(v, **kw) >= q
+            assert approx.conditional_cdf(v - 1, **kw) < q
+
+
+def test_lattice_weights(lattice_lines):
+    approx, joint = lattice_lines
+    for s, rtol in [(1, 0.03), (6, 0.03)]:
+        w, _ = approx.conditional_weights(given={1: s}, given_delta={1: 1})
+        assert w[1] == pytest.approx(joint[0, s] / joint[:, s].sum(), rel=rtol)
+
+
+def test_lattice_given_at_bound(lattice_lines):
+    """The smallest positive loss of the second line: no saddle point given it, so NaN."""
+    kw = {"given": {1: 1.0}, "delta": 1, "given_delta": {1: 1}}
+    assert np.isnan(lattice_lines[0].conditional_cdf([0.0, 1.0, 2.0], **kw)).all()
+    assert np.isnan(lattice_lines[0].conditional_ppf([0.1, 0.5], **kw)).all()
+
+
+def test_ppf_bad_delta(normals):
+    with pytest.raises(ValueError, match="delta must be positive"):
+        normals.conditional_ppf(0.5, given={1: 0.5, 2: 0.0}, delta=0)

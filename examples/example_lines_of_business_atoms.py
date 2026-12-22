@@ -133,6 +133,16 @@ for s2 in (0.0, 5.0):
         approx = split.conditional_cdf(x1, given={1: s2})
         print(f"{s2:5.1f} {x1:5.1f} {exact_conditional_cdf(x1, s2):9.5f} {approx:9.5f}")
 
+# Who had claims, given the loss of line 2: the conditional weights of the parts. Line 1 has no
+# claims in the parts where its loss is fixed at zero.
+s2 = np.array([1.0, 5.0, 20.0, 50.0])
+weights, atoms = split.conditional_weights(given={1: s2}, order=2, normalize_pdf=False)
+no_claims = [k for k, f in enumerate(split.fixed) if f.get(0) == 0]
+print("\nP(line 1 has no claims | S_2 = s), without the condition", round(P[0].sum(), 4))
+print(f"{'s':>5} {'exact':>9} {'approx':>9}")
+for v, w in zip(s2, weights[:, no_claims].sum(axis=1)):
+    print(f"{v:5.1f} {exact_conditional_cdf(0.0, v):9.5f} {w:9.5f}")
+
 # Along the diagonal: the plain approximation misses the jump at the origin
 fig, ax = plt.subplots(figsize=(6, 4))
 s = np.linspace(0.02, 4, 14)
