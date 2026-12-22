@@ -558,7 +558,8 @@ derivatives across the kinks or a rounded `psi_k` do not repair it, see the plan
 the tail quantiles. Raises if fewer than two observations lie within `k sigma`. Tests:
 `tests/test_studentized_huber.py`; plan Outcome, step 5.
 
-`count="random"` (`docs/huber_random_count_plan.md`): for each count `m`, `c = m/n` in the
+`count="random"` (`docs/huber_random_count_plan.md`; the default since 26.12.63, so code that
+needs `"temme"` or `"laplace"`, e.g. the coverage study, passes `count="fixed"`): for each count `m`, `c = m/n` in the
 residuals and a third equation `1{|e| < k} - m/n`, whose sum is an integer, so the 4-d saddle
 point density of `(T, S)` is a mass in the count. `_HuberCountPart(huber, m)`, a subclass of the
 engine, overrides `_pdf_batch` with that density (`|det J|` of the first two equations only);

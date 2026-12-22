@@ -1300,7 +1300,7 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           and Young's Table 3
     - [x] step 5: Huber M-estimates, fixed scale, MAD scale and proposal 2:
           `StudentizedHuberSaddlePointApprox`, with the count within `k` fixed as in Davison and
-          Hinkley's Example 9.20. The count random: `count="random"`, the count as a lattice
+          Hinkley's Example 9.20. The count random: `count="random"`, now the default, the count as a lattice
           estimating equation, within 0.007 of Monte Carlo of the full statistic, which the
           fixed count misses by up to 0.04; see `docs/huber_random_count_plan.md`. Open: the
           coverage study with the random count

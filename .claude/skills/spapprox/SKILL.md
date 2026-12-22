@@ -278,8 +278,8 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   (Daniels and Young, 1991) and the bootstrap-t `interval`, on the class above.
   `StudentizedHuberSaddlePointApprox(x, k=1.345, scale="proposal2")` -- the same for Huber's
   M-estimate (proposal 2, `"mad"` or a fixed scale); the count within `k` is fixed at its
-  observed value (`count="fixed"`, default) or random (`count="random"`: one `_HuberCountPart`
-  per count, the count as a lattice estimating equation), and the default backend is
+  observed value (`count="fixed"`) or random (`count="random"`, default since 26.12.63: one
+  `_HuberCountPart` per count, the count as a lattice estimating equation, `"integrate"` only), and the default backend is
   `"integrate"`, as Huber's kinks break Laplace and Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`.
 - `MarginalSaddlePointApprox(cgf, g, g_inv)` -- marginal of `Y_1` where `X = g(Y)` has a
   bivariate cgf (Daniels-Young), e.g. the noncentral t. `spa.imhof_sf` is Imhof's exact tail of

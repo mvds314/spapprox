@@ -8,9 +8,9 @@ The data are Kuonen's (2001) copper data, Example 6.7: 24 determinations of copp
 whole meal flour, one of which (28.95) is out by a factor of ten. The location and scale are
 estimated with Huber's proposal 2, so the estimate is location and scale equivariant.
 
-Like Davison and Hinkley (1997, Example 9.20) and Kuonen, the default approximation fixes the
-number of observations within k scale units of the estimate at its observed value;
-``count="random"`` lets that count vary, as in the bootstrap itself. The script compares both
+By default the number of observations within k scale units of the estimate varies, as in the
+bootstrap itself; like Davison and Hinkley (1997, Example 9.20) and Kuonen, ``count="fixed"``
+fixes it at its observed value. The script compares both
 saddle point cdfs with Monte Carlo bootstraps of the two statistics, and the bootstrap-t
 intervals with the normal interval and with the interval for the mean, which the outlier
 inflates.
@@ -26,11 +26,11 @@ x = np.array(
     + [3.40, 3.40, 3.40, 3.50, 3.60, 3.70, 3.70, 3.70, 3.70, 3.77, 5.28, 28.95]
 )
 n = len(x)
-with spa.Timer("Saddle point approximation (integrate backend)", decimals=3):
-    h = spa.StudentizedHuberSaddlePointApprox(x)
+with spa.Timer("Saddle point approximation, count fixed", decimals=3):
+    h = spa.StudentizedHuberSaddlePointApprox(x, count="fixed")
     h.cdf(0.0)
 with spa.Timer("Saddle point approximation, random count", decimals=3):
-    r = spa.StudentizedHuberSaddlePointApprox(x, count="random")
+    r = spa.StudentizedHuberSaddlePointApprox(x)
     r.cdf(0.0)
 print(f"proposal 2: location {h.theta:.3f}, scale {h.sigma:.3f}, standard error {h.se:.3f}")
 print(f"{round(h.c * n)} of {n} observations within k = {h.k} scale units")
@@ -76,7 +76,7 @@ def bootstrap_t(Z):
 
 m = spa.StudentizedMeanSaddlePointApprox(x)
 intervals = {
-    "bootstrap-t, saddle point": h.interval(0.95),
+    "bootstrap-t, SP, count fixed": h.interval(0.95),
     "bootstrap-t, MC, count fixed": bootstrap_t(Z_fixed),
     "bootstrap-t, SP, random count": r.interval(0.95),
     "bootstrap-t, MC, full": bootstrap_t(Z_full),

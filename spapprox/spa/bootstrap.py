@@ -1708,7 +1708,7 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     version.
 
     The sum :math:`\sum_i\psi_k'(e_i)` counts the observations within :math:`k\sigma` of
-    :math:`\hat\theta`; it is a lattice variable. By default (``count="fixed"``), as Davison and
+    :math:`\hat\theta`; it is a lattice variable. With ``count="fixed"``, as Davison and
     Hinkley [2] (Example 9.20) and Kuonen [1] (6.4.3) do for proposal 2, it is fixed at its
     observed value :math:`nc` in the resamples, here for all three scales. With :math:`A=n^{-1}\sum_i\psi_k^2(e_i)` (:math:`A=
     \gamma` for proposal 2), :math:`Z^*=z` then means :math:`\hat\theta^*=\hat\theta+z\sigma^*
@@ -1723,8 +1723,8 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     fixed scale. Their joint density follows from
     :class:`MultivariateEstimatingEquationSaddlePointApprox`.
 
-    With ``count="random"``, the count :math:`C^*=mc` of the resample varies, as in the
-    bootstrap itself. For each count :math:`m`, :math:`c=m/n` in the residuals and a third
+    With ``count="random"``, the default, the count :math:`C^*=nc` of the resample varies, as
+    in the bootstrap itself. For each count :math:`m`, :math:`c=m/n` in the residuals and a third
     equation :math:`\sum_if_i^*(1\{|e_i|<k\}-m/n)=0` fixes the count; its sum is an integer,
     so its saddle point density is the probability of :math:`C^*=m`. The distribution of
     :math:`Z^*` sums the parts over :math:`m`, see ``docs/huber_random_count_plan.md``.
@@ -1738,9 +1738,10 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         Huber's tuning constant, default 1.345.
     scale : {"proposal2", "mad"} or float, optional
         The scale, see above. Default ``"proposal2"``.
-    count : {"fixed", "random"}, optional
-        Whether the count within :math:`k` is fixed at its observed value (default) or
-        random. With ``"random"`` the only backend is ``"integrate"``.
+    count : {"random", "fixed"}, optional
+        Whether the count within :math:`k` is random (default), as in the bootstrap, or fixed at
+        its observed value. With ``"random"`` the only backend is ``"integrate"``; ``"fixed"``
+        is five to ten times faster and also allows ``"temme"`` and ``"laplace"``.
 
     Notes
     -----
@@ -1775,7 +1776,7 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     _cdf_backend = "integrate"
     _count_rtol = 1e-6
 
-    def __init__(self, x, k=1.345, scale="proposal2", count="fixed"):
+    def __init__(self, x, k=1.345, scale="proposal2", count="random"):
         x = np.asarray(x, dtype=float)
         if x.ndim != 1 or len(x) < 3:
             raise ValueError("x must be a one-dimensional sample of at least three values")
@@ -1897,7 +1898,10 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
 
     def _check_random_backend(self, backend):
         if backend not in (None, "integrate"):
-            raise ValueError('With count="random", the only backend is "integrate"')
+            raise ValueError(
+                'With count="random", the only backend is "integrate"; for "temme" or "laplace", '
+                'pass count="fixed"'
+            )
 
     def pdf(self, z, backend=None):
         if self.count == "fixed":

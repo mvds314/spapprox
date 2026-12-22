@@ -103,5 +103,11 @@ is (2.866, 3.491), against (2.866, 3.490) by Monte Carlo of the full statistic a
 3.456) with the count fixed (`examples/example_studentized_huber.py`).
 
 Not done: the coverage study of step 6 with the random count; at about 10 s per sample, 1000
-samples per distribution take hours. The default stays `count="fixed"`, the statistic of
-Davison and Hinkley and of Kuonen, and five to ten times faster.
+samples per distribution take hours. It passes `count="fixed"`, as it needs `"temme"`.
+
+**The default is `count="random"`.** It is the bootstrap statistic, and the Monte Carlo
+coverage of step 6 already favours it: the full statistic covered better than the fixed-count
+one in all four distributions (e.g. 91.7 against 90.3 at 90% for t3). `count="fixed"` stays
+for speed (five to ten times faster), for Temme and Laplace, and to reproduce Davison and
+Hinkley and Kuonen. This changes the results of the default since 26.12.27, and
+`backend="temme"` or `"laplace"` without `count="fixed"` now raises.

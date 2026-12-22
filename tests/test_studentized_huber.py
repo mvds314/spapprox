@@ -1,5 +1,6 @@
 """Studentized bootstrap of Huber M-estimates of location (docs/studentized_bootstrap_plan.md,
-step 5), against Monte Carlo bootstraps of the statistic with the count fixed."""
+step 5), against Monte Carlo bootstraps of the statistic with the count fixed, and with the
+count random (docs/huber_random_count_plan.md), the default."""
 
 import numpy as np
 import pytest
@@ -70,12 +71,12 @@ def _max_cdf_error(h, backend=None):
 
 def test_gamma():
     # Kuonen (2001), Section 6.4.3: gamma = 0.71 for k = 1.345
-    h = StudentizedHuberSaddlePointApprox(EMT6)
+    h = StudentizedHuberSaddlePointApprox(EMT6, count="fixed")
     assert h.gamma == pytest.approx(0.7101, abs=1e-4)
 
 
 def test_proposal2_estimates():
-    h = StudentizedHuberSaddlePointApprox(COPPER)
+    h = StudentizedHuberSaddlePointApprox(COPPER, count="fixed")
     e = (COPPER - h.theta) / h.sigma
     assert np.sum(np.clip(e, -K, K)) == pytest.approx(0, abs=1e-9)
     assert np.mean(np.clip(e, -K, K) ** 2) == pytest.approx(h.gamma, rel=1e-9)
@@ -83,7 +84,7 @@ def test_proposal2_estimates():
 
 @pytest.mark.parametrize("scale", [1.0, "mad"])
 def test_fixed_scale_estimates(scale):
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale)
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale, count="fixed")
     if scale == "mad":
         mad = np.median(np.abs(EMT6 - np.median(EMT6))) / sps.norm.ppf(0.75)
         assert h.sigma == pytest.approx(mad)
@@ -93,7 +94,7 @@ def test_fixed_scale_estimates(scale):
 @pytest.mark.parametrize("scale", [1.0, "mad", "proposal2"])
 def test_standard_error(scale):
     # The delta method standard error, Kuonen (2001), (6.4.1)
-    h = StudentizedHuberSaddlePointApprox(COPPER, scale=scale)
+    h = StudentizedHuberSaddlePointApprox(COPPER, scale=scale, count="fixed")
     e = (COPPER - h.theta) / h.sigma
     se = h.sigma * np.sqrt(np.sum(np.clip(e, -K, K) ** 2)) / np.sum(np.abs(e) < K)
     assert h.se == pytest.approx(se, rel=1e-9)
@@ -101,7 +102,7 @@ def test_standard_error(scale):
 
 @pytest.mark.parametrize("scale", [1.0, "proposal2"])
 def test_dpsi(scale):
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale)
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale, count="fixed")
     tau = h.approx.tau_hat + np.array([0.3, 0.01])
     num = np.empty((h.n, 2, 2))
     for j in range(2):
@@ -112,21 +113,21 @@ def test_dpsi(scale):
 
 
 def test_observed_estimate_is_mode():
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad")
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad", count="fixed")
     np.testing.assert_allclose(h.approx.tau_hat, [0.0, h.A], atol=1e-10)
 
 
 @pytest.mark.parametrize("x", [EMT6, COPPER], ids=["emt6", "copper"])
 def test_temme_fixed_scale_against_monte_carlo(x):
-    h = StudentizedHuberSaddlePointApprox(x, scale="mad")
+    h = StudentizedHuberSaddlePointApprox(x, scale="mad", count="fixed")
     assert _max_cdf_error(h, backend="temme") < 0.005
 
 
 @pytest.mark.parametrize("scale", ["mad", "proposal2"])
 def test_equivariance(scale):
     # Both scales are location and scale equivariant, so Z* does not change
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale)
-    g = StudentizedHuberSaddlePointApprox(10 * EMT6 - 3, scale=scale)
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale, count="fixed")
+    g = StudentizedHuberSaddlePointApprox(10 * EMT6 - 3, scale=scale, count="fixed")
     assert g.theta == pytest.approx(10 * h.theta - 3)
     assert g.se == pytest.approx(10 * h.se)
     z = np.array([-1.5, 0.7])
@@ -134,7 +135,7 @@ def test_equivariance(scale):
 
 
 def test_interval():
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad")
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad", count="fixed")
     lo, hi = h.interval(0.9, backend="temme")
     z = h.ppf([0.05, 0.95], backend="temme")
     assert lo == pytest.approx(h.theta - h.se * z[1])
@@ -161,13 +162,13 @@ def test_invalid_arguments(kwargs):
 @pytest.mark.parametrize("x", [EMT6, COPPER, MICHELSON], ids=["emt6", "copper", "michelson"])
 @pytest.mark.parametrize("scale", ["mad", "proposal2"])
 def test_default_backend_against_monte_carlo(x, scale):
-    h = StudentizedHuberSaddlePointApprox(x, scale=scale)
+    h = StudentizedHuberSaddlePointApprox(x, scale=scale, count="fixed")
     assert _max_cdf_error(h) < 0.015
 
 
 def test_integrate_fast_path_matches_density():
     # The batch solver against the solver for one tau, on both sides of the kinks in sigma
-    h = StudentizedHuberSaddlePointApprox(EMT6)
+    h = StudentizedHuberSaddlePointApprox(EMT6, count="fixed")
     m = h.approx
     taus = np.array([[z, s] for z in [-1.5, 0.0, 0.8] for s in h.sigma * np.linspace(0.6, 1.6, 9)])
     start = np.tile(m._start(3), (len(taus), 1))
@@ -184,7 +185,7 @@ def test_integrated_row_against_fine_grid(scale):
     # The adaptive integral over the nuisance component against a brute force trapezoidal rule.
     # The density jumps at the kinks, so one row errs by the step times the jump, up to 1%; the
     # sign varies from row to row, and the error averages out in the cdf
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale)
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale=scale, count="fixed")
     m = h.approx
     for z in [-1.5, 0.8]:
         value = m._integrated_at(0, z)
@@ -196,7 +197,7 @@ def test_integrated_row_against_fine_grid(scale):
 
 
 def test_integrate_far_tails():
-    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad")
+    h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad", count="fixed")
     np.testing.assert_allclose(h.cdf([-1e3, 1e3]), [0, 1], atol=1e-9)
     assert np.all(h.pdf([-1e3, 1e3]) < 1e-12)
 
@@ -205,10 +206,11 @@ def test_count_option():
     with pytest.raises(ValueError, match="count"):
         StudentizedHuberSaddlePointApprox(EMT6, count="free")
     h = StudentizedHuberSaddlePointApprox(EMT6, count="random")
-    with pytest.raises(ValueError, match="integrate"):
+    with pytest.raises(ValueError, match='count="fixed"'):
         h.cdf(0.0, backend="temme")
+    assert StudentizedHuberSaddlePointApprox(EMT6).count == "random"
     with pytest.raises(ValueError, match="random"):
-        _ = StudentizedHuberSaddlePointApprox(EMT6).count_probabilities
+        _ = StudentizedHuberSaddlePointApprox(EMT6, count="fixed").count_probabilities
 
 
 @pytest.mark.parametrize(
@@ -228,7 +230,7 @@ def test_random_count_against_monte_carlo(x, scale):
     F = np.array([(Z <= v).mean() for v in z])
     assert np.max(np.abs(h.cdf(z) - F)) < 0.008
     # Better than the fixed count, which misses the full statistic by 0.013-0.04 here
-    fixed = StudentizedHuberSaddlePointApprox(x, scale=scale)
+    fixed = StudentizedHuberSaddlePointApprox(x, scale=scale, count="fixed")
     assert np.max(np.abs(h.cdf(z) - F)) < np.max(np.abs(fixed.cdf(z) - F)) / 2
     probs = h.count_probabilities
     assert sum(probs.values()) == pytest.approx(1.0)
