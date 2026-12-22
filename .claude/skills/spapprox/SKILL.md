@@ -294,8 +294,8 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   losses over factor nodes and store `tilted_mean`; `ppf(q, delta=...)` is the lattice quantile.
   `from_compound(count, severity)` splits a compound sum into the atom `P(N = 0)` at 0 and
   `S | N > 0`. `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)` gives the bootstrap
-  distribution of the mean of a sample with one outlier, one component per resample count `r`
-  of the outlier (Kuonen, section 5.2). Components are not evaluated outside their support, estimated as `K'` at the
+  distribution of the mean of a sample with one outlier (or several, `outlier=[i, j]`), one
+  component per resample count `r` of the outlier, or per vector of counts (Kuonen, section 5.2). Components are not evaluated outside their support, estimated as `K'` at the
   ends of the domain. Only `x`, no `t`. Not a `SaddlePointApprox` subclass.
 - `MultivariateMixtureSaddlePointApprox(components, weights, atoms=None, fixed=None)` -- the
   same for random vectors, where a component can have fixed coordinates. `from_compound(count,

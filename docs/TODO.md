@@ -1288,7 +1288,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `MixtureSaddlePointApprox.from_bootstrap_outlier`, keeping every `r` (truncating at 4
         and renormalizing lifts the upper tail); exact enumeration as the benchmark;
         `examples/example_bootstrap_outlier.py`, see `docs/outlier_bootstrap_plan.md`. Open:
-    - [ ] several outliers: multinomial joint counts, one component per count vector
+    - [x] several outliers: multinomial joint counts, one component per count vector:
+          `from_bootstrap_outlier(x, outlier=[i, j])`, see `docs/several_outliers_plan.md`
     - [ ] statistics other than the mean, e.g. Huber M-estimates given the outlier count
   - [ ] studentized bootstrap distributions (chapter 6; Daniels and Young 1991; Kuonen 2001,
         Statistics and Computing; Davison and Hinkley 1997, section 9.5): the bootstrap
