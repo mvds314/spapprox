@@ -56,9 +56,11 @@ References to `spapprox/spa.py` below predate its split into the package `spappr
   - [ ] Sort out extended empirical saddlepoint approximation
     - [x] How does it work? `docs/extended_empirical_plan.md`
     - [ ] What is the relation with Bayesian statistics?
-  - [ ] Check Gatto, Jammalamadaka (2019) for M statst and more bootstraps applications
-  - [ ] Check Gatto, Jammalamadaka (2006) for approximating the distribution of spacing
-  - [ ] Check out Holcbat, Sowell (2022) on the empirical saddlepoint estimator -> reformat pdf first
+  - [x] Check Gatto (2019) for M statistics and more bootstrap applications: skill
+        `gatto-simplices`
+  - [x] Check Gatto, Jammalamadaka (2006) for approximating the distribution of spacings: skill
+        `gatto-jamma-spacings`
+  - [ ] Check out Holcblat, Sowell (2022) on the empirical saddlepoint estimator -> reformat pdf first
   - [ ] Reproduce some examples from Kwok (credit risk, VaR, CVaR, copulas)
     - [x] VaR and CVaR of a credit portfolio, Table 5.1: `examples/example_credit_portfolio_es.py`
           (Vasicek model, conditional on the factor)
@@ -76,12 +78,14 @@ References to `spapprox/spa.py` below predate its split into the package `spappr
         forms (`multivariate_quadratic_form`), see `docs/ratio_plan.md` and
         `docs/ratio_quadratic_forms_plan.md`
   - [ ] Add some examples and or exercises from Paolella (2007), also look at their Mixture example, and chapter 10
-  - [ ] Butler, Wood (2004): look into truncated distributions
-  - [ ] check out the Bayesian application in Davison, Mastropietro (2009)
+  - [x] Butler, Wood (2004): look into truncated distributions: skill `butler-truncated-mgf`
+  - [x] Check out the Bayesian application in Davison, Mastropietro (2009): skill
+        `davison-mastropietro-mixtures`
   - [ ] Use Ohman-Stricland, Casella (2002) for the cgf of the Gumbel distribution
-  - [ ] Chekc Kuonen 2005 for more advanced bootstrapping
-  - [ ] Check Schennach (2005) for another Bayesian application
-  - [ ] Sort out: Holcblat (2018) - On the empirical saddlepoint approximation with application to asset pricing
+  - [ ] Check Kuonen (2005) for more advanced bootstrapping
+  - [x] Check Schennach (2005) for another Bayesian application: skill `schennach-betel`
+  - [x] Sort out: Holcblat (2018) - On the empirical saddlepoint approximation with application
+        to asset pricing: skill `holcblat-esp-asset-pricing`
   - [x] Sort out: Broda, Kan - On the distribution of ratios: skill `broda-kan-ratios`, and
         `RatioSaddlePointApprox`, see `docs/ratio_plan.md`
   - [x] `EstimatingEquationSaddlePointApprox.cdf`/`pdf`/`ppf` lost the pandas type: they
