@@ -533,7 +533,8 @@ check misses minima in disconnected pieces of the support. Backends:
   derivatives of `E`, so kinks in `psi` do no harm. The saddle points of a row are solved in one
   batch (`_pdf_batch`, `_solve_batch`, the vectorized `_solve`); with `vectorized=True`, `psi`
   and `dpsi` take `tau` of shape `(m, p)` (the studentized classes do), else they are looped. Use
-  it when `E` is far from quadratic (the Laplace density wobbles, e.g. data with an outlier).
+  it when `E` is far from quadratic (the center of a row moves by the slope of the last two rows,
+  to follow a narrow ridge; the Laplace density wobbles, e.g. data with an outlier).
 - The `"laplace"`/`"integrate"` normalization and cdf come from `_marginal_grid(j, backend)`:
   a `_sweep` from `tau_hat` in 0.25 sd steps that grow 5% of the distance in the tails, until
   the density drops below 1e-10 of its center value or `bracket` ends; cubic spline integral.
@@ -566,12 +567,21 @@ engine, overrides `_pdf_batch` with that density (`|det J|` of the first two equ
 at `m = n` the outside observations get weight zero, factor `P(W=0)^(n - n_in) = e^-(n - n_in)`,
 3-d density over the inside ones. Each part starts its grid at its own mode in the nuisance
 (`_mode`: with few inside, `A` is large and the density is zero at the observed `A`). `cdf` sums
-`M_m F_m` over the counts in `_count_parts` (from `n c` outwards until `1e-6` of the largest,
-`n` always), `pdf` the splines of the same grids, `ppf` by `brentq`; `count_probabilities`.
+`M_m F_m` over the counts from `_split` (from `n c` outwards until `1e-6` of the largest,
+`n` always; a part whose sweep fails restarts from a coarse table, `_search`), `pdf` the splines of the same grids, `ppf` by `brentq`; `count_probabilities`.
 Backend `"integrate"` only. Cdf error <= 0.007 against Monte Carlo of the full statistic, 5-11 s.
 Coverage study (step 6,
 `examples/example_studentized_bootstrap_coverage.py`): Temme p-values for proposal 2 lower the
 coverage by 1-2 points (kinks), `"integrate"` does not; fixing the count costs 0.2-1.4 points.
+
+`outlier=` of both classes (`docs/outlier_studentized_plan.md`): one component per vector `r` of the
+outliers' resample counts, `_outlier_component(r)`, the engine on the other points with
+`given = n - s` and `psi(x_i) + sum_j r_j psi(x_j) / (n - s)`. `_parts` lists `(part, probability)`
+(`None` if the distribution is the plain marginal of `self.approx`), and `pdf`/`cdf`/`ppf` mix the
+normalized marginal grids; Huber's random count splits each component again. Studentized mean:
+0.07-0.18 plain, 0.001-0.02 split. Huber gains only with proposal 2 and a large `k` or a small
+sample; with `k=1.345` and n >= 20, or the MAD scale, leave it out. Tests:
+`tests/test_outlier_studentized.py`.
 
 ## Extended empirical saddle point
 

@@ -1447,7 +1447,12 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `examples/example_bootstrap_outlier.py`, see `docs/outlier_bootstrap_plan.md`. Open:
     - [x] several outliers: multinomial joint counts, one component per count vector:
           `from_bootstrap_outlier(x, outlier=[i, j])`, see `docs/several_outliers_plan.md`
-    - [ ] statistics other than the mean, e.g. Huber M-estimates given the outlier count
+    - [x] statistics other than the mean: `outlier=` of `StudentizedMeanSaddlePointApprox` (cdf
+          error 0.085 to 0.002 for the EMT6 data) and `StudentizedHuberSaddlePointApprox` (0.068
+          to 0.002 with proposal 2 and `k = 2.5`; no gain with `k = 1.345` and n >= 20). Huber
+          with a fixed scale, not studentized, does not need it. See
+          `docs/outlier_studentized_plan.md`. Open: densities in separate pieces in the nuisance
+          (copper data, proposal 2, `k = 2.5`), of which `"integrate"` finds one
   - [ ] studentized bootstrap distributions (chapter 6; Daniels and Young 1991; Kuonen 2001,
         Statistics and Computing; Davison and Hinkley 1997, section 9.5): the bootstrap
         distribution of `(t* - t) / v*^(1/2)` for the mean and for (studentized) Huber M-estimates,

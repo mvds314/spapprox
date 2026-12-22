@@ -68,4 +68,5 @@ all counts and atoms, the batched path against the components' own, input checks
 ## Out of scope
 
 - Finding the outliers automatically.
-- Statistics other than the mean, e.g., Huber M-estimates given the outlier counts.
+- Statistics other than the mean, e.g., Huber M-estimates given the outlier counts. Done, see
+  `docs/outlier_studentized_plan.md`.

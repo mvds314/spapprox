@@ -20,6 +20,7 @@ from ..cgfs import (
     poisson,
 )
 from ..util import PandasWrapper
+from .base import _outlier_counts, _outlier_indices
 from .multivariate import BivariateSaddlePointApprox
 from .univariate import UnivariateSaddlePointApprox
 
@@ -924,16 +925,32 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         return (H + H.T) / 2
 
     @property
-    def _tau_scale(self):
-        """Standard deviations of the normal approximation at the observed estimate."""
-        if not hasattr(self, "_tau_scale_cache"):
+    def _tau_hessian(self):
+        """The Hessian of the exponent at the observed estimate."""
+        if not hasattr(self, "_tau_hessian_cache"):
             tau = self.tau_hat
             p = len(tau)
             H = self._gradient_jacobian(tau, np.arange(p), 1e-5 * np.maximum(1.0, np.abs(tau)))
             if H is None:
                 raise ValueError("The density is not defined around the observed estimate")
-            self._tau_scale_cache = np.sqrt(np.diag(np.linalg.inv(H)))
+            self._tau_hessian_cache = H
+        return self._tau_hessian_cache
+
+    @property
+    def _tau_scale(self):
+        """Standard deviations of the normal approximation at the observed estimate."""
+        if not hasattr(self, "_tau_scale_cache"):
+            self._tau_scale_cache = np.sqrt(np.diag(np.linalg.inv(self._tau_hessian)))
         return self._tau_scale_cache
+
+    def _ridge_slope(self, j):
+        r"""
+        For :math:`p=2`, the slope in :math:`\tau_j` of the value of the other component at which
+        the density is largest, in the normal approximation at the observed estimate.
+        """
+        H = self._tau_hessian
+        slope = -H[1 - j, j] / H[1 - j, 1 - j]
+        return float(slope) if np.isfinite(slope) else 0.0
 
     def _minimize_exponent(self, j, tau_j, start):
         r"""
@@ -1131,8 +1148,8 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         at ``tau_j``, outwards from ``center`` in steps of ``h`` that grow in the tails, until
         the density drops below ``rtol`` times its maximum. ``start(b)`` gives the starting
         values of the saddle points. If the density turns out to be narrow compared with ``h``,
-        or its maximum to lie far from ``center``, it starts again with a better step and
-        center.
+        or its maximum to lie far from ``center``, or ``center`` outside the support, it starts
+        again with a better step and center.
 
         ``exponent`` is about that at the maximum; the density is taken to be zero where the
         exponent is more than 100 larger.
@@ -1145,7 +1162,7 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         lo, hi = (-np.inf, np.inf) if self.bracket is None else self.bracket[k]
         u = self._row_offsets()
         for _ in range(10):
-            parts, top, sides = [], 0.0, [1, -1]
+            parts, top, sides, outside = [], 0.0, [1, -1], None
             for first in range(0, len(u), chunk):
                 # Both sides in one batch, the center only once
                 b = [center + side * h * u[max(first, side < 0) : first + chunk] for side in sides]
@@ -1156,6 +1173,9 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 taus = np.empty((len(flat), 2))
                 taus[:, j], taus[:, k] = tau_j, flat
                 f, E, s = self._pdf_batch(taus, start(flat), exponent + 100)
+                if first == 0 and flat[0] == center and not f[0] > 0 and np.any(f > 0):
+                    outside = float(flat[np.argmax(f)])
+                    break
                 split, more = len(b[0]), []
                 for side, sl in zip(sides, (slice(0, split), slice(split, None))):
                     fs = f[sl]
@@ -1168,6 +1188,10 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 sides = more
                 if not sides:
                     break
+            if outside is not None:
+                # The center lies outside the support: start again from the largest value
+                center = outside
+                continue
             if not parts:
                 return None
             b, f, E, s = (np.concatenate(v) for v in zip(*parts))
@@ -1184,6 +1208,8 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             if h <= sd / 5 and abs(mode - center) <= 15 * h:
                 break
             center, h = mode, min(h / 2, sd / 10) if h > sd / 5 else h
+        if not parts:
+            return None
         spline = CubicSpline(b, f).antiderivative()
         return float(spline(b[-1]) - spline(b[0])), mode, sd / 10, b, s, E[top]
 
@@ -1194,8 +1220,12 @@ class MultivariateEstimatingEquationSaddlePointApprox:
 
         Continues from the nearest value of :math:`\tau_j` computed before, the observed estimate
         at first, in steps of at most ``max_step`` standard deviations, or 5% of the distance to
-        the observed estimate: that row gives the center, the step and the starting values. It
-        uses no derivatives of the density, so kinks in :math:`\psi` do no harm.
+        the observed estimate: that row gives the center, the step and the starting values. The
+        center moves along with :math:`\tau_j`, by the slope between the last two rows, as the
+        density can be a narrow ridge: the studentized mean and the variance of a resample are
+        almost perfectly correlated given how often it holds an outlier. If that finds nothing,
+        the center stays. Kinks in :math:`\psi` do no harm, as no local derivatives of the
+        density enter the integral.
         """
         tau_hat = self.tau_hat
         if len(tau_hat) != 2:
@@ -1203,13 +1233,14 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         rows = self.__dict__.setdefault("_rows_cache", {}).setdefault(j, {})
         if not rows:
             dim = 2 if self.given is None else 3
-            rows[tau_hat[j]] = self._integrate_row(
+            row = self._integrate_row(
                 j,
                 tau_hat[j],
                 tau_hat[1 - j],
                 self._tau_scale[1 - j] / 10,
                 lambda b: np.tile(self._start(dim), (len(b), 1)),
             )
+            rows[tau_hat[j]] = None if row is None else (*row, self._ridge_slope(j))
         if tau_j not in rows:
             keys = np.array([t for t, row in rows.items() if row is not None])
             if not len(keys) or not np.isfinite(tau_j):
@@ -1220,13 +1251,22 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 step = max(max_step * self._tau_scale[j], 0.05 * abs(t - tau_hat[j]))
                 # Not a last step that only roundoff separates from tau_j
                 near = abs(tau_j - t) <= step * (1 + 1e-9)
-                t = tau_j if near else t + np.sign(tau_j - t) * step
-                _, center, h, b, s, E = row
+                t_old, t = t, tau_j if near else t + np.sign(tau_j - t) * step
+                _, center, h, b, s, E, slope = row
+                dt, row = t - t_old, None
+                for move in dict.fromkeys((slope * dt, 0.0)):
 
-                def start(b_new, b=b, s=s):
-                    return np.stack([np.interp(b_new, b, v) for v in s.T], axis=1)
+                    def start(b_new, b=b + move, s=s):
+                        return np.stack([np.interp(b_new, b, v) for v in s.T], axis=1)
 
-                row = rows[t] = self._integrate_row(j, t, center, h, start, E)
+                    row = self._integrate_row(j, t, center + move, h, start, E)
+                    if row is not None:
+                        # Over a tiny step, the rounding of the maximum dominates the slope
+                        if abs(dt) >= 0.1 * self._tau_scale[j]:
+                            slope = (row[1] - center) / dt
+                        row = (*row, slope)
+                        break
+                rows[t] = row
             rows[tau_j] = row
         return np.nan if rows[tau_j] is None else rows[tau_j][0]
 
@@ -1517,18 +1557,120 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             del self._last_s
 
 
+def _weighted_sum(values, r, axis=2):
+    """The sum of ``values`` over its axis ``-axis`` of outliers with weights ``r``, keeping
+    that axis."""
+    w = np.reshape(r, (-1,) + (1,) * (axis - 1))
+    return np.sum(w * values, axis=-axis, keepdims=True)
+
+
+def _component_outliers(component):
+    """The outlying values and their resample counts that a component fixes, empty without
+    outliers."""
+    return getattr(component, "_outliers", (np.empty(0), np.empty(0)))
+
+
 class _StudentizedSaddlePointApprox:
     r"""
     Shared interface of the studentized bootstrap approximations: the distribution of
     :math:`Z^*` is the marginal of the first component of ``self.approx``, a
-    :class:`MultivariateEstimatingEquationSaddlePointApprox`, and the bootstrap-t interval is
+    :class:`MultivariateEstimatingEquationSaddlePointApprox`, or a mixture of such marginals,
+    see :attr:`_parts`, and the bootstrap-t interval is
     :math:`[\hat\theta-\text{se}\,z^*_{1-\alpha/2},\hat\theta-\text{se}\,z^*_{\alpha/2}]`
     with ``estimate`` :math:`\hat\theta` and ``se`` as set by the subclass.
+
+    With outliers, there is one component for each vector :math:`r` of their resample counts.
+    Given :math:`r`, with :math:`s=\sum_jr_j`, the frequencies of the other points add up to
+    :math:`n-s`, so that the estimating equation :math:`\sum_if_i^*\psi(x_i;\tau)=0` becomes
+
+    .. math::
+        \sum_{i\notin J}f_i^*\Big\{\psi(x_i;\tau)
+        +\frac{1}{n-s}\sum_{j\in J}r_j\psi(x_j;\tau)\Big\}=0,
+        \qquad\sum_{i\notin J}f_i^*=n-s,
+
+    again a weighted estimating equation, see ``docs/outlier_studentized_plan.md``.
     """
 
     _backends = ("temme", "laplace", "integrate")
     _pdf_backend = "laplace"
     _cdf_backend = "temme"
+
+    def _set_outliers(self, outlier, tail_tol):
+        """Check ``outlier`` and ``tail_tol``, and list the resample counts of the outliers."""
+        if not 0 <= tail_tol < 1:
+            raise ValueError("tail_tol must lie in [0, 1)")
+        self.outlier, self.tail_tol = None, float(tail_tol)
+        if outlier is None:
+            return
+        self.outlier = _outlier_indices(outlier, self.n)
+        self._rest = np.delete(self.approx.x, self.outlier)
+        if len(np.unique(self._rest)) < 3:
+            raise ValueError("The points other than the outliers must hold three distinct values")
+        self._values, copies = np.unique(self.approx.x[self.outlier], return_counts=True)
+        counts, p = _outlier_counts(self.n, copies, tail_tol)
+        # Resamples of outliers only: the scale is zero or does not vary
+        keep = counts.sum(axis=1) < self.n
+        self._counts, self._counts_pmf = counts[keep], p[keep] / p[keep].sum()
+
+    def _outlier_component(self, r):
+        r"""
+        The approximation given the resample counts ``r`` of the outlying values. Its observed
+        estimate is that of the sample in which the values have the weights ``r`` and the other
+        points equal weights, their expected frequencies.
+        """
+        m = self.n - int(r.sum())
+        psi, dpsi, values, rest = self._psi, self._dpsi, self._values, self._rest
+        x = np.append(rest, values)
+        component = MultivariateEstimatingEquationSaddlePointApprox(
+            lambda x, tau: psi(x, tau) + _weighted_sum(psi(values, tau), r) / m,
+            rest,
+            self.approx.weights,
+            given=m,
+            dpsi=lambda x, tau: dpsi(x, tau) + _weighted_sum(dpsi(values, tau), r, 3) / m,
+            bracket=self.approx.bracket,
+            vectorized=True,
+        )
+        component._outliers = (values, r)
+        component._tau_hat_cache = self._weighted_estimate(
+            x, np.append(np.full(len(rest), m / len(rest)), r)
+        )
+        return component
+
+    def _split(self, component):
+        """The parts of a component, with probabilities that add up to one."""
+        return [(component, 1.0)]
+
+    @property
+    def _parts(self):
+        """The approximations whose marginals make up the mixture, and their probabilities, or
+        ``None`` if the distribution is the marginal of ``self.approx``."""
+        if self.outlier is None:
+            return None
+        if not hasattr(self, "_parts_cache"):
+            parts, lost = [], 0.0
+            for r, p in zip(self._counts, self._counts_pmf):
+                try:
+                    component = self._outlier_component(r)
+                    split = self._split(component)
+                    for part, _ in split:
+                        part._marginal_grid(0, "integrate")
+                except (ValueError, np.linalg.LinAlgError):
+                    lost += p
+                else:
+                    parts += [(part, p * w) for part, w in split]
+            if not parts:
+                raise ValueError("The density could not be evaluated for any outlier count")
+            if lost > max(1e-3, self.tail_tol):
+                warnings.warn(
+                    "The density could not be evaluated for outlier counts of total "
+                    f"probability {lost:.2g}, which are left out"
+                )
+            self._parts_cache = [(part, w / (1 - lost)) for part, w in parts]
+        return self._parts_cache
+
+    def _check_parts_backend(self, backend):
+        if backend not in (None, "integrate"):
+            raise ValueError('With outlier, the only backend is "integrate"')
 
     def pdf(self, z, backend=None):
         r"""
@@ -1539,11 +1681,23 @@ class _StudentizedSaddlePointApprox:
         z : array_like
         backend : {"laplace", "integrate"}, optional
             See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_pdf`. The
-            default depends on the class.
+            default depends on the class; with ``outlier`` it is ``"integrate"``, the only one.
         """
-        backend = self._pdf_backend if backend is None else backend
-        self.approx._check_backend(backend, ("laplace", "integrate"))
-        return self.approx.marginal_pdf(0, z, backend=backend)
+        if self._parts is None:
+            backend = self._pdf_backend if backend is None else backend
+            self.approx._check_backend(backend, ("laplace", "integrate"))
+            return self.approx.marginal_pdf(0, z, backend=backend)
+        self._check_parts_backend(backend)
+        t = np.asarray(z, dtype=float)
+        y = 0.0
+        for part, w in self._parts:
+            # The spline that the cdf integrates, so that the two agree
+            ax, f, mass, _ = part._marginal_grid(0, "integrate")
+            inside = (t >= ax[0]) & (t <= ax[-1])
+            f = np.where(inside, CubicSpline(ax, f)(np.clip(t, ax[0], ax[-1])), 0.0)
+            y = y + w / mass * f
+        y = np.maximum(y, 0.0)
+        return float(y) if np.ndim(y) == 0 else y
 
     def cdf(self, z, backend=None):
         r"""
@@ -1554,19 +1708,43 @@ class _StudentizedSaddlePointApprox:
         z : array_like
         backend : {"temme", "laplace", "integrate"}, optional
             See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_cdf`. The
-            default depends on the class.
+            default depends on the class; with ``outlier`` it is ``"integrate"``, the only one.
         """
-        backend = self._cdf_backend if backend is None else backend
-        self.approx._check_backend(backend, self._backends)
-        return self.approx.marginal_cdf(0, z, backend=backend)
+        if self._parts is None:
+            backend = self._cdf_backend if backend is None else backend
+            self.approx._check_backend(backend, self._backends)
+            return self.approx.marginal_cdf(0, z, backend=backend)
+        self._check_parts_backend(backend)
+        t = np.asarray(z, dtype=float)
+        y = 0.0
+        for part, w in self._parts:
+            ax, _, _, F = part._marginal_grid(0, "integrate")
+            y = y + w * np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
+        y = np.clip(y, 0.0, 1.0)
+        return float(y) if np.ndim(y) == 0 else y
 
     def ppf(self, q, backend=None):
         r"""
         Quantiles of :math:`Z^*`, the inverse of :meth:`cdf`, with the same ``backend``.
         """
-        backend = self._cdf_backend if backend is None else backend
-        self.approx._check_backend(backend, self._backends)
-        return self.approx.marginal_ppf(0, q, backend=backend)
+        if self._parts is None:
+            backend = self._cdf_backend if backend is None else backend
+            self.approx._check_backend(backend, self._backends)
+            return self.approx.marginal_ppf(0, q, backend=backend)
+        self._check_parts_backend(backend)
+        q = np.asarray(q, dtype=float)
+        if np.any((q < 0) | (q > 1)):
+            raise ValueError("q must lie in [0, 1]")
+        ends = [part._marginal_grid(0, "integrate")[0] for part, _ in self._parts]
+        lo, hi = min(ax[0] for ax in ends), max(ax[-1] for ax in ends)
+
+        def invert(v):
+            if v in (0.0, 1.0):
+                return lo if v == 0 else hi
+            return spo.brentq(lambda t: self.cdf(t) - v, lo, hi, xtol=1e-10)
+
+        y = np.array([invert(v) for v in q.ravel()]).reshape(q.shape)
+        return float(y) if y.ndim == 0 else y
 
     def interval(self, confidence=0.95, backend=None):
         r"""
@@ -1625,9 +1803,25 @@ class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
     ----------
     x : array_like
         The sample, one-dimensional, with at least two distinct values.
+    outlier : int or sequence of int, optional
+        The index of an outlier, or the indices of several, which leave at least three distinct
+        values among the other points. The distribution is then a mixture over the number of
+        times each outlier is resampled, as in
+        :meth:`MixtureSaddlePointApprox.from_bootstrap_outlier`, and the only backend is
+        ``"integrate"``. Default: no outliers.
+    tail_tol : float, optional
+        With ``outlier``, leave out the least likely resample counts, of total probability below
+        ``tail_tol``. Default ``1e-4``, about seven components for one outlier, of about one
+        second each; the number grows fast with the number of distinct outliers.
 
     Notes
     -----
+    With an outlier in the sample, pass ``outlier``: the variance of a resample depends mostly on
+    how often it holds the outlier, and one approximation for all counts misses the bootstrap
+    distribution. For Kuonen's EMT6 data (n = 20, one outlier) the cdf errs by 0.14 (Temme) and
+    0.085 (``"integrate"``) against a Monte Carlo bootstrap, and by 0.002 with ``outlier``. See
+    ``docs/outlier_studentized_plan.md`` and ``examples/example_outlier_studentized.py``.
+
     The saddle point approximation smooths the discrete bootstrap distribution, and is less
     accurate if the sample contains an outlier or ties, see [1], Section 6. Compared with
     Monte Carlo bootstraps of Davison and Hinkley's data, the Temme cdf errs by at most 0.007,
@@ -1644,7 +1838,7 @@ class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
     [3] Davison and Hinkley (1997) - Bootstrap methods and their application, Section 9.5.3
     """
 
-    def __init__(self, x):
+    def __init__(self, x, outlier=None, tail_tol=1e-4):
         x = np.asarray(x, dtype=float)
         if x.ndim != 1 or len(x) < 2:
             raise ValueError("x must be a one-dimensional sample of at least two values")
@@ -1666,6 +1860,14 @@ class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
             tau_hat=[0.0, self.s**2],
             vectorized=True,
         )
+        self._set_outliers(outlier, tail_tol)
+
+    @staticmethod
+    def _weighted_estimate(x, w):
+        """``(z, v)`` of the sample ``x``, centred at the observed mean, with weights ``w``."""
+        mean = np.average(x, weights=w)
+        v = np.average((x - mean) ** 2, weights=w)
+        return np.array([mean / np.sqrt(v), v])
 
     @staticmethod
     def _psi(x, tau):
@@ -1742,9 +1944,20 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         Whether the count within :math:`k` is random (default), as in the bootstrap, or fixed at
         its observed value. With ``"random"`` the only backend is ``"integrate"``; ``"fixed"``
         is five to ten times faster and also allows ``"temme"`` and ``"laplace"``.
+    outlier, tail_tol : optional
+        Split the distribution by the number of times each outlier is resampled, see
+        :class:`StudentizedMeanSaddlePointApprox`. The only backend is then ``"integrate"``, and
+        it takes about five times as long. The scale ``"mad"`` stays that of the sample.
 
     Notes
     -----
+    With the default ``k`` and twenty observations or more, ``outlier`` is not needed:
+    :math:`\psi_k` bounds the influence of the outlier, and the error, below 0.01, does not
+    drop. It helps with proposal 2 for small samples and for a large ``k``, where the outlier can
+    come within :math:`k\sigma`. With a fixed scale it does not, and it can do harm in a small
+    sample. For the EMT6 data and ``k=2.5`` the error falls from 0.068 to
+    0.002, see ``docs/outlier_studentized_plan.md``.
+
     With ``count="fixed"``, the approximation targets :math:`Z^*` with the count fixed, which
     differs from the full bootstrap :math:`Z^*` by the variation of the count. In Kuonen's data
     sets (EMT6, copper, Michelson) the saddle point cdf errs by at most 0.011 against Monte
@@ -1776,7 +1989,9 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     _cdf_backend = "integrate"
     _count_rtol = 1e-6
 
-    def __init__(self, x, k=1.345, scale="proposal2", count="random"):
+    def __init__(
+        self, x, k=1.345, scale="proposal2", count="random", outlier=None, tail_tol=1e-4
+    ):
         x = np.asarray(x, dtype=float)
         if x.ndim != 1 or len(x) < 3:
             raise ValueError("x must be a one-dimensional sample of at least three values")
@@ -1823,6 +2038,21 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
             tau_hat=[0.0, self.sigma if self.proposal2 else self.A],
             vectorized=True,
         )
+        self._set_outliers(outlier, tail_tol)
+
+    def _weighted_estimate(self, x, w):
+        """``z``, for the observed count, and the nuisance statistic of the sample ``x`` with
+        weights ``w``."""
+        k, sigma = self.k, self.sigma
+        if self.proposal2:
+            theta, sigma = self._estimate_proposal2(x, k, self.gamma, w=w, start=(self.theta, sigma))
+            A, nuisance = self.gamma, sigma
+        else:
+            f = lambda t: np.sum(w * np.clip((x - t) / sigma, -k, k))  # noqa: E731
+            theta = spo.brentq(f, x.min(), x.max(), xtol=1e-14 * np.ptp(x))
+            A = nuisance = np.average(np.clip((x - theta) / sigma, -k, k) ** 2, weights=w)
+        z = (theta - self.theta) / sigma * self.c * np.sqrt(self.n / A)
+        return np.array([z, nuisance])
 
     @staticmethod
     def _estimate_location(x, k, sigma, tol=1e-12, max_iter=1000):
@@ -1840,23 +2070,27 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         raise RuntimeError("Huber's location estimate did not converge")
 
     @staticmethod
-    def _estimate_proposal2(x, k, gamma, tol=1e-12, max_iter=10000):
+    def _estimate_proposal2(x, k, gamma, tol=1e-12, max_iter=10000, w=None, start=None):
         """Huber's proposal 2, by his iterations (Huber, 1981, Section 6.7), from the median
-        and the MAD."""
-        theta = float(np.median(x))
-        sigma = float(np.median(np.abs(x - theta)) / sps.norm.ppf(0.75))
+        and the MAD, or from ``start``. With weights ``w`` of the observations if given."""
+        w = np.ones(len(x)) if w is None else w
+        if start is None:
+            theta = float(np.median(x))
+            sigma = float(np.median(np.abs(x - theta)) / sps.norm.ppf(0.75))
+        else:
+            theta, sigma = start
         if not sigma > 0:
             sigma = float(x.std())
         if not sigma > 0:
             raise ValueError("x must contain at least two distinct values")
         for _ in range(max_iter):
             e = (x - theta) / sigma
-            new_sigma = sigma * np.sqrt(np.mean(np.clip(e, -k, k) ** 2) / gamma)
+            new_sigma = sigma * np.sqrt(np.average(np.clip(e, -k, k) ** 2, weights=w) / gamma)
             e = (x - theta) / new_sigma
-            count = np.sum(np.abs(e) < k)
+            count = np.sum(w * (np.abs(e) < k))
             if count == 0:
                 raise ValueError("No observation lies within k scale units of the estimate")
-            step = new_sigma * np.sum(np.clip(e, -k, k)) / count
+            step = new_sigma * np.sum(w * np.clip(e, -k, k)) / count
             theta += step
             done = abs(step) < tol * new_sigma and abs(new_sigma - sigma) < tol * sigma
             sigma = new_sigma
@@ -1896,59 +2130,20 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         d[..., 1, 1] = 2 * p * dp * de_dn - (0.0 if self.proposal2 else 1.0)
         return d
 
-    def _check_random_backend(self, backend):
-        if backend not in (None, "integrate"):
-            raise ValueError(
-                'With count="random", the only backend is "integrate"; for "temme" or "laplace", '
-                'pass count="fixed"'
-            )
-
-    def pdf(self, z, backend=None):
+    def _check_parts_backend(self, backend):
         if self.count == "fixed":
-            return super().pdf(z, backend=backend)
-        self._check_random_backend(backend)
-        parts, total = self._count_parts
-        t = np.asarray(z, dtype=float)
-        y = 0.0
-        for part in parts:
-            # The spline that the cdf integrates, so that the two agree
-            ax, f, _, _ = part._marginal_grid(0, "integrate")
-            inside = (t >= ax[0]) & (t <= ax[-1])
-            y = y + np.where(inside, CubicSpline(ax, f)(np.clip(t, ax[0], ax[-1])), 0.0)
-        y = np.maximum(y / total, 0.0)
-        return float(y) if np.ndim(y) == 0 else y
+            super()._check_parts_backend(backend)
+        elif backend not in (None, "integrate"):
+            hint = "" if self.outlier else '; for "temme" or "laplace", pass count="fixed"'
+            raise ValueError(f'With count="random", the only backend is "integrate"{hint}')
 
-    def cdf(self, z, backend=None):
-        if self.count == "fixed":
-            return super().cdf(z, backend=backend)
-        self._check_random_backend(backend)
-        parts, total = self._count_parts
-        t = np.asarray(z, dtype=float)
-        y = 0.0
-        for part in parts:
-            ax, _, mass, F = part._marginal_grid(0, "integrate")
-            y = y + mass * np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
-        y = np.clip(y / total, 0.0, 1.0)
-        return float(y) if np.ndim(y) == 0 else y
-
-    def ppf(self, q, backend=None):
-        if self.count == "fixed":
-            return super().ppf(q, backend=backend)
-        self._check_random_backend(backend)
-        q = np.asarray(q, dtype=float)
-        if np.any((q < 0) | (q > 1)):
-            raise ValueError("q must lie in [0, 1]")
-        parts, _ = self._count_parts
-        lo = min(part._marginal_grid(0, "integrate")[0][0] for part in parts)
-        hi = max(part._marginal_grid(0, "integrate")[0][-1] for part in parts)
-
-        def invert(v):
-            if v in (0.0, 1.0):
-                return lo if v == 0 else hi
-            return spo.brentq(lambda t: self.cdf(t) - v, lo, hi, xtol=1e-10)
-
-        y = np.array([invert(v) for v in q.ravel()]).reshape(q.shape)
-        return float(y) if y.ndim == 0 else y
+    @property
+    def _parts(self):
+        if self.count == "fixed" or self.outlier is not None:
+            return super()._parts
+        if not hasattr(self, "_parts_cache"):
+            self._parts_cache = self._split(self.approx)
+        return self._parts_cache
 
     @property
     def count_probabilities(self):
@@ -1958,45 +2153,56 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         """
         if self.count == "fixed":
             raise ValueError('The count is random only with count="random"')
-        parts, total = self._count_parts
-        return {part.m: part._marginal_grid(0, "integrate")[2] / total for part in parts}
+        p = {}
+        for part, w in self._parts:
+            p[part.m] = p.get(part.m, 0.0) + w
+        return dict(sorted(p.items()))
 
-    @property
-    def _count_parts(self):
+    def _split(self, component):
         r"""
-        The parts :class:`_HuberCountPart` of the counts with non-negligible mass, and their
-        total mass. Starts at the observed count and moves outwards in both directions until a
-        part's mass falls below ``_count_rtol`` times the largest; the count :math:`n` is always
-        included, as all draws inside can be likely while :math:`n-1` is not.
+        With ``count="random"``, the parts :class:`_HuberCountPart` of the counts with
+        non-negligible mass, and their probabilities. Starts at the observed count and moves
+        outwards in both directions until a part's mass falls below ``_count_rtol`` times the
+        largest; the count with all draws inside, or all but those of the outliers, is always
+        included, as it can be likely while one less is not.
         """
-        if not hasattr(self, "_count_parts_cache"):
-            masses = {}
+        if self.count == "fixed":
+            return super()._split(component)
+        masses = {}
 
-            def mass(m):
-                if m not in masses:
+        def mass(m):
+            if m not in masses:
+                masses[m] = (None, 0.0)
+                for search in (False, True):
                     try:
-                        part = _HuberCountPart(self, m)
+                        part = _HuberCountPart(self, m, component, search)
                         masses[m] = (part, part._marginal_grid(0, "integrate")[2])
-                    except ValueError:
-                        masses[m] = (None, 0.0)
-                return masses[m][1]
-
-            m0 = int(round(self.c * self.n))
-            mass(m0)
-            mass(self.n)
-            for direction in (1, -1):
-                m = m0 + direction
-                while 1 <= m < self.n:
-                    top = max(v for _, v in masses.values())
-                    if mass(m) < self._count_rtol * top:
                         break
-                    m += direction
-            parts = [p for m, (p, v) in sorted(masses.items()) if v > 0]
-            total = sum(v for _, v in masses.values())
-            if not total > 0:
-                raise ValueError("The density with a random count could not be evaluated")
-            self._count_parts_cache = (parts, float(total))
-        return self._count_parts_cache
+                    except ValueError:
+                        continue
+            return masses[m][1]
+
+        # The expected frequencies of the resample, whose estimate is component.tau_hat
+        values, r = _component_outliers(component)
+        inside = np.abs(self._residuals(component.x, component.tau_hat)) < self.k
+        inside_J = np.abs(self._residuals(values, component.tau_hat)) < self.k
+        m0 = int(np.clip(round(component.given * inside.mean() + inside_J @ r), 1, self.n))
+        mass(m0)
+        mass(self.n)
+        if component.given < self.n:
+            mass(int(component.given))
+        # An outlier drawn r times changes the count by r when it crosses k, which leaves gaps
+        gap = int(np.max(r, initial=1))
+        for direction in (1, -1):
+            m, empty = m0 + direction, 0
+            while 1 <= m < self.n and empty < gap:
+                top = max(v for _, v in masses.values())
+                empty = empty + 1 if mass(m) <= self._count_rtol * top else 0
+                m += direction
+        total = float(sum(v for _, v in masses.values()))
+        if not total > 0:
+            raise ValueError("The density with a random count could not be evaluated")
+        return [(p, v / total) for m, (p, v) in sorted(masses.items()) if v > 0]
 
 
 class _HuberCountPart(MultivariateEstimatingEquationSaddlePointApprox):
@@ -2014,6 +2220,12 @@ class _HuberCountPart(MultivariateEstimatingEquationSaddlePointApprox):
     observations outside have weight zero, with probability :math:`P(W=0)^{n-n_{\text{in}}}`, and
     the density is the three-dimensional one over the observations inside.
 
+    ``component`` is the fixed-count approximation: that of the sample, or that given the
+    resample counts :math:`r` of outliers. With the latter, the sums run over the other points,
+    whose frequencies add up to ``given``, the terms of the outliers are added as in
+    :class:`_StudentizedSaddlePointApprox`, and the other points hold
+    :math:`m-\sum_jr_j1\{|e_j|<k\}` of the count.
+
     The scales are those of the fixed-count approximation, which give the steps of the marginal
     grid. The grid starts at :math:`z=0` and the mode of the part in the nuisance there, which
     can lie far from the observed value: with few observations inside, :math:`A` is large.
@@ -2022,19 +2234,22 @@ class _HuberCountPart(MultivariateEstimatingEquationSaddlePointApprox):
     # log P(W = 0) of the Poisson(1) weights of the bootstrap
     _log_p0 = -1.0
 
-    def __init__(self, huber, m):
-        fixed = huber.approx
+    def __init__(self, huber, m, component, search=False):
         super().__init__(
-            huber._psi,
-            huber.x,
-            fixed.weights,
-            given=fixed.given,
-            bracket=fixed.bracket,
+            component.psi,
+            component.x,
+            component.weights,
+            given=component.given,
+            bracket=component.bracket,
             vectorized=True,
         )
-        self.huber, self.m = huber, int(m)
-        self._tau_scale_cache = fixed._tau_scale
-        self._tau_hat_cache = self._mode(fixed.tau_hat)
+        self.huber, self.m, self._outliers = huber, int(m), _component_outliers(component)
+        self._tau_scale_cache = component._tau_scale
+        self._tau_hessian_cache = component._tau_hessian
+        # The same estimate and standard deviation, but the count m
+        z, nuisance = component.tau_hat
+        start = np.array([z * m / (huber.n * huber.c), nuisance])
+        self._tau_hat_cache = self._search(start) if search else self._mode(start)
 
     def _mode(self, tau_hat, width=10.0, num=201):
         r"""
@@ -2042,19 +2257,46 @@ class _HuberCountPart(MultivariateEstimatingEquationSaddlePointApprox):
         largest, on ``num`` points within ``width`` standard deviations of the observed value.
         Raises ``ValueError`` if the density is zero there.
         """
-        scale = self._tau_scale_cache[1]
-        lo, hi = self.bracket[1]
-        v = np.linspace(tau_hat[1] - width * scale, tau_hat[1] + width * scale, num)
-        v = v[(v > lo) & (v < hi)]
-        taus = np.stack([np.full_like(v, tau_hat[0]), v], axis=1)
-        f, _, _ = self._pdf_batch(taus, np.tile(self._start(4), (len(v), 1)))
+        f, v = self._table(tau_hat, np.zeros(1), width, num)
         if not np.any(f > 0):
             raise ValueError(f"The density of the count {self.m} is zero at z = {tau_hat[0]}")
         return np.array([tau_hat[0], v[np.argmax(f)]])
 
+    def _table(self, tau_hat, steps, width=10.0, num=201):
+        """The density at ``steps`` standard deviations of :math:`z` from ``tau_hat`` (rows) and
+        ``num`` points of the nuisance within ``width``, and those points."""
+        sd, scale = self._tau_scale_cache
+        lo, hi = self.bracket[1]
+        v = np.linspace(tau_hat[1] - width * scale, tau_hat[1] + width * scale, num)
+        v = v[(v > lo) & (v < hi)]
+        taus = np.stack(np.meshgrid(tau_hat[0] + sd * steps, v, indexing="ij"), axis=-1)
+        taus = taus.reshape(-1, 2)
+        f, _, _ = self._pdf_batch(taus, np.tile(self._start(4), (len(taus), 1)))
+        return f.reshape(len(steps), len(v)), v
+
+    def _search(self, tau_hat):
+        r"""
+        The start if the sweep from :meth:`_mode` fails, because the density is zero there or
+        ends within a step: the median of :math:`z` in a coarse table of the density, and the
+        nuisance where the density is largest. The step in :math:`z` becomes at most a quarter
+        of the standard deviation in the table.
+        """
+        sd, scale = self._tau_scale_cache
+        steps = np.arange(-40, 41) / 8
+        f, v = self._table(tau_hat, steps)
+        mass = f.sum(axis=1)
+        if not np.any(mass > 0):
+            raise ValueError(f"The density of the count {self.m} is zero near z = {tau_hat[0]}")
+        mass /= mass.sum()
+        i = int(np.searchsorted(np.cumsum(mass), 0.5))
+        spread = np.sqrt(mass @ (steps - mass @ steps) ** 2)
+        self._tau_scale_cache = np.array([sd * np.clip(spread, 0.1, 1.0), scale])
+        return np.array([tau_hat[0] + sd * steps[i], v[np.argmax(f[i])]])
+
     def _pdf_batch(self, taus, s, max_exponent=750.0):
-        h, m, n = self.huber, self.m, self.n
-        c = m / n
+        h, m, n, draws = self.huber, self.m, self.n, self.given
+        c = m / h.n
+        values, r = self._outliers
         K, dK, d2K = self._weight_fns
         exponent_T, logP_T = self._marginal_terms
         size = len(taus)
@@ -2069,11 +2311,19 @@ class _HuberCountPart(MultivariateEstimatingEquationSaddlePointApprox):
             A = h.gamma if h.proposal2 else taus[:, 1:]
             design = np.stack([np.ones_like(p), p, p**2 - A, inside - c], axis=-1)
             d = h._dpsi(self.x, taus, c)
+            m_rest = np.full(size, float(m))  # the draws inside that are not outliers
+            if len(r):
+                e = h._residuals(values, taus, c)
+                inside_J, p = (np.abs(e) < h.k).astype(float), np.clip(e, -h.k, h.k)
+                m_rest -= inside_J @ r
+                terms = np.stack([np.zeros_like(p), p, p**2 - A, inside_J - c], axis=-1)
+                design = design + _weighted_sum(terms, r) / draws
+                d = d + _weighted_sum(h._dpsi(values, taus, c), r, 3) / draws
             for edge in (False, True):
                 if edge:
-                    rows = (n_in > 0) & (m == n)
+                    rows = (n_in > 0) & (m_rest == draws)
                 else:
-                    rows = (n_in > 0) & (n_in < n) & (m < n)
+                    rows = (n_in > 0) & (n_in < n) & (m_rest > 0) & (m_rest < draws)
                 if not rows.any():
                     continue
                 if edge:

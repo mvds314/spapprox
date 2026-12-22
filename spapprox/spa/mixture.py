@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
-from scipy.special import gammaln
 
 from ..cgf_base import _compound, _count_cells, _count_p0
 from ..cgfs import (
@@ -32,6 +31,8 @@ from .base import (
     _check_tilted_mean,
     _contributions_output,
     _lugannani_rice,
+    _outlier_counts,
+    _outlier_indices,
     _parse_delta,
     _saddle_point_offset,
 )
@@ -237,17 +238,7 @@ class MixtureSaddlePointApprox:
         if outlier is None:
             J = [int(np.argmax(np.abs(x - np.median(x))))]
         else:
-            J = [outlier] if np.ndim(outlier) == 0 else list(outlier)
-            if not J:
-                raise ValueError("outlier should name at least one point")
-            for j in J:
-                if isinstance(j, (bool, np.bool_)) or not isinstance(j, (int, np.integer)):
-                    raise ValueError("outlier should be an integer index, or a list of them")
-                if not -n <= j < n:
-                    raise ValueError(f"outlier index {j} out of range for {n} points")
-            J = [int(j) % n for j in J]
-            if len(set(J)) != len(J):
-                raise ValueError("An outlier is named twice")
+            J = _outlier_indices(outlier, n)
         if not 0 <= tail_tol < 1:
             raise ValueError("tail_tol should be in [0, 1)")
         rest = np.delete(x, J)
@@ -1355,37 +1346,6 @@ class _ShiftedSaddlePointApprox(UnivariateSaddlePointApprox):
     @property
     def _pdf_normalization_order2(self):
         return self._base._pdf_normalization_order2
-
-
-def _outlier_counts(n, copies, tail_tol):
-    r"""
-    The resample counts of :math:`k` distinct outlying values, of which the sample of size ``n``
-    holds ``copies`` each, and their multinomial probabilities: an integer array of shape
-    ``(R, k)`` and an array of shape ``(R,)``. The least likely counts, with a total probability
-    below ``tail_tol``, are left out, and the other probabilities scaled to sum to one.
-    """
-    k, p = len(copies), np.asarray(copies) / n
-    s = np.arange(n + 1)
-    tail = sps.binom.sf(s, n, p.sum())
-    s_max = n if tail_tol == 0 else int(np.argmax(tail < tail_tol))
-    # Stars and bars: every k counts with a sum of at most s_max
-    bars = np.array(list(itertools.combinations(range(s_max + k), k)), dtype=int)
-    counts = np.diff(bars, axis=1, prepend=-1) - 1
-    rest = n - counts.sum(axis=1)
-    pmf = np.exp(
-        gammaln(n + 1)
-        - gammaln(counts + 1).sum(axis=1)
-        - gammaln(rest + 1)
-        + counts @ np.log(p)
-        + rest * np.log1p(-p.sum())
-    )
-    if tail_tol > 0:
-        order = np.argsort(pmf)
-        dropped = np.cumsum(pmf[order]) < tail_tol - tail[s_max]
-        pmf[order[dropped]] = 0
-    keep = pmf > 0  # also drops the counts whose probability underflows
-    counts, pmf = counts[keep], pmf[keep]
-    return counts, pmf / pmf.sum()
 
 
 def _empirical_cumulants(x, t, chunk=4_000_000):

@@ -248,6 +248,11 @@ sb.interval(0.95)      # bootstrap-t interval for the mean
 `StudentizedHuberSaddlePointApprox(x, scale="proposal2")` does the same for Huber's M-estimate
 of location, with Huber's proposal 2, the MAD or a fixed scale (Kuonen, 2001, Section 6.4).
 
+If the sample holds an outlier, the studentized mean has a different distribution for each
+number of times it is resampled. Name it, `StudentizedMeanSaddlePointApprox(x, outlier=19)`, and
+the approximation is split by that number. Huber's M-estimate has the same option, but needs it
+only for proposal 2 with a small sample or a large `k`.
+
 ### Example scripts
 
 The [`examples`](https://github.com/mvds314/spapprox/tree/main/examples) folder contains
@@ -270,6 +275,7 @@ needs `statsmodels`.
 | [`example_bootstrap_regression.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_regression.py) | bootstrap of regression coefficients (vector estimating equation) |
 | [`example_studentized_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_bootstrap.py) | bootstrap distribution of the studentized mean and the bootstrap-t interval (Daniels and Young, 1991) |
 | [`example_studentized_huber.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_huber.py) | studentized Huber M-estimate (proposal 2) and its bootstrap-t interval, copper data |
+| [`example_outlier_studentized.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_outlier_studentized.py) | studentized mean and Huber M-estimate of a sample with an outlier, split by the number of times it is resampled, EMT6 data |
 | [`example_studentized_bootstrap_coverage.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_bootstrap_coverage.py) | coverage of saddle point and Monte Carlo bootstrap-t intervals for the mean and Huber's proposal 2 (Kuonen, 2001, Table 7.4) |
 | [`example_bootstrap_conditional.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional.py) | saddle point conditional bootstrap of a vector mean (Booth, Hall and Wood, 1992, Table 3) |
 | [`example_bootstrap_conditional_coverage.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_conditional_coverage.py) | coverage of Monte Carlo (pivotal, nonpivotal), saddle point and normal conditional intervals (Booth, Hall and Wood, 1992, Table 2) |
