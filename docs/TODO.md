@@ -1332,8 +1332,11 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         atoms included: `var_contributions`, `es_contributions`, see
         `docs/multivariate_mixture_contributions_plan.md`
   - [x] conditional distributions for `MultivariateMixtureSaddlePointApprox`:
-        `conditional_cdf`, `conditional_pdf`, `conditional_ppf`, see
-        `docs/multivariate_mixture_conditional_plan.md`
+        `conditional_cdf`, `conditional_pdf`, `conditional_ppf` (lattice with `delta`), and
+        `conditional_weights` for the probabilities of the parts, see
+        `docs/multivariate_mixture_conditional_plan.md`. Open: a faster normalization of the
+        conditional densities of compound sums; the conditional cdf given a lattice value at a
+        bound of its support (NaN now), e.g., the smallest possible loss of a line
   - [x] follow-ups: a more accurate finite-horizon ruin
         probability, especially with diffusion: a generalized Seal formula, `psi(u, t)` with
         `backend="Seal"` (default), within 1% at second order, see `docs/ruin_seal_plan.md`.

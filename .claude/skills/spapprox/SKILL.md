@@ -302,7 +302,8 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   `mean`, `cov`; `approx[i]` and `ldot(w)` give a `MixtureSaddlePointApprox`;
   `var_contributions` / `es_contributions(x or q, weights)` per coordinate, atoms included;
   `conditional_cdf` / `conditional_pdf` / `conditional_ppf(x, given={j: v}, i)` by Bayes' rule
-  over the parts (atoms and fixed coordinates win over densities).
+  over the parts (atoms and fixed coordinates win over densities), and `conditional_weights(given)`
+  for the probabilities of the parts, e.g. that a line had no claims.
 - `ExtendedEmpiricalSaddlePointApprox(x, gamma=None, rng=None, num_draws=4000)` -- density
   estimate from a sample `(n,)` or `(n, d)`, Fasiolo et al. (2018): the empirical cgf blended
   with a normal one by a weight that depends on the point, so it exists outside the data.

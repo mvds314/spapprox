@@ -142,7 +142,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   compound sum, with VaR and expected shortfall.
   `MultivariateMixtureSaddlePointApprox` does the same for random vectors: its `from_compound`
   splits off the years in which some lines of business have no claims and lose exactly zero,
-  with the joint cdf, the marginals and the total loss.
+  with the joint cdf, the marginals and the total loss, and the distribution of one line given the
+  loss of another, down to the probability that it had no claims.
   `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
   of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
   number of times the outlier is resampled, so the bumps of the distribution survive.
