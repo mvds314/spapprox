@@ -1708,9 +1708,9 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     version.
 
     The sum :math:`\sum_i\psi_k'(e_i)` counts the observations within :math:`k\sigma` of
-    :math:`\hat\theta`; it is a lattice variable. As Davison and Hinkley [2] (Example 9.20) and
-    Kuonen [1] (6.4.3) do for proposal 2, it is fixed at its observed value :math:`nc` in the
-    resamples, here for all three scales. With :math:`A=n^{-1}\sum_i\psi_k^2(e_i)` (:math:`A=
+    :math:`\hat\theta`; it is a lattice variable. With ``count="fixed"``, as Davison and
+    Hinkley [2] (Example 9.20) and Kuonen [1] (6.4.3) do for proposal 2, it is fixed at its
+    observed value :math:`nc` in the resamples, here for all three scales. With :math:`A=n^{-1}\sum_i\psi_k^2(e_i)` (:math:`A=
     \gamma` for proposal 2), :math:`Z^*=z` then means :math:`\hat\theta^*=\hat\theta+z\sigma^*
     \sqrt{A^*}/(c\sqrt n)`, and :math:`z` and a nuisance statistic solve two estimating
     equations in
@@ -1723,6 +1723,13 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
     fixed scale. Their joint density follows from
     :class:`MultivariateEstimatingEquationSaddlePointApprox`.
 
+    With ``count="random"``, the default, the count :math:`C^*=nc` of the resample varies, as
+    in the bootstrap itself. For each count :math:`m`, :math:`c=m/n` in the residuals and a third
+    equation :math:`\sum_if_i^*(1\{|e_i|<k\}-m/n)=0` fixes the count; its sum is an integer,
+    so its saddle point density is the probability of :math:`C^*=m`. The distribution of
+    :math:`Z^*` sums the parts over :math:`m`, see ``docs/huber_random_count_plan.md``.
+    :attr:`count_probabilities` gives the approximate distribution of the count.
+
     Parameters
     ----------
     x : array_like
@@ -1731,14 +1738,20 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         Huber's tuning constant, default 1.345.
     scale : {"proposal2", "mad"} or float, optional
         The scale, see above. Default ``"proposal2"``.
+    count : {"random", "fixed"}, optional
+        Whether the count within :math:`k` is random (default), as in the bootstrap, or fixed at
+        its observed value. With ``"random"`` the only backend is ``"integrate"``; ``"fixed"``
+        is five to ten times faster and also allows ``"temme"`` and ``"laplace"``.
 
     Notes
     -----
-    The approximation targets :math:`Z^*` with the count fixed, which differs from the full
-    bootstrap :math:`Z^*` by the variation of the count. In Kuonen's data sets (EMT6, copper,
-    Michelson) the saddle point cdf errs by at most 0.011 against Monte Carlo bootstraps of
-    the statistic with the count fixed, but the quantiles of the two statistics differ by up
-    to 20% in the tails.
+    With ``count="fixed"``, the approximation targets :math:`Z^*` with the count fixed, which
+    differs from the full bootstrap :math:`Z^*` by the variation of the count. In Kuonen's data
+    sets (EMT6, copper, Michelson) the saddle point cdf errs by at most 0.011 against Monte
+    Carlo bootstraps of the statistic with the count fixed, but the quantiles of the two
+    statistics differ by up to 20% in the tails. With ``count="random"``, the cdf errs by at
+    most 0.007 against Monte Carlo bootstraps of the full statistic, and the whole distribution
+    takes five to ten seconds, one part per count.
 
     Huber's :math:`\psi_k` has kinks, so the joint density jumps where an observation crosses
     :math:`|e_i|=k`. Laplace's method and Temme's approximation use local derivatives, which
@@ -1761,14 +1774,17 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
 
     _pdf_backend = "integrate"
     _cdf_backend = "integrate"
+    _count_rtol = 1e-6
 
-    def __init__(self, x, k=1.345, scale="proposal2"):
+    def __init__(self, x, k=1.345, scale="proposal2", count="random"):
         x = np.asarray(x, dtype=float)
         if x.ndim != 1 or len(x) < 3:
             raise ValueError("x must be a one-dimensional sample of at least three values")
         if not k > 0:
             raise ValueError("k must be positive")
-        self.x, self.n, self.k = x, len(x), float(k)
+        if count not in ("fixed", "random"):
+            raise ValueError('count must be "fixed" or "random"')
+        self.x, self.n, self.k, self.count = x, len(x), float(k), count
         self.proposal2 = isinstance(scale, str) and scale == "proposal2"
         self.gamma = float(
             2 * sps.norm.cdf(k) - 1 - 2 * k * sps.norm.pdf(k) + 2 * k**2 * sps.norm.sf(k)
@@ -1796,7 +1812,6 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
         self.A = self.gamma if self.proposal2 else float(np.mean(np.clip(e, -k, k) ** 2))
         self.estimate = self.theta
         self.se = self.sigma * np.sqrt(self.A) / (self.c * np.sqrt(self.n))
-        self._shift = np.sqrt(self.A) / (self.c * np.sqrt(self.n))
         nuisance = (0.0, np.inf) if self.proposal2 else (0.0, self.k**2)
         self.approx = MultivariateEstimatingEquationSaddlePointApprox(
             self._psi,
@@ -1849,30 +1864,242 @@ class StudentizedHuberSaddlePointApprox(_StudentizedSaddlePointApprox):
                 return theta, sigma
         raise RuntimeError("Huber's proposal 2 did not converge")
 
-    def _residuals(self, x, tau):
+    def _residuals(self, x, tau, c=None):
+        """The residuals :math:`e_i` at ``tau``, with the fraction ``c`` within :math:`k`,
+        by default the observed one."""
+        c = self.c if c is None else c
         z, nuisance = tau[..., :1], tau[..., 1:]
         if self.proposal2:
-            return (x - self.theta) / nuisance - z * self._shift
-        return (x - self.theta) / self.sigma - z * np.sqrt(nuisance) / (self.c * np.sqrt(self.n))
+            return (x - self.theta) / nuisance - z * np.sqrt(self.gamma) / (c * np.sqrt(self.n))
+        return (x - self.theta) / self.sigma - z * np.sqrt(nuisance) / (c * np.sqrt(self.n))
 
     def _psi(self, x, tau):
         p = np.clip(self._residuals(x, tau), -self.k, self.k)
         A = self.gamma if self.proposal2 else tau[..., 1:]
         return np.stack([p, p**2 - A], axis=-1)
 
-    def _dpsi(self, x, tau):
+    def _dpsi(self, x, tau, c=None):
+        c = self.c if c is None else c
         z, nuisance = tau[..., :1], tau[..., 1:]
-        e = self._residuals(x, tau)
+        e = self._residuals(x, tau, c)
         p, dp = np.clip(e, -self.k, self.k), (np.abs(e) < self.k).astype(float)
         if self.proposal2:
-            de_dz = np.full_like(e, -self._shift)
+            de_dz = np.full_like(e, -np.sqrt(self.gamma) / (c * np.sqrt(self.n)))
             de_dn = -(x - self.theta) / nuisance**2
         else:
-            de_dz = np.full_like(e, -np.sqrt(nuisance) / (self.c * np.sqrt(self.n)))
-            de_dn = -z / (2 * self.c * np.sqrt(self.n * nuisance))
+            de_dz = np.full_like(e, -np.sqrt(nuisance) / (c * np.sqrt(self.n)))
+            de_dn = -z / (2 * c * np.sqrt(self.n * nuisance))
         d = np.empty(e.shape + (2, 2))
         d[..., 0, 0] = dp * de_dz
         d[..., 0, 1] = dp * de_dn
         d[..., 1, 0] = 2 * p * dp * de_dz
         d[..., 1, 1] = 2 * p * dp * de_dn - (0.0 if self.proposal2 else 1.0)
         return d
+
+    def _check_random_backend(self, backend):
+        if backend not in (None, "integrate"):
+            raise ValueError(
+                'With count="random", the only backend is "integrate"; for "temme" or "laplace", '
+                'pass count="fixed"'
+            )
+
+    def pdf(self, z, backend=None):
+        if self.count == "fixed":
+            return super().pdf(z, backend=backend)
+        self._check_random_backend(backend)
+        parts, total = self._count_parts
+        t = np.asarray(z, dtype=float)
+        y = 0.0
+        for part in parts:
+            # The spline that the cdf integrates, so that the two agree
+            ax, f, _, _ = part._marginal_grid(0, "integrate")
+            inside = (t >= ax[0]) & (t <= ax[-1])
+            y = y + np.where(inside, CubicSpline(ax, f)(np.clip(t, ax[0], ax[-1])), 0.0)
+        y = np.maximum(y / total, 0.0)
+        return float(y) if np.ndim(y) == 0 else y
+
+    def cdf(self, z, backend=None):
+        if self.count == "fixed":
+            return super().cdf(z, backend=backend)
+        self._check_random_backend(backend)
+        parts, total = self._count_parts
+        t = np.asarray(z, dtype=float)
+        y = 0.0
+        for part in parts:
+            ax, _, mass, F = part._marginal_grid(0, "integrate")
+            y = y + mass * np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
+        y = np.clip(y / total, 0.0, 1.0)
+        return float(y) if np.ndim(y) == 0 else y
+
+    def ppf(self, q, backend=None):
+        if self.count == "fixed":
+            return super().ppf(q, backend=backend)
+        self._check_random_backend(backend)
+        q = np.asarray(q, dtype=float)
+        if np.any((q < 0) | (q > 1)):
+            raise ValueError("q must lie in [0, 1]")
+        parts, _ = self._count_parts
+        lo = min(part._marginal_grid(0, "integrate")[0][0] for part in parts)
+        hi = max(part._marginal_grid(0, "integrate")[0][-1] for part in parts)
+
+        def invert(v):
+            if v in (0.0, 1.0):
+                return lo if v == 0 else hi
+            return spo.brentq(lambda t: self.cdf(t) - v, lo, hi, xtol=1e-10)
+
+        y = np.array([invert(v) for v in q.ravel()]).reshape(q.shape)
+        return float(y) if y.ndim == 0 else y
+
+    @property
+    def count_probabilities(self):
+        r"""
+        With ``count="random"``, the approximate distribution of the count :math:`C^*` of the
+        resample, as a dict ``{m: P(C* = m)}`` over the counts with non-negligible mass.
+        """
+        if self.count == "fixed":
+            raise ValueError('The count is random only with count="random"')
+        parts, total = self._count_parts
+        return {part.m: part._marginal_grid(0, "integrate")[2] / total for part in parts}
+
+    @property
+    def _count_parts(self):
+        r"""
+        The parts :class:`_HuberCountPart` of the counts with non-negligible mass, and their
+        total mass. Starts at the observed count and moves outwards in both directions until a
+        part's mass falls below ``_count_rtol`` times the largest; the count :math:`n` is always
+        included, as all draws inside can be likely while :math:`n-1` is not.
+        """
+        if not hasattr(self, "_count_parts_cache"):
+            masses = {}
+
+            def mass(m):
+                if m not in masses:
+                    try:
+                        part = _HuberCountPart(self, m)
+                        masses[m] = (part, part._marginal_grid(0, "integrate")[2])
+                    except ValueError:
+                        masses[m] = (None, 0.0)
+                return masses[m][1]
+
+            m0 = int(round(self.c * self.n))
+            mass(m0)
+            mass(self.n)
+            for direction in (1, -1):
+                m = m0 + direction
+                while 1 <= m < self.n:
+                    top = max(v for _, v in masses.values())
+                    if mass(m) < self._count_rtol * top:
+                        break
+                    m += direction
+            parts = [p for m, (p, v) in sorted(masses.items()) if v > 0]
+            total = sum(v for _, v in masses.values())
+            if not total > 0:
+                raise ValueError("The density with a random count could not be evaluated")
+            self._count_parts_cache = (parts, float(total))
+        return self._count_parts_cache
+
+
+class _HuberCountPart(MultivariateEstimatingEquationSaddlePointApprox):
+    r"""
+    The part of :class:`StudentizedHuberSaddlePointApprox` with ``count="random"`` where the
+    count of the resample is :math:`C^*=m`: the joint density of :math:`(Z^*,\cdot)`, the
+    nuisance statistic, and probability of :math:`C^*=m`, see ``docs/huber_random_count_plan.md``.
+
+    With :math:`c=m/n` in the residuals, a third estimating equation
+    :math:`\sum_if_i^*(1\{|e_i|<k\}-c)=0` fixes the count. Its sum is an integer, a lattice
+    variable with span one as :math:`T=\sum_iW_i`, and its derivative in :math:`\tau` vanishes
+    almost everywhere, so the density is :math:`|\det J|` of the first two equations times the
+    four-dimensional saddle point density, at zero, of :math:`(T,S)` divided by that of
+    :math:`T`. For :math:`m=n` the target lies at the edge of the support: then exactly the
+    observations outside have weight zero, with probability :math:`P(W=0)^{n-n_{\text{in}}}`, and
+    the density is the three-dimensional one over the observations inside.
+
+    The scales are those of the fixed-count approximation, which give the steps of the marginal
+    grid. The grid starts at :math:`z=0` and the mode of the part in the nuisance there, which
+    can lie far from the observed value: with few observations inside, :math:`A` is large.
+    """
+
+    # log P(W = 0) of the Poisson(1) weights of the bootstrap
+    _log_p0 = -1.0
+
+    def __init__(self, huber, m):
+        fixed = huber.approx
+        super().__init__(
+            huber._psi,
+            huber.x,
+            fixed.weights,
+            given=fixed.given,
+            bracket=fixed.bracket,
+            vectorized=True,
+        )
+        self.huber, self.m = huber, int(m)
+        self._tau_scale_cache = fixed._tau_scale
+        self._tau_hat_cache = self._mode(fixed.tau_hat)
+
+    def _mode(self, tau_hat, width=10.0, num=201):
+        r"""
+        The start of the marginal grid: :math:`z=\hat z` and the nuisance where the density is
+        largest, on ``num`` points within ``width`` standard deviations of the observed value.
+        Raises ``ValueError`` if the density is zero there.
+        """
+        scale = self._tau_scale_cache[1]
+        lo, hi = self.bracket[1]
+        v = np.linspace(tau_hat[1] - width * scale, tau_hat[1] + width * scale, num)
+        v = v[(v > lo) & (v < hi)]
+        taus = np.stack([np.full_like(v, tau_hat[0]), v], axis=1)
+        f, _, _ = self._pdf_batch(taus, np.tile(self._start(4), (len(v), 1)))
+        if not np.any(f > 0):
+            raise ValueError(f"The density of the count {self.m} is zero at z = {tau_hat[0]}")
+        return np.array([tau_hat[0], v[np.argmax(f)]])
+
+    def _pdf_batch(self, taus, s, max_exponent=750.0):
+        h, m, n = self.huber, self.m, self.n
+        c = m / n
+        K, dK, d2K = self._weight_fns
+        exponent_T, logP_T = self._marginal_terms
+        size = len(taus)
+        f, E, s_out = np.zeros(size), np.full(size, np.nan), np.full((size, 4), np.nan)
+        if s.shape[1] < 4:
+            s = np.hstack([s, np.zeros((size, 4 - s.shape[1]))])
+        with np.errstate(all="ignore"):
+            e = h._residuals(self.x, taus, c)
+            inside = (np.abs(e) < h.k).astype(float)
+            n_in = inside.sum(axis=1)
+            p = np.clip(e, -h.k, h.k)
+            A = h.gamma if h.proposal2 else taus[:, 1:]
+            design = np.stack([np.ones_like(p), p, p**2 - A, inside - c], axis=-1)
+            d = h._dpsi(self.x, taus, c)
+            for edge in (False, True):
+                if edge:
+                    rows = (n_in > 0) & (m == n)
+                else:
+                    rows = (n_in > 0) & (n_in < n) & (m < n)
+                if not rows.any():
+                    continue
+                if edge:
+                    # Only the observations inside, the others have weight zero
+                    weight = inside[rows]
+                    Ad = design[rows][..., :3] * weight[..., None]
+                    log_factor = (n - n_in[rows]) * self._log_p0
+                else:
+                    weight = np.ones_like(p[rows])
+                    Ad = design[rows]
+                    log_factor = 0.0
+                dim = Ad.shape[2]
+                target = np.zeros(dim)
+                target[0] = self.given
+                sr = self._solve_batch(Ad, target, s[rows, :dim], floor=exponent_T - max_exponent)
+                a = (Ad @ sr[..., None])[..., 0]
+                H = (Ad * d2K(a)[..., None]).transpose(0, 2, 1) @ Ad
+                sign, logdet = np.linalg.slogdet(H)
+                exponent = exponent_T - (np.sum(K(a), axis=1) - sr @ target) - log_factor
+                logP = logP_T - (dim * np.log(2 * np.pi) + logdet) / 2
+                J = np.einsum("mi,mijk->mjk", dK(a) * weight, d[rows])
+                fr = np.abs(np.linalg.det(J)) * np.exp(logP - exponent)
+                ok = (sign > 0) & np.isfinite(fr) & (exponent <= max_exponent)
+                f[rows] = np.where(ok, fr, 0.0)
+                E[rows] = exponent
+                s_out[rows, :dim] = sr
+                if edge:
+                    s_out[rows, 3] = 0.0
+        return f, E, s_out
