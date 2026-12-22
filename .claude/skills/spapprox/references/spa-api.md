@@ -556,7 +556,19 @@ fails, and the default backend is `"integrate"` (Temme was off by 0.28 at a kink
 derivatives across the kinks or a rounded `psi_k` do not repair it, see the plan, step 7). Cdf error
 <= 0.012 against Monte Carlo with the count fixed; the full statistic differs by up to 20% in
 the tail quantiles. Raises if fewer than two observations lie within `k sigma`. Tests:
-`tests/test_studentized_huber.py`; plan Outcome, step 5. Coverage study (step 6,
+`tests/test_studentized_huber.py`; plan Outcome, step 5.
+
+`count="random"` (`docs/huber_random_count_plan.md`): for each count `m`, `c = m/n` in the
+residuals and a third equation `1{|e| < k} - m/n`, whose sum is an integer, so the 4-d saddle
+point density of `(T, S)` is a mass in the count. `_HuberCountPart(huber, m)`, a subclass of the
+engine, overrides `_pdf_batch` with that density (`|det J|` of the first two equations only);
+at `m = n` the outside observations get weight zero, factor `P(W=0)^(n - n_in) = e^-(n - n_in)`,
+3-d density over the inside ones. Each part starts its grid at its own mode in the nuisance
+(`_mode`: with few inside, `A` is large and the density is zero at the observed `A`). `cdf` sums
+`M_m F_m` over the counts in `_count_parts` (from `n c` outwards until `1e-6` of the largest,
+`n` always), `pdf` the splines of the same grids, `ppf` by `brentq`; `count_probabilities`.
+Backend `"integrate"` only. Cdf error <= 0.007 against Monte Carlo of the full statistic, 5-11 s.
+Coverage study (step 6,
 `examples/example_studentized_bootstrap_coverage.py`): Temme p-values for proposal 2 lower the
 coverage by 1-2 points (kinks), `"integrate"` does not; fixing the count costs 0.2-1.4 points.
 

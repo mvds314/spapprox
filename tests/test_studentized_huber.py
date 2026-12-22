@@ -43,19 +43,23 @@ def _huber(X, k, sigma=None, gamma=None, iters=None):
     return th, sg
 
 
-def _monte_carlo(h, B=100_000, seed=0):
-    """The bootstrap statistic that the approximation targets: the count fixed at nc."""
+def _monte_carlo(h, B=100_000, seed=0, full=False):
+    """The bootstrap statistic: with the count fixed at nc, which the approximation targets with
+    count="fixed", or with the count of the resample (``full``). With ``full``, also returns the
+    counts."""
     rng = np.random.default_rng(seed)
     X = h.x[rng.integers(0, h.n, (B, h.n))]
     if h.proposal2:
         th, sg = _huber(X, h.k, gamma=h.gamma)
-        A = h.gamma
     else:
         th, sg = _huber(X, h.k, sigma=h.sigma)
-        A = (np.clip((X - th[:, None]) / sg[:, None], -h.k, h.k) ** 2).mean(axis=1)
+    e = (X - th[:, None]) / sg[:, None]
+    A = h.gamma if h.proposal2 else (np.clip(e, -h.k, h.k) ** 2).mean(axis=1)
+    c = (np.abs(e) < h.k).mean(axis=1) if full else h.c
     with np.errstate(divide="ignore", invalid="ignore"):
-        Z = (th - h.theta) / sg * h.c * np.sqrt(h.n) / np.sqrt(A)
-    return Z[np.isfinite(Z)]
+        Z = (th - h.theta) / sg * c * np.sqrt(h.n) / np.sqrt(A)
+    keep = np.isfinite(Z)
+    return (Z[keep], np.rint(c * h.n)[keep].astype(int)) if full else Z[keep]
 
 
 def _max_cdf_error(h, backend=None):
@@ -195,3 +199,46 @@ def test_integrate_far_tails():
     h = StudentizedHuberSaddlePointApprox(EMT6, scale="mad")
     np.testing.assert_allclose(h.cdf([-1e3, 1e3]), [0, 1], atol=1e-9)
     assert np.all(h.pdf([-1e3, 1e3]) < 1e-12)
+
+
+def test_count_option():
+    with pytest.raises(ValueError, match="count"):
+        StudentizedHuberSaddlePointApprox(EMT6, count="free")
+    h = StudentizedHuberSaddlePointApprox(EMT6, count="random")
+    with pytest.raises(ValueError, match="integrate"):
+        h.cdf(0.0, backend="temme")
+    with pytest.raises(ValueError, match="random"):
+        _ = StudentizedHuberSaddlePointApprox(EMT6).count_probabilities
+
+
+@pytest.mark.parametrize(
+    "x, scale",
+    [
+        pytest.param(COPPER, 1.0, id="copper-1"),
+        pytest.param(MICHELSON, "mad", id="michelson-mad", marks=pytest.mark.slow),
+        pytest.param(MICHELSON, "proposal2", id="michelson-proposal2", marks=pytest.mark.slow),
+        pytest.param(EMT6, "proposal2", id="emt6-proposal2", marks=pytest.mark.slow),
+    ],
+)
+def test_random_count_against_monte_carlo(x, scale):
+    # docs/huber_random_count_plan.md: the count of the resample as a lattice equation
+    h = StudentizedHuberSaddlePointApprox(x, scale=scale, count="random")
+    Z, counts = _monte_carlo(h, full=True)
+    z = np.quantile(Z, np.linspace(0.01, 0.99, 15))
+    F = np.array([(Z <= v).mean() for v in z])
+    assert np.max(np.abs(h.cdf(z) - F)) < 0.008
+    # Better than the fixed count, which misses the full statistic by 0.013-0.04 here
+    fixed = StudentizedHuberSaddlePointApprox(x, scale=scale)
+    assert np.max(np.abs(h.cdf(z) - F)) < np.max(np.abs(fixed.cdf(z) - F)) / 2
+    probs = h.count_probabilities
+    assert sum(probs.values()) == pytest.approx(1.0)
+    mc = np.bincount(counts, minlength=h.n + 1) / len(counts)
+    assert max(abs(v - mc[m]) for m, v in probs.items()) < 0.015
+    q = h.ppf([0.025, 0.975])
+    np.testing.assert_allclose(h.cdf(q), [0.025, 0.975], atol=1e-8)
+    lo, hi = h.interval(0.95)
+    assert lo == pytest.approx(h.theta - h.se * q[1])
+    assert hi == pytest.approx(h.theta - h.se * q[0])
+    # The density integrates to the cdf
+    t = np.linspace(q[0], q[1], 401)
+    assert np.trapezoid(h.pdf(t), t) == pytest.approx(0.95, abs=2e-3)
