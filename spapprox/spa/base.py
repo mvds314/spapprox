@@ -1,11 +1,13 @@
 """Base class of the saddle point approximations, and the helpers that several modules share."""
 
+import itertools
 from abc import ABC, abstractmethod
 
 import numpy as np
 import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
+from scipy.special import gammaln
 
 from ..cgfs import MultivariateCumulantGeneratingFunction, UnivariateCumulantGeneratingFunction
 from ..util import PandasWrapper, type_wrapper
@@ -255,3 +257,51 @@ def _lugannani_rice(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
         if tail == "upper":
             return sps.norm.sf(w) - sps.norm.pdf(w) * (1 / w - 1 / u)
         return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
+
+
+def _outlier_indices(outlier, n):
+    """The index or indices ``outlier`` of a sample of size ``n``, checked, as a list of
+    non-negative integers."""
+    J = [outlier] if np.ndim(outlier) == 0 else list(outlier)
+    if not J:
+        raise ValueError("outlier should name at least one point")
+    for j in J:
+        if isinstance(j, (bool, np.bool_)) or not isinstance(j, (int, np.integer)):
+            raise ValueError("outlier should be an integer index, or a list of them")
+        if not -n <= j < n:
+            raise ValueError(f"outlier index {j} out of range for {n} points")
+    J = [int(j) % n for j in J]
+    if len(set(J)) != len(J):
+        raise ValueError("An outlier is named twice")
+    return J
+
+
+def _outlier_counts(n, copies, tail_tol):
+    r"""
+    The resample counts of :math:`k` distinct outlying values, of which the sample of size ``n``
+    holds ``copies`` each, and their multinomial probabilities: an integer array of shape
+    ``(R, k)`` and an array of shape ``(R,)``. The least likely counts, with a total probability
+    below ``tail_tol``, are left out, and the other probabilities scaled to sum to one.
+    """
+    k, p = len(copies), np.asarray(copies) / n
+    s = np.arange(n + 1)
+    tail = sps.binom.sf(s, n, p.sum())
+    s_max = n if tail_tol == 0 else int(np.argmax(tail < tail_tol))
+    # Stars and bars: every k counts with a sum of at most s_max
+    bars = np.array(list(itertools.combinations(range(s_max + k), k)), dtype=int)
+    counts = np.diff(bars, axis=1, prepend=-1) - 1
+    rest = n - counts.sum(axis=1)
+    pmf = np.exp(
+        gammaln(n + 1)
+        - gammaln(counts + 1).sum(axis=1)
+        - gammaln(rest + 1)
+        + counts @ np.log(p)
+        + rest * np.log1p(-p.sum())
+    )
+    if tail_tol > 0:
+        order = np.argsort(pmf)
+        dropped = np.cumsum(pmf[order]) < tail_tol - tail[s_max]
+        pmf[order[dropped]] = 0
+    keep = pmf > 0  # also drops the counts whose probability underflows
+    counts, pmf = counts[keep], pmf[keep]
+    return counts, pmf / pmf.sum()

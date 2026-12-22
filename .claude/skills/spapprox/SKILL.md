@@ -280,7 +280,9 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   M-estimate (proposal 2, `"mad"` or a fixed scale); the count within `k` is fixed at its
   observed value (`count="fixed"`) or random (`count="random"`, default since 26.12.63: one
   `_HuberCountPart` per count, the count as a lattice estimating equation, `"integrate"` only), and the default backend is
-  `"integrate"`, as Huber's kinks break Laplace and Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`.
+  `"integrate"`, as Huber's kinks break Laplace and Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`,
+  and take `outlier=` (index or indices, with `tail_tol`): a mixture over the outliers' resample counts,
+  `"integrate"` only; the studentized mean needs it whenever there is an outlier.
 - `MarginalSaddlePointApprox(cgf, g, g_inv)` -- marginal of `Y_1` where `X = g(Y)` has a
   bivariate cgf (Daniels-Young), e.g. the noncentral t. `spa.imhof_sf` is Imhof's exact tail of
   a weighted chi-square sum.

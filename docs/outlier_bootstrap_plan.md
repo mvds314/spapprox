@@ -103,4 +103,5 @@ The enumeration helper lives in the test file (n = 10 takes well under a second)
 - Several outliers: the joint counts are multinomial, one component per count vector. Done, see
   `docs/several_outliers_plan.md`.
 - Statistics other than the mean (Huber M-estimates through
-  `EstimatingEquationSaddlePointApprox`, conditioned on the outlier count).
+  `EstimatingEquationSaddlePointApprox`, conditioned on the outlier count). Done for the
+  studentized mean and Huber, which need it, see `docs/outlier_studentized_plan.md`.
