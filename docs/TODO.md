@@ -1267,15 +1267,18 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           `RatioSaddlePointApprox.from_quadratic_forms` detects the positive denominator; the
           density is Daniels' (the first-order density of Broda and Paolella (2011) eq.
           (32.55) / Lieberman (1994)). Durbin-Watson in `example_ratio_quadratic_forms.py`.
-          Open: serial correlation (Daniels 1956), Kuonen section 3.5
+          Open: serial correlation (Daniels 1956)
     - [x] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016),
           `RatioSaddlePointApprox` with `multivariate_quadratic_form`
-    - [ ] other applications: Box-Pierce / Ljung-Box, variance component tests,
-          Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
-          Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no
-          effect, Kuonen section 3.5.1 (`examples/example_test_no_effect.py`, on simulated
-          data: his Great Barrier Reef subsample is not listed) and expected shortfall
-          (`expected_shortfall`); open: section 3.5.2 (test for linearity)
+    - [ ] other applications: variance component tests, Cramer-von Mises / Anderson-Darling
+          (infinite weighted chi2 sums, truncated).
+          Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`), expected shortfall
+          (`expected_shortfall`), the test for no effect, Kuonen section 3.5.1
+          (`examples/example_test_no_effect.py`), and the test for linearity, section 3.5.2
+          (`examples/example_test_linearity.py`), both on simulated data, as his Great Barrier
+          Reef subsample is not listed; Box-Pierce / Ljung-Box for AR(1) residuals and the
+          weighted version of Fisher and Gallagher (2012), whose limits are weighted chi2 sums
+          (`examples/example_portmanteau.py`)
     - [x] Imhof's exact method as a public function: `spa.imhof_sf`
   - [x] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per
