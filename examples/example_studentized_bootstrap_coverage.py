@@ -146,7 +146,7 @@ def pvalues(x, theta_mean, theta_p2):
     out["mean, Student t"] = sps.t.cdf(t, n - 1)
     out["mean, normal"] = sps.norm.cdf(t)
 
-    h = spa.StudentizedHuberSaddlePointApprox(x, k=k)
+    h = spa.StudentizedHuberSaddlePointApprox(x, k=k, count="fixed")
     z0 = (h.theta - theta_p2) / h.se
     out["proposal 2, saddle point"] = h.cdf(z0, backend="temme")
     th, sg = proposal2(X, h.gamma)
