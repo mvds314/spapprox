@@ -556,7 +556,20 @@ fails, and the default backend is `"integrate"` (Temme was off by 0.28 at a kink
 derivatives across the kinks or a rounded `psi_k` do not repair it, see the plan, step 7). Cdf error
 <= 0.012 against Monte Carlo with the count fixed; the full statistic differs by up to 20% in
 the tail quantiles. Raises if fewer than two observations lie within `k sigma`. Tests:
-`tests/test_studentized_huber.py`; plan Outcome, step 5. Coverage study (step 6,
+`tests/test_studentized_huber.py`; plan Outcome, step 5.
+
+`count="random"` (`docs/huber_random_count_plan.md`; the default since 26.12.63, so code that
+needs `"temme"` or `"laplace"`, e.g. the coverage study, passes `count="fixed"`): for each count `m`, `c = m/n` in the
+residuals and a third equation `1{|e| < k} - m/n`, whose sum is an integer, so the 4-d saddle
+point density of `(T, S)` is a mass in the count. `_HuberCountPart(huber, m)`, a subclass of the
+engine, overrides `_pdf_batch` with that density (`|det J|` of the first two equations only);
+at `m = n` the outside observations get weight zero, factor `P(W=0)^(n - n_in) = e^-(n - n_in)`,
+3-d density over the inside ones. Each part starts its grid at its own mode in the nuisance
+(`_mode`: with few inside, `A` is large and the density is zero at the observed `A`). `cdf` sums
+`M_m F_m` over the counts in `_count_parts` (from `n c` outwards until `1e-6` of the largest,
+`n` always), `pdf` the splines of the same grids, `ppf` by `brentq`; `count_probabilities`.
+Backend `"integrate"` only. Cdf error <= 0.007 against Monte Carlo of the full statistic, 5-11 s.
+Coverage study (step 6,
 `examples/example_studentized_bootstrap_coverage.py`): Temme p-values for proposal 2 lower the
 coverage by 1-2 points (kinks), `"integrate"` does not; fixing the count costs 0.2-1.4 points.
 
@@ -722,8 +735,10 @@ is meant for further algebra (sums, means, compound sums).
   `tests/test_mvar_mixture_contributions.py`.
   `conditional_cdf(x, given, i, order, delta, given_delta, normalize_pdf)`, `conditional_pdf`
   (scalar `i`; components' conditional densities not normalized by default: that takes minutes
-  for a compound sum) and `conditional_ppf` (scalar `i`, continuous; bracket from the parts'
-  quantiles): `given` a dict only. `_conditional_parts` applies Bayes' rule per distinct given
+  for a compound sum) and `conditional_ppf` (scalar `i`; continuous: bracket from the parts'
+  quantiles; `delta`: smallest lattice point, `_lattice_conditional_ppf`, NaN of a part counts as
+  0/1 around its `_part_center`), `conditional_weights` (the parts' probabilities given `x_J` as
+  `(weights, atoms)`; use `order=2, normalize_pdf=False` for compound sums): `given` a dict only. `_conditional_parts` applies Bayes' rule per distinct given
   row: a part fits if its fixed given coordinates equal `x_J` and its free ones lie in its
   support; only the parts with the fewest continuous free given coordinates keep weight (an
   atom has none; `given_delta` makes a lattice coordinate count as a probability, factor
@@ -740,7 +755,13 @@ is meant for further algebra (sums, means, compound sums).
   `r ~ 4` with renormalized weights lifts the upper tail visibly (0.9996 vs exact 0.9979 at
   0.8 for Daniels-Young). Default `outlier` is the point farthest from the median. Against
   exact enumeration (`tests/test_outlier_bootstrap.py`) the cdf error is below 1e-3; the
-  plain approximation is 0.025 off.
+  plain approximation is 0.025 off. Several outliers, `outlier=[i, j]`: one component per
+  vector of multinomial counts (`_outlier_counts`, equal values counted together, the least
+  likely counts dropped up to `tail_tol`), about 130 / 1,200 / 10,000 components for 2 / 3 / 4.
+  All share the cgf of the other points, so the saddle points and cdfs are batched
+  (`_batch_saddle_points`, `_batch_derivatives`), and components with the same number of other
+  draws share their pdf normalization (`_ShiftedSaddlePointApprox`). Plan
+  `docs/several_outliers_plan.md`.
 
 ## RuinProbability
 

@@ -1271,15 +1271,18 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           `RatioSaddlePointApprox.from_quadratic_forms` detects the positive denominator; the
           density is Daniels' (the first-order density of Broda and Paolella (2011) eq.
           (32.55) / Lieberman (1994)). Durbin-Watson in `example_ratio_quadratic_forms.py`.
-          Open: serial correlation (Daniels 1956), Kuonen section 3.5
+          Open: serial correlation (Daniels 1956)
     - [x] ratios with a denominator of either sign (Fieller-Creasy): Broda and Kan (2016),
           `RatioSaddlePointApprox` with `multivariate_quadratic_form`
-    - [ ] other applications: Box-Pierce / Ljung-Box, variance component tests,
-          Cramer-von Mises / Anderson-Darling (infinite weighted chi2 sums, truncated).
-          Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`) and the test for no
-          effect, Kuonen section 3.5.1 (`examples/example_test_no_effect.py`, on simulated
-          data: his Great Barrier Reef subsample is not listed) and expected shortfall
-          (`expected_shortfall`); open: section 3.5.2 (test for linearity)
+    - [ ] other applications: variance component tests, Cramer-von Mises / Anderson-Darling
+          (infinite weighted chi2 sums, truncated).
+          Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`), expected shortfall
+          (`expected_shortfall`), the test for no effect, Kuonen section 3.5.1
+          (`examples/example_test_no_effect.py`), and the test for linearity, section 3.5.2
+          (`examples/example_test_linearity.py`), both on simulated data, as his Great Barrier
+          Reef subsample is not listed; Box-Pierce / Ljung-Box for AR(1) residuals and the
+          weighted version of Fisher and Gallagher (2012), whose limits are weighted chi2 sums
+          (`examples/example_portmanteau.py`)
     - [x] Imhof's exact method as a public function: `spa.imhof_sf`
   - [x] saddlepoint mixture approximation for bootstrap distributions with an outlier
         (section 5.2): with an outlier `x_j` the bootstrap mean is multi-modal (one mode per
@@ -1292,7 +1295,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         `MixtureSaddlePointApprox.from_bootstrap_outlier`, keeping every `r` (truncating at 4
         and renormalizing lifts the upper tail); exact enumeration as the benchmark;
         `examples/example_bootstrap_outlier.py`, see `docs/outlier_bootstrap_plan.md`. Open:
-    - [ ] several outliers: multinomial joint counts, one component per count vector
+    - [x] several outliers: multinomial joint counts, one component per count vector:
+          `from_bootstrap_outlier(x, outlier=[i, j])`, see `docs/several_outliers_plan.md`
     - [ ] statistics other than the mean, e.g. Huber M-estimates given the outlier count
   - [ ] studentized bootstrap distributions (chapter 6; Daniels and Young 1991; Kuonen 2001,
         Statistics and Computing; Davison and Hinkley 1997, section 9.5): the bootstrap
@@ -1304,8 +1308,10 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           and Young's Table 3
     - [x] step 5: Huber M-estimates, fixed scale, MAD scale and proposal 2:
           `StudentizedHuberSaddlePointApprox`, with the count within `k` fixed as in Davison and
-          Hinkley's Example 9.20. Open: a version that keeps the count random (a lattice
-          component), which the fixed-count statistic misses by up to 20% in the quantiles
+          Hinkley's Example 9.20. The count random: `count="random"`, now the default, the count as a lattice
+          estimating equation, within 0.007 of Monte Carlo of the full statistic, which the
+          fixed count misses by up to 0.04; see `docs/huber_random_count_plan.md`. Open: the
+          coverage study with the random count
     - [x] step 6: coverage example after Kuonen's Table 7.4,
           `examples/example_studentized_bootstrap_coverage.py`. The mean's saddle point matches
           the Monte Carlo bootstrap-t; Temme undercovers by 1-2 points for proposal 2 (kinks);
@@ -1336,8 +1342,11 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         atoms included: `var_contributions`, `es_contributions`, see
         `docs/multivariate_mixture_contributions_plan.md`
   - [x] conditional distributions for `MultivariateMixtureSaddlePointApprox`:
-        `conditional_cdf`, `conditional_pdf`, `conditional_ppf`, see
-        `docs/multivariate_mixture_conditional_plan.md`
+        `conditional_cdf`, `conditional_pdf`, `conditional_ppf` (lattice with `delta`), and
+        `conditional_weights` for the probabilities of the parts, see
+        `docs/multivariate_mixture_conditional_plan.md`. Open: a faster normalization of the
+        conditional densities of compound sums; the conditional cdf given a lattice value at a
+        bound of its support (NaN now), e.g., the smallest possible loss of a line
   - [x] follow-ups: a more accurate finite-horizon ruin
         probability, especially with diffusion: a generalized Seal formula, `psi(u, t)` with
         `backend="Seal"` (default), within 1% at second order, see `docs/ruin_seal_plan.md`.
