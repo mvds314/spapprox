@@ -142,10 +142,11 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   compound sum, with VaR and expected shortfall.
   `MultivariateMixtureSaddlePointApprox` does the same for random vectors: its `from_compound`
   splits off the years in which some lines of business have no claims and lose exactly zero,
-  with the joint cdf, the marginals and the total loss.
+  with the joint cdf, the marginals and the total loss, and the distribution of one line given the
+  loss of another, down to the probability that it had no claims.
   `MixtureSaddlePointApprox.from_bootstrap_outlier` approximates the bootstrap distribution
-  of the mean of a sample with an outlier (Kuonen, 2001, section 5.2): one component per
-  number of times the outlier is resampled, so the bumps of the distribution survive.
+  of the mean of a sample with one or more outliers (Kuonen, 2001, section 5.2): one component
+  per number of times each outlier is resampled, so the bumps of the distribution survive.
 - **Credit risk:** `creditrisk_plus` gives the cgf of the portfolio loss in the CreditRisk+
   model, a sum of compound Poisson and compound negative binomial sums with `discrete`
   severities, optionally with sectors correlated through a common gamma factor
@@ -265,6 +266,7 @@ needs `statsmodels`.
 | [`example_bootstrap_multinomial.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_multinomial.py), [`example_bootstrap_dirichlet.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_dirichlet.py) | multinomial and Dirichlet bootstrap (Booth and Butler, 1990) |
 | [`example_bootstrap_lattice.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_lattice.py) | continuity-corrected resampling of integer data |
 | [`example_bootstrap_robust_estimator.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_robust_estimator.py) | bootstrap of Huber's M-estimator |
+| [`example_bootstrap_outlier.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_outlier.py) | bootstrap of the mean with one and two outliers, split by the number of times they are resampled, against the exact distribution (Kuonen, 2001) |
 | [`example_bootstrap_regression.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_regression.py) | bootstrap of regression coefficients (vector estimating equation) |
 | [`example_studentized_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_bootstrap.py) | bootstrap distribution of the studentized mean and the bootstrap-t interval (Daniels and Young, 1991) |
 | [`example_studentized_huber.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_studentized_huber.py) | studentized Huber M-estimate (proposal 2) and its bootstrap-t interval, copper data |

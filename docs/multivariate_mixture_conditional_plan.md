@@ -124,7 +124,26 @@ order 2, most of it in normalizing the densities, once per given value.
 
 ## Later
 
-- A lattice `conditional_ppf`.
 - A faster normalization of the conditional densities of compound sums.
-- A public method for the weights of the parts given `x_J`, e.g., the probability that a line
-  had no claims given the loss of another.
+- The conditional cdf given a lattice value at a bound of its support, now NaN.
+
+## Follow-up: weights and lattice quantiles
+
+Branch `feature/mixture-conditional-lattice`.
+
+- **`conditional_weights(given, order, given_delta, normalize_pdf)`** returns `(weights, atoms)`,
+  the counterparts of the attributes of the same names given `X_J = x_J`. The probability that a
+  line had no claims is the sum over the parts where its loss is fixed at zero. Two lines with
+  gamma claims, given `S_2` from 0.5 to 20, against exact sums: within 0.5% with
+  `order=2, normalize_pdf=False` (3 s), within 2% with the default normalized first-order
+  densities (50 s, nearly all of it in the normalizing constants).
+- **`conditional_ppf(..., delta=)`** gives the smallest lattice point `v` with `F(v) >= q`, by
+  doubling steps and bisection over the lattice, as `MultivariateSaddlePointApprox` does. The
+  lattice runs through a fixed value, else a bound of the support, else 0. Where a part's lattice
+  cdf is NaN, outside its conditional support, it counts as 0 or 1 by the side of the
+  conditional mean. Two lines with integer claims: equal to the exact quantiles at all levels
+  tested, given losses 0, 3 and 6.
+- **Fix**: given a lattice value at a bound of the support, e.g., the smallest possible positive
+  loss, `conditional_cdf` promised NaN but could return numbers like -0.2 for a compound
+  sum with integer claims, as the solver found a finite `t` there. Now the result is
+  NaN.

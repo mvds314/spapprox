@@ -1,7 +1,11 @@
 [project]
 name = "spapprox"
 description = "Saddle point approximations of distributions from their cumulant generating functions"
-version = "26.12.64"
+<<<<<<< HEAD
+version = "26.12.66"
+=======
+version = "26.12.66"
+>>>>>>> origin/main
 authors = [{ name = "Martin van der Schans" }]
 readme = "README.md"
 license = "BSD-3-Clause"

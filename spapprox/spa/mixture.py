@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
+from scipy.special import gammaln
 
 from ..cgf_base import _compound, _count_cells, _count_p0
 from ..cgfs import (
@@ -34,7 +35,11 @@ from .base import (
     _parse_delta,
     _saddle_point_offset,
 )
-from .multivariate import BivariateSaddlePointApprox, MultivariateSaddlePointApprox
+from .multivariate import (
+    BivariateSaddlePointApprox,
+    MultivariateSaddlePointApprox,
+    _smallest_index_reaching,
+)
 from .univariate import UnivariateSaddlePointApprox, _cdf_order2_term
 
 
@@ -153,19 +158,31 @@ class MixtureSaddlePointApprox:
     @classmethod
     def from_bootstrap_outlier(cls, x, outlier=None, tail_tol=1e-10):
         r"""
-        The bootstrap distribution of the mean of a sample with one outlier :math:`x_j`, split
-        by the number of times :math:`r` the outlier is resampled (Kuonen, 2001, section 5.2).
+        The bootstrap distribution of the mean of a sample with one or more outliers, split by
+        the number of times each outlier is resampled (Kuonen, 2001, section 5.2, for one).
 
-        The resample count :math:`f_j^*` of :math:`x_j` is :math:`\text{Binom}(n, 1/n)`. Given
-        :math:`f_j^*=r`, the other :math:`n-r` draws are i.i.d. from the remaining :math:`n-1`
-        points, with empirical cgf :math:`K_{-j}`, so the mean has cgf
-        :math:`K_r(t)=rx_jt/n+(n-r)K_{-j}(t/n)` and
+        With one outlier :math:`x_j`, its resample count :math:`f_j^*` is
+        :math:`\text{Binom}(n, 1/n)`. Given :math:`f_j^*=r`, the other :math:`n-r` draws are
+        i.i.d. from the remaining :math:`n-1` points, with empirical cgf :math:`K_{-j}`, so the
+        mean has cgf :math:`K_r(t)=rx_jt/n+(n-r)K_{-j}(t/n)` and
 
         .. math::
             P(\bar X^*\le x) = \sum_{r=0}^{n}\binom{n}{r}\frac{(n-1)^{n-r}}{n^n}\hat F_r(x),
 
         with :math:`\hat F_r` the saddle point approximation of :math:`K_r`. For :math:`r=n`
         the mean is :math:`x_j`, an atom of mass :math:`n^{-n}`.
+
+        With outliers :math:`x_j,\ j\in J`, the counts :math:`r=(r_j)_{j\in J}` and the number
+        of other draws :math:`n-s,\ s=\sum_jr_j`, are multinomial with probabilities
+        :math:`1/n` for each outlier and :math:`1-|J|/n` for the rest. There is one component
+        for each :math:`r`, with weight and cgf
+
+        .. math::
+            p_r = \frac{n!}{(n-s)!\prod_jr_j!}\frac{(n-|J|)^{n-s}}{n^n},\qquad
+            K_r(t) = \frac{t}{n}\sum_{j\in J}r_jx_j+(n-s)K_{-J}(t/n),
+
+        and for :math:`s=n` an atom at :math:`\sum_jr_jx_j/n`. Outliers with the same value
+        are counted together.
 
         The plain approximation, of :math:`nK(t/n)` with :math:`K` the empirical cgf of the
         whole sample, is unimodal; with an outlier the bootstrap distribution has a bump for
@@ -177,12 +194,16 @@ class MixtureSaddlePointApprox:
         ----------
         x : array_like
             The sample, one-dimensional, at least 3 points.
-        outlier : int, optional
-            The index :math:`j` of the outlier. By default the point farthest from the median.
+        outlier : int or sequence of int, optional
+            The index :math:`j` of the outlier, or the indices of several, which leave at least
+            two different values among the other points. By default the one point farthest from
+            the median.
         tail_tol : float, optional
-            Keep :math:`r` up to the first with :math:`P(f_j^*>r)<` ``tail_tol``, and
-            renormalize the weights. Default ``1e-10``, which keeps all :math:`r` for
-            :math:`n\le10` and about 12 components for any larger :math:`n`; ``0`` keeps all.
+            Leave out the least likely counts, of total probability below ``tail_tol``, and
+            renormalize the weights. Default ``1e-10``, which for one outlier keeps all
+            :math:`r` for :math:`n\le10` and about 12 components for any larger :math:`n`. The
+            number of components grows fast with the number of distinct outliers: about 130 for
+            two, 1,200 for three and 10,000 for four, or 70, 500 and 3,500 with ``1e-6``. ``0`` keeps all.
 
         Returns
         -------
@@ -214,27 +235,48 @@ class MixtureSaddlePointApprox:
             raise ValueError("x should be finite")
         n = x.size
         if outlier is None:
-            j = int(np.argmax(np.abs(x - np.median(x))))
+            J = [int(np.argmax(np.abs(x - np.median(x))))]
         else:
-            if isinstance(outlier, bool) or not isinstance(outlier, (int, np.integer)):
-                raise ValueError("outlier should be an integer index")
-            if not -n <= outlier < n:
-                raise ValueError(f"outlier index {outlier} out of range for {n} points")
-            j = int(outlier) % n
+            J = [outlier] if np.ndim(outlier) == 0 else list(outlier)
+            if not J:
+                raise ValueError("outlier should name at least one point")
+            for j in J:
+                if isinstance(j, (bool, np.bool_)) or not isinstance(j, (int, np.integer)):
+                    raise ValueError("outlier should be an integer index, or a list of them")
+                if not -n <= j < n:
+                    raise ValueError(f"outlier index {j} out of range for {n} points")
+            J = [int(j) % n for j in J]
+            if len(set(J)) != len(J):
+                raise ValueError("An outlier is named twice")
         if not 0 <= tail_tol < 1:
             raise ValueError("tail_tol should be in [0, 1)")
-        xj, rest = x[j], np.delete(x, j)
-        r = np.arange(n + 1)
-        pmf = sps.binom.pmf(r, n, 1 / n)
-        r_max = n if tail_tol == 0 else int(np.argmax(sps.binom.sf(r, n, 1 / n) < tail_tol))
-        pmf = pmf[: r_max + 1] / pmf[: r_max + 1].sum()
+        rest = np.delete(x, J)
+        if rest.size < 2 or np.ptp(rest) == 0:
+            raise ValueError("The points other than the outliers should not all be equal")
+        values, copies = np.unique(x[J], return_counts=True)
+        counts, pmf = _outlier_counts(n, copies, tail_tol)
+        s, shift = counts.sum(axis=1), counts @ values / n
+        # The outliers fill all n draws: the mean is a fixed value
+        atoms = {}
+        for a, p in zip(shift[s == n], pmf[s == n]):
+            atoms[float(a)] = atoms.get(float(a), 0.0) + float(p)
+        m, shift, pmf = (n - s)[s < n], shift[s < n], pmf[s < n]
         K_rest = univariate_empirical(rest)
-        components = [
-            univariate_sample_mean(K_rest, n - k) * ((n - k) / n) + k * xj / n
-            for k in range(min(r_max, n - 1) + 1)
-        ]
-        atoms = {float(xj): float(pmf[n])} if r_max == n else None
-        return cls(components, pmf[: len(components)], atoms=atoms)
+        base = {
+            int(k): UnivariateSaddlePointApprox(univariate_sample_mean(K_rest, int(k)) * (k / n))
+            for k in np.unique(m)
+        }
+        components = [_ShiftedSaddlePointApprox(base[int(k)], c) for k, c in zip(m, shift)]
+        mix = cls(components, pmf, atoms=atoms)
+        # All components share the cgf of the other points: solve their saddle points in one go
+        mix._batch_saddle_points = functools.partial(
+            _bootstrap_outlier_saddle_points, rest, n, m, shift
+        )
+        mix._batch_derivatives = functools.partial(
+            _bootstrap_outlier_derivatives, rest, n, m, shift
+        )
+        mix._seed_supports((shift + m / n * rest.min(), shift + m / n * rest.max()))
+        return mix
 
     @classmethod
     def from_gaussian_copula(
@@ -485,7 +527,8 @@ class MixtureSaddlePointApprox:
         r"""
         The Lugannani-Rice cdfs of all components at their saddle points at once, shape
         ``(components, points)``, for a mixture whose components share their structure, from
-        ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`).
+        ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`, the
+        resample counts of :meth:`from_bootstrap_outlier`).
         It is what each component's ``cdf(t=...)`` computes (also with ``tail="upper"``), the
         interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
@@ -1298,6 +1341,133 @@ class MixtureSaddlePointApprox:
         return _contributions_output(c, given, fillna)
 
 
+class _ShiftedSaddlePointApprox(UnivariateSaddlePointApprox):
+    """The approximation of ``base`` plus a constant, which shares its slow normalization."""
+
+    def __init__(self, base, shift):
+        super().__init__(base.cgf + float(shift))
+        self._base = base
+
+    @property
+    def _pdf_normalization(self):
+        return self._base._pdf_normalization
+
+    @property
+    def _pdf_normalization_order2(self):
+        return self._base._pdf_normalization_order2
+
+
+def _outlier_counts(n, copies, tail_tol):
+    r"""
+    The resample counts of :math:`k` distinct outlying values, of which the sample of size ``n``
+    holds ``copies`` each, and their multinomial probabilities: an integer array of shape
+    ``(R, k)`` and an array of shape ``(R,)``. The least likely counts, with a total probability
+    below ``tail_tol``, are left out, and the other probabilities scaled to sum to one.
+    """
+    k, p = len(copies), np.asarray(copies) / n
+    s = np.arange(n + 1)
+    tail = sps.binom.sf(s, n, p.sum())
+    s_max = n if tail_tol == 0 else int(np.argmax(tail < tail_tol))
+    # Stars and bars: every k counts with a sum of at most s_max
+    bars = np.array(list(itertools.combinations(range(s_max + k), k)), dtype=int)
+    counts = np.diff(bars, axis=1, prepend=-1) - 1
+    rest = n - counts.sum(axis=1)
+    pmf = np.exp(
+        gammaln(n + 1)
+        - gammaln(counts + 1).sum(axis=1)
+        - gammaln(rest + 1)
+        + counts @ np.log(p)
+        + rest * np.log1p(-p.sum())
+    )
+    if tail_tol > 0:
+        order = np.argsort(pmf)
+        dropped = np.cumsum(pmf[order]) < tail_tol - tail[s_max]
+        pmf[order[dropped]] = 0
+    keep = pmf > 0  # also drops the counts whose probability underflows
+    counts, pmf = counts[keep], pmf[keep]
+    return counts, pmf / pmf.sum()
+
+
+def _empirical_cumulants(x, t, chunk=4_000_000):
+    r"""
+    :math:`K` and its first four derivatives of the empirical cgf of ``x`` at any array ``t``,
+    as a list of five arrays of its shape.
+    """
+    loc, flat = x.mean(), np.asarray(t, dtype=float).reshape(-1)
+    z = x - loc
+    out = np.empty((5, flat.size))
+    rows = max(1, chunk // x.size)
+    for start in range(0, flat.size, rows):
+        sl = slice(start, start + rows)
+        tz = flat[sl, None] * z
+        top = tz.max(axis=1, keepdims=True)
+        w = np.exp(tz - top)
+        total = w.sum(axis=1, keepdims=True)
+        w /= total
+        m = w @ z
+        d = z - m[:, None]
+        w2 = w * d * d
+        m2, m3, m4 = w2.sum(axis=1), (w2 * d).sum(axis=1), (w2 * d * d).sum(axis=1)
+        K = (top + np.log(total / x.size))[:, 0] + loc * flat[sl]
+        out[:, sl] = K, m + loc, m2, m3, m4 - 3 * m2**2
+    return [o.reshape(np.shape(t)) for o in out]
+
+
+def _bootstrap_outlier_derivatives(rest, n, m, shift, t):
+    r"""
+    :math:`K` and its first four derivatives of the components of
+    :meth:`MixtureSaddlePointApprox.from_bootstrap_outlier`,
+    :math:`K_k(t)=c_kt+m_kK_{-J}(t/n)` with ``shift`` :math:`c_k`, at ``t`` of shape
+    ``(components, points)``.
+    """
+    m, shift = m[:, None], shift[:, None]
+    K, d1, d2, d3, d4 = _empirical_cumulants(rest, t / n)
+    r = m / n
+    return [shift * t + m * K, shift + r * d1, r * d2 / n, r * d3 / n**2, r * d4 / n**3]
+
+
+def _bootstrap_outlier_saddle_points(rest, n, m, shift, points, tol=1e-12, max_iter=200):
+    r"""
+    The saddle points of :func:`_bootstrap_outlier_derivatives` at ``points``, of shape
+    ``(components, points)``: :math:`K_{-J}'(t/n)=(x-c_k)n/m_k`, by one vectorized Newton
+    iteration from a tabulated start. The derivative of a cgf increases, so each sign of the
+    residual narrows a bracket; a step out of the bracket bisects it. Steps are capped at four
+    over the standard deviation, or at the size of the iterate, so that they can grow towards a
+    bound of the support. NaN outside the open support and where the iteration did not converge.
+    """
+    y = (points[None, :] - shift[:, None]) * n / m[:, None]
+    out = np.full(y.shape, np.nan)
+    inside = (y > rest.min()) & (y < rest.max())
+    target = y[inside]
+    xtol, cap = tol * np.ptp(rest), 4 / rest.std()
+    # Start from a table of the derivative, which also gives the bracket
+    grid = cap * np.sinh(np.linspace(-10, 10, 1001))
+    table = np.maximum.accumulate(_empirical_cumulants(rest, grid)[1])
+    u, i = np.interp(target, table, grid), np.searchsorted(table, target)
+    grid = np.r_[-np.inf, grid, np.inf]
+    a, b = grid[i], grid[i + 1]
+    done = np.zeros(target.shape, dtype=bool)
+    for _ in range(max_iter):
+        todo = np.flatnonzero(~done)
+        if todo.size == 0:
+            break
+        ut = u[todo]
+        _, d1, d2, _, _ = _empirical_cumulants(rest, ut)
+        f = d1 - target[todo]
+        done[todo] = np.abs(f) <= xtol
+        a[todo] = at = np.where(f < 0, ut, a[todo])
+        b[todo] = bt = np.where(f > 0, ut, b[todo])
+        step = np.maximum(cap, np.abs(ut))
+        with np.errstate(all="ignore"):
+            new = np.where(d2 > 0, ut - f / d2, -np.sign(f) * np.inf)
+            new = np.clip(new, ut - step, ut + step)
+            mid = (at + bt) / 2
+        new = np.where((new > at) & (new < bt), new, mid)
+        u[todo] = np.where(done[todo], ut, new)
+    out[inside] = np.where(done, n * u, np.nan)
+    return out
+
+
 class MultivariateMixtureSaddlePointApprox:
     r"""
     Saddle point approximation of a finite mixture of random vectors, by mixing the joint
@@ -1991,7 +2161,7 @@ class MultivariateMixtureSaddlePointApprox:
             return c
         return c[local[0]] if len(local) == 1 else c[local]
 
-    def _conditional_setup(self, given, i, given_delta):
+    def _conditional_setup(self, given, i, given_delta, need_interest=True):
         """
         Validate the input of the conditional methods. Returns ``(I, J, values, spans)``: the
         variables of interest, the given variables in increasing order, their values (1-d
@@ -2023,7 +2193,7 @@ class MultivariateMixtureSaddlePointApprox:
         else:
             scalar = not isinstance(i, (list, tuple, np.ndarray))
             I = [index(j) for j in ([i] if scalar else i)]  # noqa: E741
-        if not I:
+        if need_interest and not I:
             raise ValueError("No variable of interest is left")
         if len(set(I)) != len(I):
             raise ValueError("A variable of interest is named twice")
@@ -2064,16 +2234,19 @@ class MultivariateMixtureSaddlePointApprox:
         ``normalize_pdf``, these densities are of first order: normalizing removes most of the
         second-order correction, and a second-order density costs much more to normalize.
 
-        Returns a list of dicts with keys ``weight``, ``k`` (the component, or ``None`` for an
-        atom), ``values`` (the fixed values of the coordinates in :math:`I`, a dict), and for
-        a component ``local`` (its coordinates in :math:`I` and the free ones in :math:`J`,
-        within the component), ``pos_I`` and ``pos_J`` (their positions in ``local``), and
-        ``I_free`` (the positions in :math:`I` of the free coordinates). Empty if no part fits.
+        Returns a list of dicts, empty if no part fits, with keys ``weight``, ``k`` (the
+        component, or ``None`` for an atom, with its value ``atom``), ``values`` (the fixed
+        values of the coordinates in :math:`I`, a dict), and for a component ``local`` (its
+        coordinates in :math:`I` and the free ones in :math:`J`, within the component),
+        ``pos_I`` and ``pos_J`` (their positions in ``local``), ``I_free`` (the positions in
+        :math:`I` of the free coordinates), and, with free coordinates in :math:`J`,
+        ``at_bound`` (whether a given lattice value lies at a bound of the support, where the
+        conditional distribution has no saddle point).
         """
         candidates = []
         for a, q in self.atoms.items():
             if all(a[j] == v for j, v in zip(J, xJ)):
-                candidates.append((0, q, {"k": None, "values": {i: a[i] for i in I}}))
+                candidates.append((0, q, {"k": None, "atom": a, "values": {i: a[i] for i in I}}))
         for k, (p, c, f) in enumerate(zip(self.weights, self.components, self.fixed)):
             if any(j in f and f[j] != v for j, v in zip(J, xJ)):
                 continue
@@ -2101,6 +2274,9 @@ class MultivariateMixtureSaddlePointApprox:
             inside = np.where(sp > 0, (xs >= lo) & (xs <= hi), (xs > lo) & (xs < hi))
             if not np.all(inside):
                 continue
+            # A lattice value at a bound of the support has a probability, but the conditional
+            # distribution given it has no saddle point
+            part["at_bound"] = bool(np.any((xs - lo < sp / 2) | (hi - xs < sp / 2)))
             marginal = self._component_marginal(k, locJ)
             if len(locJ) == 1 and sp[0] > 0:
                 # A probability, from the lattice cdf: also at a bound of the support, where
@@ -2161,6 +2337,9 @@ class MultivariateMixtureSaddlePointApprox:
             kw = {"tail": "lower", "order": order, **solver_kwargs}
             y[rows] = self._component_cdf(marg, xf, df, backend, **kw)
             return y
+        if part["at_bound"]:
+            y[rows] = np.nan
+            return y
         approx = self._component_marginal(k, part["local"])
         free = self._free(k)
         givenJ = {pos: xJ[J.index(free[part["local"][pos]])] for pos in part["pos_J"]}
@@ -2208,6 +2387,93 @@ class MultivariateMixtureSaddlePointApprox:
         """The distinct rows of ``xJ`` and, for each, the indices of the points that have it."""
         rows, inverse = np.unique(xJ, axis=0, return_inverse=True)
         return rows, inverse.reshape(-1)
+
+    def conditional_weights(
+        self,
+        given,
+        order=1,
+        given_delta=None,
+        normalize_pdf=True,
+        fillna=np.nan,
+        **solver_kwargs,
+    ):
+        r"""
+        The probabilities of the parts of the mixture, its components and atoms, given
+        :math:`X_J=x_J`, by Bayes' rule: for component :math:`k`
+
+        .. math::
+            P(k\mid X_J=x_J) = \frac{p_k\hat f_k(x_{J\cap C_k})}
+            {\sum_lp_l\hat f_l(x_{J\cap C_l})},
+
+        over the parts that fit :math:`x_J` and win, as :meth:`conditional_cdf` explains; the
+        others have probability zero. Before :math:`X_J` is known they are :attr:`weights` and
+        :attr:`atoms`.
+
+        In a mixture from :meth:`from_compound`, a component is a set of lines with claims, and
+        the coordinates of the other lines are fixed at zero (:attr:`fixed`). So these are the
+        probabilities of who had claims, given the losses of some lines.
+
+        Parameters
+        ----------
+        given, order, given_delta, normalize_pdf, **solver_kwargs :
+            See :meth:`conditional_cdf`; here ``given`` can name all variables. With
+            ``normalize_pdf`` the densities are of first order, whatever ``order``. For
+            compound sums, ``order=2, normalize_pdf=False`` is faster and more accurate: in
+            the example it is within 0.5%, against 2%.
+        fillna : float, optional
+            The value of all weights where no part fits :math:`x_J`.
+
+        Returns
+        -------
+        weights : numpy.ndarray
+            The probabilities of :attr:`components`, shape ``(K,)``, or ``(n, K)`` if a given
+            value is a vector of length ``n``.
+        atoms : dict
+            The probabilities ``{a: q}`` of :attr:`atoms`, floats or arrays of shape ``(n,)``.
+
+        Examples
+        --------
+        Two lines of business with on average 0.5 common claims, 1 of the first line only and
+        0.7 of the second line only. The probability that the first line had no claims, a
+        priori :math:`e^{-1.5}=0.2231`, given that the second line lost 1 or 10:
+
+        >>> import spapprox as spa
+        >>> approx = spa.MultivariateMixtureSaddlePointApprox.from_compound(
+        ...     spa.bivariate_poisson(mu=[0.5, 1, 0.7]), [spa.gamma(a=2), spa.gamma(a=1.5)]
+        ... )
+        >>> weights, atoms = approx.conditional_weights(
+        ...     given={1: [1.0, 10.0]}, order=2, normalize_pdf=False
+        ... )
+        >>> none = [k for k, f in enumerate(approx.fixed) if f.get(0) == 0]
+        >>> weights[:, none].sum(axis=1).round(3)  # exact 0.194, 0.064
+        array([0.194, 0.064])
+        """
+        _check_order(order)
+        _, J, values, spans = self._conditional_setup(given, None, given_delta, False)
+        _, xJ = self._given_rows(values, 1)
+        w = np.full((len(xJ), len(self.components)), np.nan)
+        atoms = {a: np.full(len(xJ), np.nan) for a in self.atoms}
+        rows, inverse = self._conditional_rows(xJ)
+        for r, row in enumerate(rows):
+            at = np.flatnonzero(inverse == r)
+            parts = self._conditional_parts(
+                [], J, row, spans, order, normalize_pdf, **solver_kwargs
+            )
+            if not parts:
+                continue
+            w[at] = 0.0
+            for q in atoms.values():
+                q[at] = 0.0
+            for part in parts:
+                if part["k"] is None:
+                    atoms[part["atom"]][at] = part["weight"]
+                else:
+                    w[at, part["k"]] = part["weight"]
+        w = np.where(np.isnan(w), fillna, w)
+        atoms = {a: np.where(np.isnan(q), fillna, q) for a, q in atoms.items()}
+        if all(np.ndim(v) == 0 for v in given.values()):
+            return w[0], {a: float(q[0]) for a, q in atoms.items()}
+        return w, atoms
 
     def conditional_cdf(
         self,
@@ -2404,6 +2670,8 @@ class MultivariateMixtureSaddlePointApprox:
             val = approx.pdf(
                 x=x[inside], normalize_pdf=normalize_pdf, order=order, **solver_kwargs
             )
+        elif part["at_bound"]:
+            val = np.nan
         else:
             free = self._free(k)
             givenJ = {pos: xJ[J.index(free[part["local"][pos]])] for pos in part["pos_J"]}
@@ -2434,12 +2702,66 @@ class MultivariateMixtureSaddlePointApprox:
             )
         )
 
+    def _part_center(self, part, J, xJ, **solver_kwargs):
+        r"""
+        The conditional mean of the variable of interest in one part, to first order: its
+        value if it is fixed, else :math:`K_i'(\tau_0)`, the singular point of the
+        component's conditional cdf, or its mean if no given coordinate is free. NaN where the
+        given value has no saddle point.
+        """
+        if part["k"] is None or not part["I_free"]:
+            return next(iter(part["values"].values()))
+        approx = self._component_marginal(part["k"], part["local"])
+        if not part["J_free"]:
+            return float(np.squeeze(approx.cgf.dK0))
+        if part["at_bound"]:
+            return np.nan
+        free = self._free(part["k"])
+        given = [xJ[J.index(free[part["local"][pos]])] for pos in part["pos_J"]]
+        i = part["pos_I"][0]
+        tau0 = approx._conditional_denominator_saddle(i, part["pos_J"], given, **solver_kwargs)
+        return float(approx.cgf.dK(tau0)[i])
+
+    def _lattice_conditional_ppf(self, q, parts, J, xJ, delta, order, **solver_kwargs):
+        """The lattice quantiles of :meth:`conditional_ppf` at the 1-d ``q``, for one ``xJ``."""
+        centers = [self._part_center(p, J, xJ, **solver_kwargs) for p in parts]
+        if not np.all(np.isfinite(centers)):
+            return np.full(q.shape, np.nan)
+        # The lattice: through a fixed value, else through a bound of a support, else through 0
+        fixed = [c for p, c in zip(parts, centers) if p["k"] is None or not p["I_free"]]
+        if fixed:
+            origin = fixed[0]
+        else:
+            part = parts[0]
+            marginal = self._component_marginal(part["k"], [part["local"][part["pos_I"][0]]])
+            bounds = UnivariateSaddlePointApprox(marginal.cgf).support()
+            origin = next((b for b in bounds if np.isfinite(b)), 0.0)
+        span = np.array([delta])
+        known = {}
+
+        def G(n):
+            if n not in known:
+                v = origin + n * delta
+                total = 0.0
+                for p, c in zip(parts, centers):
+                    F = self._part_cdf(p, J, xJ, np.array([[v]]), span, order, **solver_kwargs)[0]
+                    # NaN where the saddle point leaves the conditional support of the part
+                    total += p["weight"] * (F if np.isfinite(F) else float(v > c))
+                known[n] = total
+            return known[n]
+
+        mean = sum(p["weight"] * c for p, c in zip(parts, centers))
+        n0 = int(np.ceil((mean - origin) / delta))
+        step = max(1, int(np.ptp(centers) / delta / 2))
+        return np.array([origin + _smallest_index_reaching(G, v, n0, step) * delta for v in q])
+
     def conditional_ppf(
         self,
         q,
         given,
         i=None,
         order=1,
+        delta=None,
         given_delta=None,
         normalize_pdf=True,
         xtol=1e-10,
@@ -2447,10 +2769,21 @@ class MultivariateMixtureSaddlePointApprox:
         **solver_kwargs,
     ):
         r"""
-        The inverse of :meth:`conditional_cdf` in :math:`x`, for one continuous variable of
-        interest. The quantile lies between the smallest and the largest quantile of the parts
-        at the same probability; between them, Brent's method. Inside the jump of a point mass,
-        a part in which :math:`X_i` is fixed, the quantile is its value, exactly.
+        The inverse of :meth:`conditional_cdf` in :math:`x`, for one variable of interest.
+
+        For a continuous variable, the quantile lies between the smallest and the largest
+        quantile of the parts at the same probability; between them, Brent's method. Inside the
+        jump of a point mass, a part in which :math:`X_i` is fixed, the quantile is its value,
+        exactly.
+
+        With ``delta``, :math:`X_i` lies on a lattice in every part, and the quantile is the
+        smallest lattice point :math:`v` with :math:`\hat F(v\mid x_J)\geq q`, for the lattice
+        :meth:`conditional_cdf`. The lattice runs through a fixed value of :math:`X_i`, e.g., the
+        zero loss of a line without claims, else through a finite bound of the support of
+        :math:`X_i` in the first part, else through 0. Where the lattice cdf of a part is NaN, as
+        its saddle point leaves the conditional support, it is taken to be 1 above the
+        conditional mean and 0 below it, as in
+        :meth:`MultivariateSaddlePointApprox.conditional_ppf`.
 
         Parameters
         ----------
@@ -2462,8 +2795,10 @@ class MultivariateMixtureSaddlePointApprox:
             The variable of interest. Default: the one variable that is not given.
         order, given_delta, normalize_pdf, fillna, **solver_kwargs :
             See :meth:`conditional_cdf`.
+        delta : float, optional
+            Lattice span of the variable of interest, see above.
         xtol : float, optional
-            Absolute tolerance on the quantile.
+            Absolute tolerance on the quantile, for a continuous variable.
         """
         _check_order(order)
         wrapper = PandasWrapper(q)
@@ -2474,11 +2809,12 @@ class MultivariateMixtureSaddlePointApprox:
         I, J, values, spans = self._conditional_setup(given, i, given_delta)  # noqa: E741
         if len(I) != 1:
             raise ValueError("conditional_ppf needs a single variable of interest")
+        if delta is not None and not (np.isfinite(delta) and delta > 0):
+            raise ValueError("delta must be positive")
         n, xJ = self._given_rows(values, flat.size)
         flat = np.broadcast_to(flat, (n,))
         shape = q_arr.shape if q_arr.size == n else (n,)
         y = np.full(n, np.nan)
-        delta = np.zeros(1)
         rows, inverse = self._conditional_rows(xJ)
         for r, row in enumerate(rows):
             parts = self._conditional_parts(
@@ -2486,13 +2822,19 @@ class MultivariateMixtureSaddlePointApprox:
             )
             if not parts:
                 continue
+            if delta is not None:
+                at = np.flatnonzero(inverse == r)
+                y[at] = self._lattice_conditional_ppf(
+                    flat[at], parts, J, row, float(delta), order, **solver_kwargs
+                )
+                continue
 
             def F(v, parts=parts, row=row):
                 pt = np.array([[v]])
                 return float(
                     sum(
                         p["weight"]
-                        * self._part_cdf(p, J, row, pt, delta, order, **solver_kwargs)[0]
+                        * self._part_cdf(p, J, row, pt, np.zeros(1), order, **solver_kwargs)[0]
                         for p in parts
                     )
                 )
