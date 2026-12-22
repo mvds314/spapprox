@@ -128,6 +128,25 @@ def test_warns_about_lost_counts():
     assert sum(w for _, w in h._parts) == pytest.approx(1)
 
 
+def test_count_without_convergence_is_left_out(monkeypatch):
+    """A count for which Huber's iterations do not converge is left out, with a warning."""
+    h = StudentizedHuberSaddlePointApprox(
+        EMT6, scale="mad", count="fixed", outlier=19, tail_tol=0.1
+    )
+    estimate = h._weighted_estimate
+
+    def fail_at_two(x, w):
+        if w[-1] == 2:
+            raise RuntimeError("did not converge")
+        return estimate(x, w)
+
+    monkeypatch.setattr(h, "_weighted_estimate", fail_at_two)
+    with pytest.warns(UserWarning, match="left out"):
+        parts = h._parts
+    assert len(parts) == len(h._counts) - 1
+    assert sum(w for _, w in parts) == pytest.approx(1)
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

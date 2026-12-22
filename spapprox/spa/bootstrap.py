@@ -1654,7 +1654,7 @@ class _StudentizedSaddlePointApprox:
                     split = self._split(component)
                     for part, _ in split:
                         part._marginal_grid(0, "integrate")
-                except (ValueError, np.linalg.LinAlgError):
+                except (ValueError, RuntimeError, np.linalg.LinAlgError):
                     lost += p
                 else:
                     parts += [(part, p * w) for part, w in split]
