@@ -94,7 +94,8 @@ References to `spapprox/spa.py` below predate its split into the package `spappr
         `multivariate_empirical`: `RatioSaddlePointApprox.definite_pair_of_sample(x, y)` (no
         linear program needed in two dimensions: the largest angular gap of the points around
         the origin) and `RatioSaddlePointApprox.from_sample(x, y, sample_size)`
-  - [ ] Reproduce Kuonen 2001 with package
+  - [x] Reproduce Kuonen 2001 with package: `examples/example_Kuonen2001.py`, differences in
+        `docs/kuonen2001_reproduction.md`
 
 # Bug backlog
 
@@ -1427,8 +1428,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
           Done: delta-gamma VaR (`examples/example_delta_gamma_var.py`), expected shortfall
           (`expected_shortfall`), the test for no effect, Kuonen section 3.5.1
           (`examples/example_test_no_effect.py`), and the test for linearity, section 3.5.2
-          (`examples/example_test_linearity.py`), both on simulated data, as his Great Barrier
-          Reef subsample is not listed; Box-Pierce / Ljung-Box for AR(1) residuals and the
+          (`examples/example_test_linearity.py`), both on simulated data; on his Great Barrier
+          Reef subsamples in `examples/example_Kuonen2001.py`; Box-Pierce / Ljung-Box for AR(1) residuals and the
           weighted version of Fisher and Gallagher (2012), whose limits are weighted chi2 sums
           (`examples/example_portmanteau.py`)
     - [x] Imhof's exact method as a public function: `spa.imhof_sf`

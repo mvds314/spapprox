@@ -16,8 +16,8 @@ a quadratic form, whatever the mean and variance of the errors. Plotting the p-v
 ``h`` gives the "significance trace" (Bowman and Azzalini 1997, Figure 5.1; Kuonen 2001,
 Figure 3.2).
 
-Kuonen uses a subsample of the Great Barrier Reef data (catch score against bottom depth),
-which is not reproduced here: the data below are simulated, with a weak effect, so that, as in
+Kuonen uses a subsample of the Great Barrier Reef data (catch score against bottom depth), see
+``example_Kuonen2001.py``. The data below are simulated, with a weak effect, so that, as in
 Kuonen's example, the verdict at the 5% level depends on ``h``. The saddle point p-values are
 compared with simulation of the null distribution of ``T``.
 """
