@@ -1144,6 +1144,20 @@ Missing features (only if wanted):
       the cgf is estimated from the same sample (`m` must be much larger than `n²` unless the
       approximation is normalized and centred).
 
+Corrections to make in the `literature_skills` repository (not in spapprox):
+
+- [ ] `skills/davison-hinkley-resampling/references/applications/examples.md`, Example 4 (bootstrap
+      cdf of the ratio of means): the `u` and `v` arrays are scrambled and are not the 25 pairs of
+      Davison and Hinkley (1988), Table 3, so its output is wrong. Copy the pairs from
+      `skills/diciccio-conditional-cdf/references/conditional-bootstrap/examples.md` and check
+      the result against their Table 4.
+- [ ] `skills/butler-saddlepoint-applications/references/ratios-estimating-equations/examples.md`
+      (Butler's Table 12.4) and that skill's `progress.md:100`: pair 13 is printed `(195, 224)`,
+      and the skill suggests 2224, which leaves the centre 0.01 off. Try 2242, which fits the
+      tables of DiCiccio, Martin and Young (1993) and of Davison and Hinkley. It is inferred from
+      those fits; no source prints it. Keep 224 for Butler's Table 12.7, which is consistent
+      with it.
+
 ## Tooling / packaging
 
 ### [x] 16. Python version floor conflicts with the syntax in use
