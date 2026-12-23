@@ -34,6 +34,7 @@ _ANALYTIC = {
     "exponential": (lambda: spa.exponential(scale=2), np.linspace(-1, 0.45, 7)),
     "gamma": (lambda: spa.gamma(3, 2), np.linspace(-1, 0.45, 7)),
     "inverse_gaussian": (lambda: spa.inverse_gaussian(2, 3), np.linspace(-0.5, 0.04, 7)),
+    "gumbel": (lambda: spa.gumbel(1, 2), np.linspace(-2, 0.45, 7)),
     "noncentral_chi2": (lambda: spa.noncentral_chi2(3, 2), np.linspace(-1, 0.45, 7)),
     "laplace": (lambda: spa.laplace(0, 2), np.linspace(-0.45, 0.45, 7)),
     "asymmetric_laplace": (
@@ -90,6 +91,7 @@ def test_analytic_d4K_matches_difference_of_d3K(name):
         (spa.gamma(3, 2), sps.gamma(3, scale=2)),
         (spa.chi2(4), sps.chi2(4)),
         (spa.inverse_gaussian(2, 3), sps.invgauss(2, scale=3)),
+        (spa.gumbel(1, 2), sps.gumbel_r(1, 2)),
         (spa.noncentral_chi2(3, 2), sps.ncx2(3, 2)),
         (spa.laplace(0, 2), sps.laplace(0, 2)),
         (spa.asymmetric_laplace(2, 0, 1.5), sps.laplace_asymmetric(2, 0, 1.5)),

@@ -4,6 +4,6 @@ authors:
 - family-names: "van der Schans"
   given-names: "Martin"
 title: "Spapprox: a Python library for saddle point approximation of distributions"
-version: 26.12.71
-date-released: 2026-12-22
+version: 26.12.72
+date-released: 2026-12-23
 url: "https://github.com/mvds314/spapprox"

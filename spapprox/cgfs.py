@@ -44,7 +44,16 @@ import warnings
 
 import numpy as np
 from scipy.optimize import brentq
-from scipy.special import expit, gammaln, log_expit, log_ndtr, logsumexp, softmax
+from scipy.special import (
+    digamma,
+    expit,
+    gammaln,
+    log_expit,
+    log_ndtr,
+    logsumexp,
+    polygamma,
+    softmax,
+)
 
 from .cgf_base import (
     MultivariateCumulantGeneratingFunction,
@@ -351,6 +360,92 @@ def inverse_gaussian(mu=1, scale=1):
         d3K=lambda t, mu=mu: 3 * mu**5 / (1 - 2 * mu**2 * t) ** 2.5,
         d4K=lambda t, mu=mu: 15 * mu**7 / (1 - 2 * mu**2 * t) ** 3.5,
         domain=Domain(l=1 / (2 * mu**2)),
+        scale=scale,
+    )
+
+
+def _digamma_inv(y):
+    r"""
+    Inverse of the digamma function on :math:`(0,\infty)`, by Newton's method from the starting
+    point of Minka (2000), Appendix C, which is close enough for a fixed number of steps to
+    reach machine precision. Vectorized; overflows to infinity for ``y`` above 709.
+
+    References
+    ----------
+    [1] Minka (2000) - Estimating a Dirichlet distribution
+    """
+    y = np.asarray(y, dtype=float)
+    with np.errstate(all="ignore"):
+        x = np.where(y >= -2.22, np.exp(y) + 0.5, -1 / (y - digamma(1)))
+        for _ in range(6):
+            step = (digamma(x) - y) / polygamma(1, x)
+            x = np.where(np.isfinite(x), x - step, x)
+    return x
+
+
+def gumbel(loc=0, scale=1):
+    r"""
+    Gumbel distribution of the maximum (type I extreme value distribution) with location
+    ``loc`` and scale ``scale``, as ``scipy.stats.gumbel_r(loc, scale)``.
+
+    The standard Gumbel variable, with cdf :math:`\exp(-e^{-x})`, is :math:`-\log E` for a
+    standard exponential :math:`E`, so its cgf is exact and in closed form,
+
+    .. math::
+        K(t) = \log\Gamma(1-t), \qquad t<1,
+
+    so :math:`t<1/\text{scale}` for the scaled variable. Its derivatives are polygamma
+    functions, :math:`K^{(k)}(t)=(-1)^k\psi^{(k-1)}(1-t)`, and the saddle point
+    :math:`t=1-\psi^{-1}(-x)` follows from the inverse of the digamma function :math:`\psi`.
+
+    The Gumbel distribution of the minimum, ``scipy.stats.gumbel_l(loc, scale)``, is that of
+    the negative: ``-1 * gumbel(-loc, scale)``, with cgf
+    :math:`\log\Gamma(1+\text{scale}\cdot t)+\text{loc}\cdot t`. It is the distribution of the
+    logarithm of a Weibull variable.
+
+    Parameters
+    ----------
+    loc : float, optional
+        Location, the mode. Default is 0.
+    scale : float, optional
+        Scale, positive. Default is 1, i.e., variance :math:`\pi^2/6`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    Notes
+    -----
+    Ohman-Strickland and Casella (2002) give this cgf, but print the density of the minimum
+    next to it. Their mean, :math:`\text{loc}-\text{scale}\cdot\psi(1)`, belongs to the
+    maximum, their third cumulant, :math:`\text{scale}^3\psi''(1)<0`, to the minimum; that of
+    the maximum is :math:`-\text{scale}^3\psi''(1)`.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.gumbel(loc=1, scale=2)
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)
+    (2.154431, 6.579736)
+
+    References
+    ----------
+    [1] Ohman-Strickland, Casella (2002) - Approximate and estimated saddlepoint
+    approximations, Section 5.2
+
+    [2] Johnson, Kotz, Balakrishnan (1995) - Continuous Univariate Distributions, Volume 2,
+    Chapter 22
+    """
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t: gammaln(1 - t),
+        dK=lambda t: -digamma(1 - t),
+        dK_inv=lambda x: 1 - _digamma_inv(-x),
+        d2K=lambda t: polygamma(1, 1 - t),
+        d3K=lambda t: -polygamma(2, 1 - t),
+        d4K=lambda t: polygamma(3, 1 - t),
+        domain=Domain(l=1),
+        loc=loc,
         scale=scale,
     )
 
