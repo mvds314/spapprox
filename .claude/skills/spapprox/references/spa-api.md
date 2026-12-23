@@ -166,6 +166,13 @@ interpolated by the quartic through that limit and $t=\pm h,\pm2h$
 through the four points). The quartic is ~7x more accurate than the cubic for the gamma. Both are exact for the normal. BW is far more accurate: gamma(3)
 max error ~0.4% vs ~2% (upper tail); B-P's $Q=S+S^2$ ES within 1% vs ~10%.
 
+**Support ends:** `_bound_partial_expectation` splits the value into $xP(X>x)$ and the mean excess
+$E[(X-x)^+]$ (mirrored for $t<0$), and replaces only impossible values: the probability is capped
+as in `cdf`, the excess by $e^{K(t)-tx}/(et)$ and by keeping the means on both sides of $x$ inside
+the support. `partial_expectation` is exact at and beyond a finite end
+(`_partial_expectation_at_ends`). `expected_shortfall` passes `bound_prob=False`: its quantile
+solves the formula for the probability, not the bound.
+
 `expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the
 saddle point $t$, so no second root solve), then $H(\text{VaR})/(1-q)$ (upper, losses) or
 $G(\text{VaR})/q$ (lower, returns). Continuous only, no `delta`, except with `backend="Gordy"`

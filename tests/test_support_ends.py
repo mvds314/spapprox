@@ -1,5 +1,6 @@
 """The saddle point equation and the cdf at, near and beyond the ends of a bounded support."""
 
+import itertools
 import subprocess
 import sys
 
@@ -161,3 +162,81 @@ def test_support_with_numerical_derivatives():
     assert approx.support() == (-np.inf, np.inf)
     x = np.array([-1.0, 0.0, 2.0])
     np.testing.assert_allclose(approx.cdf(x=x), sps.norm.cdf(x), atol=1e-6)
+
+
+PE_KWARGS = [{}, {"backend": "BW"}, {"order": 2}]
+
+
+@pytest.fixture(scope="module")
+def sign_flip_values(sign_flip):
+    """The 512 equally likely values of the sign-flip statistic."""
+    a = np.array([1.2, 2.4, 1.3, 1.3, 1.0, 1.8, 0.8, 4.6, 1.4])
+    return np.array(list(itertools.product([-1, 1], repeat=a.size))) @ a
+
+
+@pytest.mark.parametrize("shift", [0, 20, -20])
+@pytest.mark.parametrize("kwargs", PE_KWARGS)
+def test_partial_expectation_at_and_beyond_support_ends(sign_flip, kwargs, shift):
+    approx, m = sign_flip
+    approx = UnivariateSaddlePointApprox(approx.cgf + shift)
+    lo, hi, atom = shift - m, shift + m, 0.5**9
+    x = np.array([lo - 0.1, lo, hi, hi + 0.1])
+    lower = np.array([0, lo * atom, shift, shift])
+    np.testing.assert_allclose(approx.partial_expectation(x=x, **kwargs), lower, atol=1e-9)
+    upper = approx.partial_expectation(x=x, tail="upper", **kwargs)
+    np.testing.assert_allclose(upper, shift - lower, atol=1e-9)
+    assert approx.partial_expectation(x=hi, tail="upper", **kwargs) == 0
+
+
+@pytest.mark.parametrize("shift", [0, 20, -20])
+@pytest.mark.parametrize("kwargs", PE_KWARGS)
+def test_partial_expectation_near_support_ends(sign_flip, kwargs, shift):
+    """172.7 at the maximum and 1.08 at 1e-6 below it, before the bounds; exact 0.0309."""
+    approx, m = sign_flip
+    approx = UnivariateSaddlePointApprox(approx.cgf + shift)
+    lo, hi, atom = shift - m, shift + m, 0.5**9
+    d = np.array([1e-6, 1e-9, 1e-12])
+    upper = approx.partial_expectation(x=hi - d, tail="upper", **kwargs)
+    np.testing.assert_allclose(upper, hi * atom, rtol=1e-3)
+    lower = approx.partial_expectation(x=lo + d, **kwargs)
+    np.testing.assert_allclose(lower, lo * atom, rtol=1e-3)
+    for x, tail, y in ((hi - d, "lower", upper), (lo + d, "upper", lower)):
+        other = approx.partial_expectation(x=x, tail=tail, **kwargs)
+        np.testing.assert_allclose(other, shift - y, atol=1e-10)
+
+
+@pytest.mark.parametrize("kwargs", PE_KWARGS)
+def test_partial_expectation_is_possible(sign_flip, sign_flip_values, kwargs):
+    """Between x P(X > x) and m P(X > x), with the cdf of the same order, up to the maximum."""
+    approx, m = sign_flip
+    x = np.concatenate([np.linspace(1, m - 0.01, 60), m - np.logspace(-3, -12, 10)])
+    order = {"order": kwargs.get("order", 1)}
+    sf = approx.cdf(x=x, tail="upper", **order)
+    pe = approx.partial_expectation(x=x, tail="upper", **kwargs)
+    assert np.all(pe >= x * sf - 1e-12)
+    exact = np.array([np.mean(sign_flip_values * (sign_flip_values > v)) for v in x])
+    assert np.all(np.abs(pe - exact) < 0.25), np.abs(pe - exact).max()
+
+
+@pytest.mark.parametrize("kwargs", PE_KWARGS)
+def test_partial_expectation_without_atom(kwargs):
+    """The ends of a continuous variable carry no atom, and the bounds leave its values."""
+    approx = UnivariateSaddlePointApprox(gamma(3) + 2)
+    assert approx.partial_expectation(x=2.0, **kwargs) == 0
+    assert np.isclose(approx.partial_expectation(x=2.0, tail="upper", **kwargs), 5)
+    x = np.array([2.01, 2.5, 4.0, 5.0, 10.0, 30.0])
+    exact = 3 * sps.gamma(4).sf(x - 2) + 2 * sps.gamma(3).sf(x - 2)
+    np.testing.assert_allclose(
+        approx.partial_expectation(x=x, tail="upper", **kwargs), exact, rtol=0.03
+    )
+
+
+@pytest.mark.parametrize("kwargs", PE_KWARGS)
+def test_expected_shortfall_is_beyond_the_quantile(sign_flip, kwargs):
+    approx, m = sign_flip
+    order = {"order": kwargs.get("order", 1)}
+    for q in (0.9, 0.99, 0.995, 0.998, 0.9985):
+        var = approx.ppf(q, **order)
+        es = approx.expected_shortfall(q, **kwargs)
+        # Both NaN is allowed: the formula need not reach this level
+        assert (np.isnan(var) and np.isnan(es)) or var * (1 - 1e-3) <= es <= m * (1 + 1e-3)
