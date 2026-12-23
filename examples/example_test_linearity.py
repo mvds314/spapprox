@@ -20,8 +20,8 @@ a quadratic form, whatever the line and the variance of the errors. (Kuonen take
 the statistic in terms of ``y`` depends on ``beta`` for a general smoother. A local linear
 smoother reproduces straight lines, ``S x = x``, so for the one here it makes no difference.)
 
-Kuonen applies the test to the Great Barrier Reef and radiocarbon data, which are not listed in
-the thesis. The data below are simulated, with a slight curve. As in his Table 3.8, the p-values
+Kuonen applies the test to the Great Barrier Reef data, see ``example_Kuonen2001.py``, and to
+radiocarbon data. The data below are simulated, with a slight curve. As in his Table 3.8, the p-values
 as a function of ``h`` (the "significance trace") are compared with exact values, here by Imhof's
 method, and with Pearson's three-moment chi-squared approximation.
 """

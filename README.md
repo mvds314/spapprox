@@ -299,6 +299,7 @@ needs `statsmodels`.
 | [`example_portmanteau.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_portmanteau.py) | Box-Pierce and Ljung-Box tests on the residuals of a fitted AR(1) model, with the limit distribution as a weighted chi-squared sum, and a weighted version |
 | [`example_numdiff_backends.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_numdiff_backends.py) | numerical derivatives of a cgf with `numdifftools` and `findiff` |
 | [`example_Wang1990.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Wang1990.py), [`example_Kolassa2003.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Kolassa2003.py) | bivariate and multivariate cdf, reproducing published tables |
+| [`example_Kuonen2001.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_Kuonen2001.py) | tests of no effect and linearity on the Great Barrier Reef data, the coupon collector's problem, Huber's estimates and bootstrap-t coverage, reproducing published tables |
 | [`example_BarndorffNielsenCox1979.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_BarndorffNielsenCox1979.py) | double saddle point conditional pmf and cdf (with a cgf by quadrature) and conditional likelihood, reproducing published tables |
 
 ## Limitations and future work
