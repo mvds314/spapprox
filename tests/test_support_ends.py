@@ -1,0 +1,163 @@
+"""The saddle point equation and the cdf at, near and beyond the ends of a bounded support."""
+
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+import scipy.stats as sps
+
+from spapprox import (
+    Domain,
+    MixtureSaddlePointApprox,
+    MultivariateCumulantGeneratingFunction,
+    UnivariateCumulantGeneratingFunction,
+    UnivariateSaddlePointApprox,
+    UnivariateSaddlePointApproxMean,
+    binomial,
+    exponential,
+    gamma,
+    poisson,
+    univariate_empirical,
+)
+
+BACKENDS = [{}, {"backend": "BN"}, {"order": 2}]
+
+_OUTSIDE_SUPPORT_SCRIPT = """
+import numpy as np
+import spapprox as spa
+
+x = np.array([1.2, 2.4, 1.3, 1.3, 0.0, 1.0, 1.8, 0.8, 4.6, 1.4])
+approx = spa.UnivariateSaddlePointApproxMean(spa.univariate_empirical(x), 10)
+for v in (-1.0, 5.0, 1e6):
+    assert np.isnan(approx.cgf.dK_inv(v)), v
+    assert np.isnan(approx.pdf(x=v, normalize_pdf=False)), v
+    assert approx.pdf(x=v, normalize_pdf=False, fillna=0) == 0, v
+# A point without a saddle point does not spoil the others
+pdf = approx.pdf(x=np.array([-1.0, 2.0, 5.0]), normalize_pdf=False)
+assert np.isnan(pdf[[0, 2]]).all() and np.isclose(pdf[1], 0.5078, atol=1e-4), pdf
+cdf = approx.cdf(x=np.array([-1.0, 2.0, 5.0]))
+assert cdf[0] == 0 and 0 < cdf[1] < 1 and cdf[2] == 1, cdf
+"""
+
+
+def test_outside_support_terminates():
+    # Run in a subprocess so a regression to an endless recursion fails instead of hanging
+    try:
+        res = subprocess.run(
+            [sys.executable, "-c", _OUTSIDE_SUPPORT_SCRIPT],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("dK_inv did not terminate outside the support")
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.fixture(scope="module")
+def sign_flip():
+    """The sign-flip statistic of Robinson (1982), and its exact support points."""
+    a = np.array([1.2, 2.4, 1.3, 1.3, 1.0, 1.8, 0.8, 4.6, 1.4])
+    signs = [2 * binomial(1, 0.5) - 1] * a.size
+    cgf = MultivariateCumulantGeneratingFunction.from_univariate(*signs).ldot(a)
+    return UnivariateSaddlePointApprox(cgf), a.sum()
+
+
+@pytest.mark.parametrize("kwargs", BACKENDS)
+def test_cdf_at_and_beyond_support_ends(sign_flip, kwargs):
+    approx, m = sign_flip
+    for x in (m, m + 0.1):
+        assert approx.cdf(x=x, tail="upper", **kwargs) == 0
+        assert approx.cdf(x=x, **kwargs) == 1
+    assert approx.cdf(x=-m - 0.1, **kwargs) == 0
+    assert approx.cdf(x=-m - 0.1, tail="upper", **kwargs) == 1
+    # The smallest value has the probability of nine minus signs
+    assert np.isclose(approx.cdf(x=-m, **kwargs), 0.5**9)
+    assert np.isclose(approx.cdf(x=-m, tail="upper", **kwargs), 1 - 0.5**9)
+
+
+@pytest.mark.parametrize("kwargs", BACKENDS)
+def test_cdf_near_support_ends(sign_flip, kwargs):
+    """
+    The formulas diverge towards an atom at the end; the Chernoff bound stops them. The exact
+    probability is 1/512 from the second largest value, m - 1.6, up to the largest, m.
+    """
+    approx, m = sign_flip
+    d = np.array([1e-1, 1e-2, 1e-3, 1e-6, 1e-9, 1e-12])
+    upper = approx.cdf(x=m - d, tail="upper", **kwargs)
+    assert np.all((upper > 0) & (upper < 1.01 * 0.5**9)), upper
+    np.testing.assert_allclose(upper[3:], 0.5**9, rtol=1e-3)
+    np.testing.assert_allclose(approx.cdf(x=m - d, **kwargs), 1 - upper, atol=1e-12)
+    np.testing.assert_allclose(approx.cdf(x=d - m, **kwargs), upper, rtol=1e-3)
+
+
+@pytest.mark.parametrize("correction", [1, 2])
+@pytest.mark.parametrize("order", [1, 2])
+def test_lattice_cdf_at_support_ends(correction, order):
+    dist = sps.binom(5, 0.3)
+    approx = UnivariateSaddlePointApprox(binomial(5, 0.3))
+    x = np.arange(-1, 7)
+    kwargs = {"delta": 1, "correction": correction, "order": order}
+    lower, upper = approx.cdf(x=x, **kwargs), approx.cdf(x=x, tail="upper", **kwargs)
+    np.testing.assert_allclose(lower, dist.cdf(x), atol=0.02)
+    np.testing.assert_allclose(upper, dist.sf(x), atol=0.02)
+    assert lower[0] == 0 and np.all(lower[-2:] == 1)
+    assert upper[0] == 1 and np.all(upper[-2:] == 0)
+    if correction == 1:  # P(X > 4) = P(X = 5) exactly
+        assert np.isclose(upper[5], 0.3**5)
+
+
+@pytest.mark.parametrize("kwargs", BACKENDS)
+def test_cdf_at_lower_end(kwargs):
+    # An atom, as for the Poisson distribution at 0, or none, as for a continuous variable
+    assert np.isclose(UnivariateSaddlePointApprox(poisson(2)).cdf(x=0, **kwargs), np.exp(-2))
+    for cgf, lo in ((gamma(3), 0), (gamma(0.1) + 2, 2), (exponential(2) + gamma(3), 2)):
+        approx = UnivariateSaddlePointApprox(cgf)
+        assert approx.cdf(x=lo, **kwargs) == 0
+        assert approx.cdf(x=lo, tail="upper", **kwargs) == 1
+    # Just above the lower end the cdf keeps its relative accuracy
+    cdf = UnivariateSaddlePointApprox(gamma(3)).cdf(x=1e-10, **kwargs)
+    assert np.isclose(cdf, sps.gamma(3).cdf(1e-10), rtol=0.05, atol=0)
+
+
+def test_cdf_atom_of_sample_mean():
+    x = np.array([1.2, 2.4, 1.3, 1.3, 0.0, 1.0, 1.8, 0.8, 4.6, 1.4])
+    approx = UnivariateSaddlePointApproxMean(univariate_empirical(x), 10)
+    assert np.isclose(approx.cdf(x=0.0), 1e-10, rtol=1e-6, atol=0)
+    assert approx.cdf(x=4.6, tail="upper") == 0
+
+
+def test_finite_limit_at_finite_domain_bound_is_no_support_end():
+    """
+    K' of a cgf that is not steep has a finite limit at a finite bound of the domain. Beyond it
+    there is no saddle point, but the variable is unbounded, so the cdf is not 1 there.
+    """
+    cgf = UnivariateCumulantGeneratingFunction(
+        lambda t: t**2 / 2, dK=lambda t: t, d2K=lambda t: 1 + 0 * t, domain=Domain(l=2)
+    )
+    approx = UnivariateSaddlePointApprox(cgf)
+    assert np.isclose(approx.support()[1], 2)
+    assert np.isnan(approx.cgf.dK_inv(2.5))
+    assert np.isnan(approx.cdf(x=2.5))
+
+
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("tail", ["lower", "upper"])
+def test_batched_mixture_cdf_is_a_probability(order, tail):
+    """The mixture evaluates its components at once, with the same cap: one point, close to an
+    end for some components, gave 8.1 at order 1 and -2947 at order 2."""
+    mix = MixtureSaddlePointApprox.from_vasicek(
+        np.arange(1.0, 9.0), np.full(8, 0.04), 0.3, nodes=24
+    )
+    means = [float(c.cgf.dK0) for c in mix.components]
+    y = mix.cdf(np.quantile(means, [0.2, 0.5, 0.8]), order=order, tail=tail)
+    assert np.all((y >= 0) & (y <= 1)), y
+
+
+def test_support_with_numerical_derivatives():
+    """At a huge t the numerical derivative of K rounds to 0, which is no end of the support."""
+    approx = UnivariateSaddlePointApprox(UnivariateCumulantGeneratingFunction(lambda t: t**2 / 2))
+    assert approx.support() == (-np.inf, np.inf)
+    x = np.array([-1.0, 0.0, 2.0])
+    np.testing.assert_allclose(approx.cdf(x=x), sps.norm.cdf(x), atol=1e-6)

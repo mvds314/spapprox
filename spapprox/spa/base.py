@@ -259,6 +259,30 @@ def _lugannani_rice(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
         return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
 
 
+def _chernoff_cap(y, x, t, Kt, tail="lower", first=None):
+    r"""
+    The cdf approximation ``y``, or its upper tail, capped where it is impossible.
+
+    For :math:`t>0`, every variable satisfies the Chernoff bound
+    :math:`P(X\geq x)\leq e^{K(t)-tx}`, and for :math:`t<0` the lower tail does. Near an end of
+    the support that carries an atom, :math:`K''(t)` vanishes and the formulas diverge, but the
+    bound tends to the atom. ``first`` is for a second-order ``y``, whose extra term diverges
+    with either sign: a callable that returns the first-order values, which replace ``y`` where
+    it is negative or above the bound. Elementwise, as :func:`_lugannani_rice`.
+    """
+    with np.errstate(all="ignore"):
+        bound = np.exp(Kt - t * x)
+    # The bound is on the tail in the direction of t; y may be the other one
+    same = t < 0 if tail == "lower" else t > 0
+    other = t > 0 if tail == "lower" else t < 0
+    if first is not None:
+        bad = (same & ((y < 0) | (y > bound))) | (other & ((y > 1) | (y < 1 - bound)))
+        if np.any(bad):
+            y = np.where(bad, first(), y)
+    y = np.where(same & (y > bound), bound, y)
+    return np.where(other & (y < 1 - bound), 1 - bound, y)
+
+
 def _outlier_indices(outlier, n):
     """The index or indices ``outlier`` of a sample of size ``n``, checked, as a list of
     non-negative integers."""

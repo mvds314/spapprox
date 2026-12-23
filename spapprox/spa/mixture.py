@@ -26,6 +26,7 @@ from ..cgfs import (
 )
 from ..util import PandasWrapper
 from .base import (
+    _chernoff_cap,
     _check_correction,
     _check_order,
     _check_tilted_mean,
@@ -524,7 +525,7 @@ class MixtureSaddlePointApprox:
         interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
-        but for all components in one go. ``None`` for other options (e.g.,
+        and the cap of :func:`_chernoff_cap`, but for all components in one go. ``None`` for other options (e.g.,
         ``backend="BN"``) or without ``_batch_derivatives``. ``derivatives`` replaces
         ``_batch_derivatives``, for other cgfs of the same structure, see
         :meth:`_batched_gordy_parts`.
@@ -566,7 +567,7 @@ class MixtureSaddlePointApprox:
                 limit = 1 - limit
             fm, fp = (lr(s * h) for s in (-1, 1))
             quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
-            y = np.where(np.abs(T) < h, quad, lr(T))
+            y = first = np.where(np.abs(T) < h, quad, lr(T))
             if order == 2:
                 # the cubic through t = -2h, -h, h, 2h
                 h = width(UA._pe_singular_width)
@@ -579,6 +580,8 @@ class MixtureSaddlePointApprox:
                 cubic = cubic + coef[3][:, None]
                 sign = 1 if tail == "lower" else -1
                 y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
+            Kt, X, _, _, _ = derivatives(T)
+            y = _chernoff_cap(y, X, T, Kt, tail, (lambda: first) if order == 2 else None)
         return y
 
     @staticmethod
