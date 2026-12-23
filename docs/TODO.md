@@ -420,7 +420,7 @@ Manual note: indeed, this seems to need a fix
 - **Fix:** `pip install -e ".[numdiff]"`; bump actions; consider a version
   matrix that includes the declared floor (see item 16).
 
-### [ ] 65. `dK_inv` loops forever for `x` outside the support
+### [x] 65. `dK_inv` loops forever for `x` outside the support
 
 - **Where:** `spapprox/cgf_base.py:792`, `UnivariateCumulantGeneratingFunction.dK_inv`
 - **What:** the list fallback calls `self.dK_inv(xx, ...)` without `_safeguard=False`. A
@@ -435,8 +435,14 @@ Manual note: indeed, this seems to need a fix
 - **Fix:** pass `_safeguard=False` in the fallback, or return `fillna` for `x` outside the
   range of `dK` (`dK(-inf)`, `dK(inf)`) before any root finding. Regression test in a
   subprocess with a timeout, as for item 6.
+- **Resolved:** both. The fallback no longer returns to the safeguarded step, and what
+  Newton's method leaves unsolved is compared with the limits of `K'` (`_dK_limits`, moved
+  from `UnivariateSaddlePointApprox.support`) first: at and beyond them `dK_inv` returns
+  `fillna`, in about 0.05 s, also for one such point in an array. An explicit `method` or
+  `bracket` still raises. Regression test: `test_outside_support_terminates` in
+  `tests/test_support_ends.py`.
 
-### [ ] 66. Upper-tail cdf at the support maximum is not 0
+### [x] 66. Upper-tail cdf at the support maximum is not 0
 
 - **Where:** `UnivariateSaddlePointApprox.cdf(..., tail="upper")`, all backends
 - **What:** at `x` equal to the largest attainable value the upper tail should be 0 (or the
@@ -450,6 +456,17 @@ Manual note: indeed, this seems to need a fix
 - **Fix:** return the exact value at and beyond the support ends (from `support()`), and
   check monotonicity near them. The lattice route (`delta=0.2`) already gives Robinson's
   0.002.
+- **Resolved:** `cdf` returns the exact value at and beyond a finite support end
+  (`_bound_cdf`): 0, 1, or the atom `lim exp(K(t) - t e)` at the lower end. Just inside, where
+  the formulas diverge (10.7 at `a.sum() - 1e-12`), the tail is capped at the Chernoff bound
+  `exp(K(t) - t x)`, which tends to the atom, 1/512; an impossible second-order value (-5914
+  at `a.sum() - 1e-6`) is replaced by the first-order one. The continuous formula for this
+  discrete statistic is still not monotone near the maximum, 0.0010 at `a.sum() - 0.1` against
+  0.00195 closer by, but it stays below the bound. The searches over `t` (`ppf`,
+  `infer_t_range`) use the formula without the bounds, `_smooth_cdf`, as before. The batched
+  mixture cdf (`MixtureSaddlePointApprox._batched_cdf`) had the same bug, 8.1 and -2947 for a
+  Vasicek portfolio, and has the same cap (`_chernoff_cap` in `spa/base.py`). Regression
+  tests in `tests/test_support_ends.py`. See also item 71.
 
 ---
 
@@ -797,6 +814,24 @@ Contract violations and silently wrong results in narrower situations.
 - `spapprox/cgf_base.py:176`: `assert isinstance(domain, Domain)`; passing a lambda as
   `domain` gives an empty `AssertionError`.
 - **Fix:** raise `ValueError`/`TypeError` with a message.
+
+### [ ] 71. `partial_expectation` diverges at an atom at the end of the support
+
+- **Where:** `spapprox/spa/univariate.py`, `_tilted_tail_expectation`
+- **What:** the same breakdown as item 66, which was fixed for `cdf` only.
+- **Repro:** for the statistic of item 66, `partial_expectation(x=a.sum(), tail="upper")` is
+  172.7 and 1.08 at `a.sum() - 1e-6`; the exact value just below the maximum is
+  `a.sum() / 512 = 0.0309`.
+- **Fix:** use the atom at the end of the support, and a bound near it.
+
+### [ ] 72. `inverse_gaussian` accepts negative `x`
+
+- **Where:** `spapprox/cgfs.py`, `inverse_gaussian`
+- **What:** its `dK_inv` gives the same saddle point for `x` and `-x`, so the cdf at -1 equals
+  that at 1. `support()` returns `(-inf, inf)` instead of `(0, inf)`: `K'` tends to 0 like
+  `|t|^(-1/2)`, too slowly to be recognized as converging.
+- **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(1)).cdf(x=-1.0)` gives 0.699.
+- **Fix:** return NaN for `x <= 0` in `dK_inv`, and let a cgf declare its support.
 
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 

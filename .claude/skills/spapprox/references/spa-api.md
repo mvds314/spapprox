@@ -103,6 +103,14 @@ Note the implementations compute the singular expression anyway (inside
 `np.errstate(divide="ignore", invalid="ignore")`) and discard it -- vectorized
 masking rather than branching.
 
+**Support ends (`_bound_cdf`):** near an end with an atom $K''(t)\to 0$ and the formulas
+diverge, so the tail in the direction of $t$ is capped at the Chernoff bound $e^{K(t)-tx}$
+(order 2 first falls back to order 1 where it is negative or above the bound). At and beyond a
+finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the domain of $t$ is
+unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
+support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
+bounds, not `cdf(t=...)`, which jumps at the ends.
+
 **Lattice (`delta=span`):** `cdf(x, delta=...)` and `pdf(x, delta=...)` handle a discrete
 variable; `x` must lie on the lattice. The cdf is the second continuity correction of Daniels
 (1987) / Butler 1.2.3: $P(X\leq x)$ is evaluated at $x+\delta/2$ (so the saddlepoint solves

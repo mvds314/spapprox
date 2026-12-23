@@ -646,10 +646,12 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         loc, scale : float, optional
             Override the location and scale of the object for this evaluation.
         fillna : float, optional
-            Value returned where the solution is outside the domain. Default is NaN.
+            Value returned where the solution is outside the domain, and where there is none
+            because ``x`` lies outside the range of :math:`K'`, e.g., outside the range of the
+            data of an empirical cgf. Default is NaN.
         **kwargs
             Passed on to :func:`scipy.optimize.root_scalar`, e.g., ``method`` or
-            ``bracket``.
+            ``bracket``. With either of these, an ``x`` without a solution raises an exception.
 
         Returns
         -------
@@ -674,6 +676,10 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             # general root finders below
             y = self._dK_inv_newton(x, t0)
             missing = np.isnan(y) & np.isfinite(x)
+            if np.any(missing):
+                # At and beyond the limits of K' there is no solution to search for
+                lower, upper = self._dK_limits(loc=0, scale=1)
+                missing &= (x > lower) & (x < upper)
             if np.any(missing):
                 t0m = None if t0 is None else np.broadcast_to(t0, x.shape)[missing]
                 y = np.array(y, dtype=float)
@@ -789,12 +795,77 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 else:
                     y = np.asanyarray(
                         [
-                            self.dK_inv(xx, loc=0, scale=1, t0=None if t0 is None else t0[i])
+                            self.dK_inv(
+                                xx,
+                                loc=0,
+                                scale=1,
+                                t0=None if t0 is None else t0[i],
+                                # Newton's method already failed; without this the call would
+                                # come back here forever
+                                _safeguard=safeguard,
+                            )
                             for i, xx in enumerate(x)
                         ]
                     )
         cond = self.domain.is_in_domain(y)
         return np.where(cond, y / scale, fillna)
+
+    def _t_domain_bounds(self, scale=None):
+        """
+        Lower and upper bounds of the domain in terms of :math:`t`, possibly infinite. Linear
+        inequality constraints are not taken into account.
+        """
+        domain = self.domain.mul(1 / (self.scale if scale is None else scale))
+        lower = max(
+            (np.nanmax(v) for v in (domain.g, domain.ge) if v is not None), default=-np.inf
+        )
+        upper = min((np.nanmin(v) for v in (domain.l, domain.le) if v is not None), default=np.inf)
+        return lower, upper
+
+    def _dK_limits(self, loc=None, scale=None):
+        r"""
+        The limits of :math:`K'(t)` as :math:`t` tends to the lower and upper bound of the
+        domain, possibly infinite. :math:`K'` increases, so outside these limits the saddle
+        point equation has no solution. See
+        :meth:`spapprox.UnivariateSaddlePointApprox.support`.
+        """
+        loc = self.loc if loc is None else loc
+        scale = self.scale if scale is None else scale
+        return tuple(
+            self._dK_limit(b, s, loc, scale) for b, s in zip(self._t_domain_bounds(scale), (-1, 1))
+        )
+
+    def _dK_limit(self, t_bound, sign, loc, scale, max_iter=60, rtol=1e-10):
+        k = np.arange(max_iter)
+        if np.isinf(t_bound):
+            ts = sign * 2.0**k
+        else:
+            ts = t_bound * (1 - 2.0 ** (-k))
+            # Within about 1e-12 of a finite bound, K'(t) is rounding noise: where the cgf
+            # diverges there, its last values can stall and look converged, depending on
+            # the machine's rounding (e.g. 1 - b A(t) in CreditRisk+). So stop before.
+            ts = ts[np.abs(t_bound - ts) > 1e-12 * max(abs(t_bound), np.finfo(float).tiny)]
+        with np.errstate(all="ignore"):
+            xs = np.asarray(self.dK(ts, loc=loc, scale=scale), dtype=float)
+            sd = float(np.sqrt(self.d2K0)) * abs(scale / self.scale)
+        xs = xs[: np.argmax(np.isnan(xs))] if np.any(np.isnan(xs)) else xs
+        # K' increases, so from the first value that falls back on, they are no longer K': a
+        # numerical derivative rounds to exactly 0 at a huge t, which would look converged
+        with np.errstate(invalid="ignore"):
+            back = sign * np.diff(xs) < -1e-6 * np.maximum(sd, np.abs(xs[:-1]))
+        xs = xs[: np.argmax(back) + 1] if np.any(back) else xs
+        if len(xs) < 3 or np.isinf(xs[-1]):
+            return sign * np.inf
+        d1, d2 = xs[-1] - xs[-2], xs[-2] - xs[-3]
+        if np.abs(d1) > rtol * max(sd, np.abs(xs[-1])):
+            return sign * np.inf
+        # Aitken extrapolation of the (typically geometric) convergence
+        limit = xs[-1] - d1**2 / (d1 - d2) if d1 != d2 else xs[-1]
+        # K' increases, so a limit on the wrong side of the mean comes from beyond a pole that
+        # the declared domain does not exclude, and says nothing about the range of K'
+        if sign * (limit - float(self.dK(0, loc=loc, scale=scale))) < -rtol * sd:
+            return sign * np.inf
+        return 0.0 if np.abs(limit) <= rtol * sd else float(limit)
 
     def _dK_inv_newton(self, x, t0=None, max_iter=100):
         r"""

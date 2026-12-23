@@ -190,8 +190,10 @@ inside a bracket. K' increases, and a NaN K' lies outside the domain and bounds 
 the iterate then halves towards the last good point. Plain Newton from 0 fails for any convex
 K' that blows up at a bound (gamma, chi-square sums): its first step leaves the domain, every
 later iterate is NaN, and 50 iterations per method are wasted (0.5-1.2 s per point for an
-`ldot` marginal, which made the `KL` cdf slow). What it leaves NaN goes to the cascade;
-`_safeguard=False`, `method` or `bracket` skip it.
+`ldot` marginal, which made the `KL` cdf slow). What it leaves NaN is first compared
+with `_dK_limits` (the limits of K' at the ends of the domain, also behind `support()`): at or
+beyond them there is no saddle point and the result is `fillna`. The rest goes to the cascade,
+which raises on failure; `_safeguard=False`, `method` or `bracket` skip Newton and this check.
 
 For bracketing methods a valid bracket must be found first, which is done by
 walking `-0.9**i` / `0.9**i` until `dK` stops returning NaN and then widening by

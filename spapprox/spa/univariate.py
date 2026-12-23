@@ -12,6 +12,7 @@ from ..cgfs import UnivariateCumulantGeneratingFunction, univariate_sample_mean
 from ..util import PandasWrapper, fib, root_with_fallback, type_wrapper
 from .base import (
     SaddlePointApprox,
+    _chernoff_cap,
     _check_correction,
     _check_order,
     _check_tilted_mean,
@@ -399,6 +400,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         .. math::
             F(x) \approx \Phi\left(\frac{K'''(0)}{6 K''(0)^{3/2}}\right).
 
+        Near an end of a bounded support that carries an atom, e.g., the largest value of a
+        discrete variable, both approximations diverge. So the tail in the direction of
+        :math:`t` is capped at the Chernoff bound :math:`e^{K(t)-tx}`, which holds for every
+        variable and tends to the atom. At and beyond the ends of the support, see
+        :meth:`support`, the exact probability is returned, e.g., :math:`P(X>x)=0` at the
+        largest value. Where the second-order approximation below is negative or above the
+        bound, the first-order one is used.
+
         Close to :math:`t=0` both approximations suffer from catastrophic cancellation,
         so they are quadratically interpolated between the limit and the values at
         :math:`t=\pm h`, with :math:`h` given by ``_cdf_singular_width`` in
@@ -517,22 +526,105 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 x = np.asanyarray(x) + (delta if correction == 1 else delta / 2)
             if t is None:
                 t = self._dK_inv(x, **solver_kwargs)
-        kwargs = {"delta": delta, "correction": correction}
-        if backend == "LR":
-            y = np.asanyarray(
-                self._spapprox_cdf_LR(np.asanyarray(x), np.asanyarray(t), tail=tail, **kwargs)
-            )
-            if order == 2:
-                term = self._cdf_order2_term(np.asanyarray(x), np.asanyarray(t), **kwargs)
-                y = y - term if tail == "lower" else y + term
-        elif backend == "BN":
-            y = np.asanyarray(
-                self._spapprox_cdf_BN(np.asanyarray(x), np.asanyarray(t), tail=tail, **kwargs)
-            )
-        else:
-            raise ValueError("backend must be either 'LR' or 'BN'")
+        x, t = np.asanyarray(x), np.asanyarray(t)
+        kwargs = {"delta": delta, "correction": correction, "tail": tail}
+        y = self._cdf_formula(x, t, backend=backend, order=order, **kwargs)
+        y = self._bound_cdf(y, x, t, order=order, **kwargs)
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def _cdf_formula(self, x, t, backend="LR", delta=None, correction=2, order=1, tail="lower"):
+        """
+        The approximation of :meth:`cdf` at the saddle points ``t`` of the (continuity
+        corrected) points ``x``, without the bounds of :meth:`_bound_cdf`.
+        """
+        kwargs = {"delta": delta, "correction": correction}
+        if backend == "BN":
+            return np.asanyarray(self._spapprox_cdf_BN(x, t, tail=tail, **kwargs))
+        if backend != "LR":
+            raise ValueError("backend must be either 'LR' or 'BN'")
+        y = np.asanyarray(self._spapprox_cdf_LR(x, t, tail=tail, **kwargs))
+        if order == 2:
+            term = self._cdf_order2_term(x, t, **kwargs)
+            y = y - term if tail == "lower" else y + term
+        return y
+
+    def _smooth_cdf(self, t, delta=None, correction=None, **kwargs):
+        """
+        :meth:`_cdf_formula` as a function of ``t`` alone, for the searches over ``t``: unlike
+        :meth:`cdf` it does not jump at the ends of the support, and they recognize the end of
+        its usable range by the values it takes there.
+        """
+        correction = _check_correction(correction, delta)
+        x, t = np.asanyarray(self.cgf.dK(t)), np.asanyarray(t)
+        y = self._cdf_formula(x, t, delta=delta, correction=correction, **kwargs)
+        return y.tolist() if y.ndim == 0 else y
+
+    def _bound_cdf(self, y, x, t, delta=None, correction=2, order=1, tail="lower"):
+        r"""
+        Correct the approximation ``y`` of :meth:`_cdf_formula` where it breaks down, near and
+        beyond the ends of the support.
+
+        The tail in the direction of ``t`` is capped, see :func:`_chernoff_cap`. At and beyond
+        an end the probability is exact: 0, 1, or determined by the atom there.
+        """
+        lower_tail = tail == "lower"
+
+        def first():
+            return self._cdf_formula(x, t, delta=delta, correction=correction, tail=tail)
+
+        Kt = np.asanyarray(self.cgf.K(t))
+        y = _chernoff_cap(y, x, t, Kt, tail, first if order == 2 else None)
+
+        # A finite limit of K' is an end of the support only if t is unbounded on that side: a
+        # bounded variable has a finite K there
+        ends = [
+            end if np.isinf(b) else sign * np.inf
+            for end, b, sign in zip(self.support(), self._t_domain_bounds(), (-1, 1))
+        ]
+        lo, hi = ends
+        if np.isinf(lo) and np.isinf(hi):
+            return y
+        # x is where the saddle point equation is solved; the probability is that of X <= point
+        point = x if delta is None else x - _saddle_point_offset("lower", delta, correction)
+
+        def slack(end):  # for the rounding of the ends and of x
+            if np.isinf(end):
+                return 0.0
+            return 1e-14 * abs(end) if delta is None else delta / 4
+
+        below, above = point < lo - slack(lo), point >= hi - slack(hi)
+        y = np.where(below, 0.0 if lower_tail else 1.0, y)
+        y = np.where(above, 1.0 if lower_tail else 0.0, y)
+        if delta is None:
+            at_lo = ~below & ~above & (point <= lo + slack(lo))
+            if np.any(at_lo):
+                atom = self._end_atom(lo, -1)
+                y = np.where(at_lo, atom if lower_tail else 1 - atom, y)
+        elif correction == 1:
+            # P(X > x) is that of the largest lattice point alone, where K' has no solution
+            at_hi = ~below & ~above & (point >= hi - 5 * delta / 4)
+            if np.any(at_hi):
+                atom = self._end_atom(hi, 1)
+                y = np.where(at_hi, 1 - atom if lower_tail else atom, y)
+        return y
+
+    def _end_atom(self, end, sign, max_iter=60, tol=1e-8):
+        r"""
+        The probability :math:`P(X=e)` of the finite end :math:`e` of the support, the limit of
+        :math:`e^{K(t)-te}` as :math:`t\to\pm\infty` (``sign``); 0 if :math:`K(t)-te` does not
+        converge, as for a continuous variable.
+        """
+        ts = sign * 2.0 ** np.arange(max_iter) / np.sqrt(float(self.cgf.d2K0))
+        # Beyond this t, rounding dominates: of t * end, and of the t * loc inside K(t)
+        size = max(abs(end), abs(float(self.cgf.dK0)))
+        ts = ts[np.abs(ts) * size * np.finfo(float).eps < tol / 10]
+        with np.errstate(all="ignore"):
+            logs = np.asarray(self.cgf.K(ts), dtype=float) - ts * end
+        logs = logs[: np.argmin(np.isfinite(logs))] if not np.all(np.isfinite(logs)) else logs
+        if len(logs) < 2 or abs(logs[-1] - logs[-2]) > tol:
+            return 0.0
+        return float(np.exp(min(logs[-1], 0.0)))
 
     def _cdf_order2_term(self, x, t, delta=None, correction=2):
         r"""
@@ -763,7 +855,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         def f(t, logq):
             with np.errstate(all="ignore"):
-                S = float(self.cdf(t=t, order=order, tail="upper", **cdf_kwargs))
+                S = float(self._smooth_cdf(t, order=order, tail="upper", **cdf_kwargs))
             return np.log(S) - logq if 0 < S < np.inf else np.nan
 
         def solve(qq):
@@ -805,8 +897,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         q = np.asanyarray(q)
         cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
 
-        def cdf(*args, **kw):
-            return self.cdf(*args, order=order, **cdf_kwargs, **kw)
+        def cdf(t):
+            return self._smooth_cdf(t, order=order, **cdf_kwargs)
 
         if (
             order == 1
@@ -856,8 +948,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                                 for i in range(10000)
                                 if ~np.isnan(self.cgf.dK(1 * 0.9**i))
                             )
-                            cdf_lb = cdf(t=lb, fillna=np.nan)
-                            cdf_ub = cdf(t=ub, fillna=np.nan)
+                            cdf_lb = cdf(t=lb)
+                            cdf_ub = cdf(t=ub)
                             assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
                             lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
                             ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
@@ -869,7 +961,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                                 x_new = self.cgf.dK(lb_new)
                                 if not np.isnan(x_new):
                                     lb = lb_new
-                                    cdf_lb = cdf(t=lb, fillna=np.nan)
+                                    cdf_lb = cdf(t=lb)
                                     continue
                                 try:
                                     lb_scaling = next(lb_scalings)
@@ -881,7 +973,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                                 x_new = self.cgf.dK(ub_new)
                                 if not np.isnan(x_new):
                                     ub = ub_new
-                                    cdf_ub = cdf(t=ub, fillna=np.nan)
+                                    cdf_ub = cdf(t=ub)
                                     continue
                                 try:
                                     ub_scaling = next(ub_scalings)
@@ -1759,45 +1851,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         tuple of float
         """
         if not hasattr(self, "_support_cache"):
-            self._support_cache = tuple(
-                self._support_bound(b, s) for b, s in zip(self._t_domain_bounds(), (-1, 1))
-            )
+            self._support_cache = self.cgf._dK_limits()
         return self._support_cache
-
-    def _support_bound(self, t_bound, sign, max_iter=60, rtol=1e-10):
-        k = np.arange(max_iter)
-        if np.isinf(t_bound):
-            ts = sign * 2.0**k
-        else:
-            ts = t_bound * (1 - 2.0 ** (-k))
-            # Within about 1e-12 of a finite bound, K'(t) is rounding noise: where the cgf
-            # diverges there, its last values can stall and look converged, depending on
-            # the machine's rounding (e.g. 1 - b A(t) in CreditRisk+). So stop before.
-            ts = ts[np.abs(t_bound - ts) > 1e-12 * max(abs(t_bound), np.finfo(float).tiny)]
-        with np.errstate(all="ignore"):
-            xs = np.asarray(self.cgf.dK(ts), dtype=float)
-            sd = float(np.sqrt(self.cgf.d2K0))
-        xs = xs[: np.argmax(np.isnan(xs))] if np.any(np.isnan(xs)) else xs
-        if len(xs) < 3 or np.isinf(xs[-1]):
-            return sign * np.inf
-        d1, d2 = xs[-1] - xs[-2], xs[-2] - xs[-3]
-        if np.abs(d1) > rtol * max(sd, np.abs(xs[-1])):
-            return sign * np.inf
-        # Aitken extrapolation of the (typically geometric) convergence
-        limit = xs[-1] - d1**2 / (d1 - d2) if d1 != d2 else xs[-1]
-        return 0.0 if np.abs(limit) <= rtol * sd else float(limit)
 
     def _t_domain_bounds(self):
         """
         Lower and upper bounds of the domain of the cumulant generating function in terms of
         :math:`t`, possibly infinite. Linear inequality constraints are not taken into account.
         """
-        domain = self.cgf.domain.mul(1 / self.cgf.scale)
-        lower = max(
-            (np.nanmax(v) for v in (domain.g, domain.ge) if v is not None), default=-np.inf
-        )
-        upper = min((np.nanmin(v) for v in (domain.l, domain.le) if v is not None), default=np.inf)
-        return lower, upper
+        return self.cgf._t_domain_bounds()
 
     def infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=500):
         """
@@ -1833,8 +1895,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         # Determine initial range
         lb = next(-1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(-1 * 0.9**i)))
         ub = next(1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i)))
-        cdf_lb = self.cdf(x=self.cgf.dK(lb), t=lb, fillna=np.nan)
-        cdf_ub = self.cdf(x=self.cgf.dK(ub), t=ub, fillna=np.nan)
+        cdf_lb = self._smooth_cdf(lb)
+        cdf_ub = self._smooth_cdf(ub)
         if not (lb < ub and 0 <= cdf_lb < cdf_ub <= 1):
             raise ValueError(
                 "Could not infer a t range: the cdf is not valid and increasing at the initial "
@@ -1852,7 +1914,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 new = bound / scaling
                 x_new = self.cgf.dK(new)
                 if np.isfinite(x_new):
-                    cdf_new = self.cdf(x=x_new, t=new, fillna=np.nan)
+                    cdf_new = self._smooth_cdf(new)
                     if 0 <= cdf_new <= 1 and abs(cdf_new - target) < abs(cdf_bound - target):
                         bound, cdf_bound = new, cdf_new
                         continue
