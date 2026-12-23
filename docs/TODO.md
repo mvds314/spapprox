@@ -815,7 +815,7 @@ Contract violations and silently wrong results in narrower situations.
   `domain` gives an empty `AssertionError`.
 - **Fix:** raise `ValueError`/`TypeError` with a message.
 
-### [ ] 71. `partial_expectation` diverges at an atom at the end of the support
+### [x] 71. `partial_expectation` diverges at an atom at the end of the support
 
 - **Where:** `spapprox/spa/univariate.py`, `_tilted_tail_expectation`
 - **What:** the same breakdown as item 66, which was fixed for `cdf` only.
@@ -823,6 +823,16 @@ Contract violations and silently wrong results in narrower situations.
   172.7 and 1.08 at `a.sum() - 1e-6`; the exact value just below the maximum is
   `a.sum() / 512 = 0.0309`.
 - **Fix:** use the atom at the end of the support, and a bound near it.
+- **Resolved:** exact at and beyond a finite end (`_partial_expectation_at_ends`): 0, the mean,
+  or the lower end times its atom. Elsewhere `_bound_partial_expectation` splits the value into
+  `x P(X > x)` and the mean excess over `x`. The probability is capped as in `cdf`; the excess
+  is kept between 0 and bounds from the Chernoff argument and from the support, so that the mean
+  of `X` on either side of `x` stays inside the support. Only impossible values change. For
+  `gamma(0.1)` this also removes negative values of the lower tail over its whole lower half.
+  For a coarse discrete variable the bounds can move a value slightly away from the exact one,
+  where the continuous formula underestimates the probability. `expected_shortfall` bounds only
+  the excess, as its quantile solves the formula for the probability. Regression tests in
+  `tests/test_support_ends.py`.
 
 ### [ ] 72. `inverse_gaussian` accepts negative `x`
 

@@ -576,13 +576,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         Kt = np.asanyarray(self.cgf.K(t))
         y = _chernoff_cap(y, x, t, Kt, tail, first if order == 2 else None)
 
-        # A finite limit of K' is an end of the support only if t is unbounded on that side: a
-        # bounded variable has a finite K there
-        ends = [
-            end if np.isinf(b) else sign * np.inf
-            for end, b, sign in zip(self.support(), self._t_domain_bounds(), (-1, 1))
-        ]
-        lo, hi = ends
+        lo, hi = self._support_ends()
         if np.isinf(lo) and np.isinf(hi):
             return y
         # x is where the saddle point equation is solved; the probability is that of X <= point
@@ -608,6 +602,17 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 atom = self._end_atom(hi, 1)
                 y = np.where(at_hi, 1 - atom if lower_tail else atom, y)
         return y
+
+    def _support_ends(self):
+        """
+        :meth:`support`, but with an infinite bound where the domain of ``t`` is bounded: a
+        finite limit of :math:`K'` is an end of the support only if ``t`` is unbounded on that
+        side, as a bounded variable has a finite :math:`K` there.
+        """
+        return tuple(
+            end if np.isinf(b) else sign * np.inf
+            for end, b, sign in zip(self.support(), self._t_domain_bounds(), (-1, 1))
+        )
 
     def _end_atom(self, end, sign, max_iter=60, tol=1e-8):
         r"""
@@ -803,9 +808,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         def prob(x):  # the probability of the tail, P(X <= x) or P(X > x)
             with np.errstate(all="ignore"):
-                y = self.cdf(
-                    x=np.asanyarray(x, dtype=float), order=order, tail=tail, **cdf_kwargs
-                )
+                y = self.cdf(x=np.asanyarray(x, dtype=float), order=order, tail=tail, **cdf_kwargs)
             return np.asanyarray(y, dtype=float)
 
         def reached(x, q):  # x is at or above the quantile; False where prob is NaN
@@ -1121,6 +1124,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         Only continuous variables are supported. Kwok and Zheng (2018), Section 5.2.3, apply
         the continuous formulas to lattice valued portfolio losses with good results.
 
+        At and beyond a finite end of the support the value is exact, as for :meth:`cdf`. Close
+        to an end that carries an atom the formulas diverge, and the value is bounded: see
+        :meth:`_bound_partial_expectation`.
+
         Summaries of (32.19) circulate with errors: we found it given as
         :math:`\mu\Phi(w)+\phi(w)(w-x)/u`, :math:`\mu\Phi(w)+\phi(w)(w/u-\mu/u)` and
         :math:`\mu\Phi(w)+\phi(w)(w\mu/u-x/u)`, and the exact formula (32.18) with
@@ -1159,15 +1166,21 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         elif t is None:
             t = self._dK_inv(x, **solver_kwargs)
         wrapper = PandasWrapper(x)
-        y = self._partial_expectation(np.asanyarray(x), np.asanyarray(t), tail, backend, order)
+        x, t = np.asanyarray(x), np.asanyarray(t)
+        y = self._partial_expectation(x, t, tail, backend, order)
+        y = self._partial_expectation_at_ends(y, x, tail)
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
-    def _partial_expectation(self, x, t, tail="lower", backend="Martin", order=1):
+    def _partial_expectation(self, x, t, tail="lower", backend="Martin", order=1, bound_prob=True):
+        """
+        The approximation of :meth:`partial_expectation` at the saddle points ``t`` of ``x``,
+        bounded near the ends of the support, see :meth:`_bound_partial_expectation`.
+        """
         x, t = np.asanyarray(x), np.asanyarray(t)
         mu = self.cgf.dK0
         sign = 1 if tail == "lower" else -1
-        _, retval = self._tilted_tail_expectation(x, t, self._own_tilted_mean, tail, order)
+        p, retval = self._tilted_tail_expectation(x, t, self._own_tilted_mean, tail, order)
         retval = retval[..., 0]
         if backend == "BW":
 
@@ -1182,7 +1195,97 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             c = self._interpolate_near_zero_poly(correction, x, t, self._bw_limit())
             with np.errstate(invalid="ignore"):
                 retval = retval + sign * sps.norm.pdf(w_of(x, t)) * c
-        return retval
+        return self._bound_partial_expectation(retval, p, x, t, tail, order, bound_prob)
+
+    def _bound_partial_expectation(self, y, p, x, t, tail="lower", order=1, bound_prob=True):
+        r"""
+        Correct the partial expectation ``y``, with tail probability ``p``, where it is
+        impossible, which happens near an end of the support, above all one with an atom.
+
+        For :math:`t>0`, :math:`\mathbb{E}[X1_{X\geq x}]=xP(X\geq x)+\mathbb{E}[(X-x)^+]`. Both
+        parts are bounded in terms of :math:`B=e^{K(t)-tx}`: the probability by :math:`B`, see
+        :func:`_chernoff_cap`, and the excess by
+
+        .. math::
+            0\leq\mathbb{E}[(X-x)^+]\leq \min\Big(\frac{B}{et},\,(h-x)p,\,
+            \mu-l-(x-l)p\Big),
+
+        with :math:`p=P(X\geq x)` and :math:`[l,h]` the support. The first holds as
+        :math:`z^+\leq e^{tz-1}/t`, the others keep the means of :math:`X` on both sides of
+        :math:`x` inside the support. For :math:`t<0` the same holds for the lower tail and
+        :math:`\mathbb{E}[(x-X)^+]`; the tail against the direction of ``t`` is :math:`\mu` minus
+        the other. An impossible probability of order 2 is replaced by that of order 1, and an
+        impossible excess by the first-order one,
+        :math:`|x-\mu|(\phi(w)/|w|-\Phi(-|w|))`, before the bounds apply. Possible values are
+        not changed.
+
+        With ``bound_prob=False`` only the excess is corrected, for the expected shortfall:
+        there ``x`` is the quantile at which the formula for the probability, not its bound,
+        equals the level.
+        """
+        mu = self.cgf.dK0
+        s = np.where(t >= 0, 1.0, -1.0)
+        other = s > 0 if tail == "lower" else s < 0
+        lo, hi = self._support_ends()
+        with np.errstate(all="ignore"):
+            log_bound = np.asarray(self.cgf.K(t), dtype=float) - t * x
+            bound = np.exp(log_bound)
+            # The probability and the excess of the tail in the direction of t
+            prob = np.where(other, 1 - p, p)
+            excess = s * (np.where(other, mu - y, y) - x * prob)
+            # For rounding, which is relative to 1 for a complement
+            slack = 1e-10 * np.where(other, 1.0, bound)
+
+            valid = np.isfinite(bound)
+            bad_prob = valid & ~(prob <= bound + slack)
+            if order == 2:
+                bad_prob |= valid & (prob < -slack)
+            if not bound_prob:
+                bad_prob = np.zeros_like(bad_prob)
+            if order == 2 and np.any(bad_prob):
+                first = np.asarray(self._spapprox_cdf_LR(x, t, tail=tail), dtype=float)
+                prob = np.where(bad_prob, np.where(other, 1 - first, first), prob)
+            prob = np.where(bad_prob, np.fmin(prob, bound), prob)
+
+            # The distances of x and the mean to the end ahead of x, and to the one behind it
+            ahead = np.where(s > 0, hi - x, x - lo)
+            behind = np.where(s > 0, x - lo, hi - x)
+            mean_behind = np.where(s > 0, mu - lo, hi - mu)
+            max_excess = bound / (np.e * np.abs(t))
+            # fmin, as inf - inf is NaN for an infinite end
+            max_excess = np.fmin(max_excess, ahead * prob)
+            max_excess = np.fmin(max_excess, mean_behind - behind * prob)
+            max_excess = np.maximum(max_excess, 0)
+            slack = slack * (np.abs(x) + np.abs(mu))
+            bad_excess = valid & ~((excess >= -slack) & (excess <= max_excess + slack))
+            bad = bad_excess | bad_prob
+            if not np.any(bad):
+                return y
+            w = np.sqrt(np.maximum(-2 * log_bound, 0))
+            first = np.abs(x - mu) * (sps.norm.pdf(w) / w - sps.norm.sf(w))
+            first = np.where(np.isfinite(first), first, excess)
+            excess = np.where(bad_excess, np.clip(first, 0, max_excess), excess)
+            bounded = x * prob + s * excess
+            return np.where(bad, np.where(other, mu - bounded, bounded), y)
+
+    def _partial_expectation_at_ends(self, y, x, tail="lower"):
+        """
+        Replace the partial expectation ``y`` at and beyond a finite end of the support by its
+        exact value: 0, the mean, or determined by the atom at the lower end.
+        """
+        lo, hi = self._support_ends()
+        mu = float(self.cgf.dK0)
+        # The slack is for the rounding of the ends and of x, as in _bound_cdf
+        if np.isfinite(lo):
+            slack = 1e-14 * abs(lo)
+            y = np.where(x < lo - slack, 0.0 if tail == "lower" else mu, y)
+            at_lo = np.abs(x - lo) <= slack
+            if np.any(at_lo):
+                G = lo * self._end_atom(lo, -1)
+                y = np.where(at_lo, G if tail == "lower" else mu - G, y)
+        if np.isfinite(hi):
+            y = np.where(x >= hi - 1e-14 * abs(hi), mu if tail == "lower" else 0.0, y)
+        return y
 
     @property
     def _own_tilted_mean(self):
@@ -1481,7 +1584,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("delta and correction require backend='Gordy'")
         _check_pe_options(backend, order)
         t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
-        pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order)
+        pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order, bound_prob=False)
         y = pe / (1 - q) if tail == "upper" else pe / q
         return np.where(np.isnan(y), fillna, y)
 
@@ -1524,7 +1627,6 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 F, tail = F.reshape(np.shape(var)), tail.reshape(np.shape(var))
                 y = (mu * tail - var * (q - F)) / (1 - q)
         return np.where(np.isnan(y), fillna, y)
-
 
     def var_contributions(
         self, x=None, t=None, tilted_mean=None, order=1, fillna=np.nan, **solver_kwargs
