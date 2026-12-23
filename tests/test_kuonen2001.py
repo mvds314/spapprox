@@ -7,7 +7,8 @@ import pytest
 
 import spapprox as spa
 
-# Bottom depth and catch score, closed zone, 1993: ``trawl`` in the R package ``sm``
+# Bottom depth and catch score, closed zone, 1993: Poiner et al. (1997), from OzDASL,
+# http://www.statsci.org/data/oz/reef.html
 # fmt: off
 DEPTH = np.array([
     11, 9, 6, 21, 19, 17, 6, 24, 18, 20, 23, 29, 27, 27, 34, 32, 33, 36, 33, 32, 26, 29, 31,

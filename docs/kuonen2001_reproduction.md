@@ -23,8 +23,10 @@ of Table 7.5.
 
 ## Data
 
-The Great Barrier Reef data (Poiner et al. 1997) are `trawl` in the R package `sm`. The scripts
-`trw_nesg.q` and `trw_lfsg.q` of the package define the subsamples, both from the closed zone:
+The Great Barrier Reef data (Poiner et al. 1997; Bowman and Azzalini 1997) are from
+[OzDASL](http://www.statsci.org/data/oz/reef.html), which permits free use of its material and
+asks for an acknowledgement. The R package `sm` has the same 155 rows as `trawl`; its scripts
+`trw_nesg.q` and `trw_lfsg.q` define the subsamples, both from the closed zone:
 1993 with known depth for Section 3.5.1, and 1992 for Section 3.5.2, 42 observations each.
 
 ## Table 3.8: the transposed Cholesky factor

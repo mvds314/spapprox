@@ -53,8 +53,8 @@ Tables 3.2 to 3.4 (18 quadratic forms) are in ``tests/test_quadratic_form.py`` a
 ``example_studentized_huber.py``. ``docs/kuonen2001_reproduction.md`` lists all differences.
 
 Data: Poiner et al. (1997), The effects of prawn trawling in the far northern section of the
-Great Barrier Reef, CSIRO; ``trawl`` in the R package ``sm`` of Bowman and Azzalini (1997). Both
-subsamples are from the closed zone: 1993, with known depth, for the depth, and 1992 for the
+Great Barrier Reef, CSIRO; Bowman and Azzalini (1997), Applied smoothing techniques for data
+analysis. Obtained from OzDASL, http://www.statsci.org/data/oz/reef.html. Both subsamples are from the closed zone: 1993, with known depth, for the depth, and 1992 for the
 longitude.
 """
 
