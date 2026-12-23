@@ -81,7 +81,9 @@ References to `spapprox/spa.py` below predate its split into the package `spappr
   - [x] Butler, Wood (2004): look into truncated distributions: skill `butler-truncated-mgf`
   - [x] Check out the Bayesian application in Davison, Mastropietro (2009): skill
         `davison-mastropietro-mixtures`
-  - [ ] Use Ohman-Stricland, Casella (2002) for the cgf of the Gumbel distribution
+  - [x] Use Ohman-Strickland, Casella (2002) for the cgf of the Gumbel distribution: `gumbel`,
+        as `scipy.stats.gumbel_r`. The paper prints this cgf next to the density of
+        `gumbel_l`, whose cgf is `log Gamma(1 + scale t) + loc t`: `-1 * gumbel(-loc, scale)`
   - [ ] Check Kuonen (2005) for more advanced bootstrapping
   - [x] Check Schennach (2005) for another Bayesian application: skill `schennach-betel`
   - [x] Sort out: Holcblat (2018) - On the empirical saddlepoint approximation with application
