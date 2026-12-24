@@ -4,6 +4,8 @@ on Broda and Paolella's (2011) Examples 2 and 3: Student's t, the singly and the
 noncentral t.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -122,3 +124,108 @@ def test_shapes_and_errors():
         spa.MarginalSaddlePointApprox(spa.norm(), g=lambda y: y, g_inv=lambda x: x)
     with pytest.raises(ValueError):
         approx.ppf(1.0)
+
+
+def mixture_mean(c, n=10):
+    """
+    The cgf of the means of ``X`` and ``X^2`` of a sample of size ``n`` from the mixture of
+    ``N(-c, 1)`` and ``N(c, 1)``, Daniels and Young (1991), (5.1).
+    """
+    components = [
+        spa.multivariate_quadratic_form(A=[[[0.0]], [[1.0]]], mu=[m], b=[[1.0], [0.0]])
+        for m in (-c, c)
+    ]
+    return spa.multivariate_sample_mean(spa.mixture(components, [0.5, 0.5]), n)
+
+
+def studentized_mean(c):
+    """The marginal of ``mean / sd``, integrating out ``sd``."""
+    return spa.MarginalSaddlePointApprox(
+        mixture_mean(c),
+        g=lambda y: np.array([y[0] * y[1], y[1] ** 2 * (1 + y[0] ** 2)]),
+        g_inv=lambda x: np.array([x[0] / np.sqrt(x[1] - x[0] ** 2), np.sqrt(x[1] - x[0] ** 2)]),
+    )
+
+
+def standard_deviation(c):
+    """The marginal of ``sd``, integrating out ``mean / sd``."""
+    return spa.MarginalSaddlePointApprox(
+        mixture_mean(c),
+        g=lambda y: np.array([y[0] * y[1], y[0] ** 2 * (1 + y[1] ** 2)]),
+        g_inv=lambda x: np.array([np.sqrt(x[1] - x[0] ** 2), x[0] / np.sqrt(x[1] - x[0] ** 2)]),
+        support=(0, np.inf),
+    )
+
+
+@pytest.mark.parametrize("k", [1, 5])
+def test_integrate_student_t(k):
+    """
+    The joint density is exact up to the normalizing constant of the chi-square, so its integral
+    is the t density times that constant. The denominator must not be integrated over negative
+    values, where the joint density has a mirror image.
+    """
+    y = np.array([-3.0, -0.5, 0.0, 1.0, 20.0])
+    constant = spa.UnivariateSaddlePointApprox(spa.chi2(k))._pdf_normalization
+    f = t_approx(k).pdf(y, backend="integrate")
+    np.testing.assert_allclose(f, constant * sps.t(k).pdf(y), rtol=1e-6)
+
+
+@pytest.mark.slow
+def test_integrate_student_t_cdf():
+    approx, ref = t_approx(5), sps.t(5)
+    y = np.array([-np.inf, -3.0, 0.0, 1.0, np.inf, np.nan])
+    np.testing.assert_allclose(approx.cdf(y, backend="integrate"), ref.cdf(y), atol=1e-8)
+    assert approx.ppf(0.9, backend="integrate") == pytest.approx(ref.ppf(0.9), rel=1e-6)
+
+
+def test_normalize_heavy_tail():
+    """The Cauchy: the normalizing integral has a power tail."""
+    y = np.array([-3.0, 0.5, 100.0])
+    f = t_approx(1).pdf(y, normalize_pdf=True)
+    np.testing.assert_allclose(f, sps.t(1).pdf(y), rtol=1e-7)
+
+
+@pytest.mark.slow
+def test_normalize_on_infinite_support():
+    """
+    Daniels and Young (1991), Table 2 (a), Laplace; took over 10 minutes on the default, infinite
+    support, as the solver went far into the tail.
+    """
+    y = np.array([0.1, 0.3, 0.5, 0.9, 1.5, 1.9])
+    f = studentized_mean(2.0).pdf(y, normalize_pdf=True)
+    np.testing.assert_allclose(f, [1.1347, 0.7441, 0.3596, 0.0606, 0.0059, 0.0019], atol=6e-4)
+
+
+def test_two_peaks():
+    """
+    Where the integrand has two peaks, the equations are solved by the trough between them: the
+    Laplace approximation was NaN there, and now falls back on numerical integration.
+    """
+    approx = standard_deviation(2.0)
+    low, high = np.array([0.9, 1.5, 1.7]), np.array([1.9, 2.1])
+    with pytest.warns(RuntimeWarning, match="more than one peak"):
+        f = approx.pdf(low)
+    np.testing.assert_allclose(f, approx.pdf(low, backend="integrate"), rtol=1e-12)
+    # Table 2 (b): integrated, there normalized by the integral 1.0604; and Laplace
+    np.testing.assert_allclose(f / 1.0604, [0.0079, 0.2289, 0.5584], atol=2e-4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        np.testing.assert_allclose(approx.pdf(high), [1.4790, 1.5105], atol=1e-4)
+
+
+@pytest.mark.slow
+def test_two_peaks_normalized():
+    """Daniels and Young (1991), Table 2 (b), integrated."""
+    approx = standard_deviation(2.0)
+    s = np.array([0.7, 1.1, 1.5, 1.7, 2.1, 2.5])
+    f = approx.pdf(s, normalize_pdf=True, backend="integrate")
+    np.testing.assert_allclose(f, [0.0028, 0.0234, 0.2289, 0.5584, 1.2278, 0.5761], atol=5e-4)
+    sf = [0.9997, 0.9958, 0.9587, 0.8829, 0.4995, 0.1062]
+    np.testing.assert_allclose(1 - approx.cdf(s, backend="integrate"), sf, atol=6e-4)
+    with pytest.warns(RuntimeWarning, match="more than one peak"):
+        np.testing.assert_allclose(1 - approx.cdf(1.5), 0.9587, atol=6e-4)
+
+
+def test_invalid_backend():
+    with pytest.raises(ValueError, match="backend"):
+        t_approx(5).pdf(0.0, backend="quad")

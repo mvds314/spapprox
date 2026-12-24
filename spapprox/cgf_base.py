@@ -4390,11 +4390,10 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             scale=1,
             dK=lambda t, cgfs=cgfs: np.array([cgf.dK(ti) for ti, cgf in zip(t.T, cgfs)]).T,
             # These einsums effectively put the univariate derivatives on the diagonal
-            d2K=np.vectorize(
-                lambda t, cgfs=cgfs: np.einsum(
-                    "i,ij->ij", np.array([cgf.d2K(ti) for ti, cgf in zip(t.T, cgfs)]), np.eye(dim)
-                ),
-                signature=f"({dim})->({dim},{dim})",
+            d2K=lambda t, cgfs=cgfs: np.einsum(
+                "i...,ij->...ij",
+                np.array([cgf.d2K(ti) for ti, cgf in zip(t.T, cgfs)]),
+                np.eye(dim),
             ),
             d3K=np.vectorize(
                 lambda t, cgfs=cgfs: np.einsum(
