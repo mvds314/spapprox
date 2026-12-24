@@ -168,7 +168,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   dimension also the cdf and quantiles.
 - **Marginals of transformed vectors** (`MarginalSaddlePointApprox`): the density and cdf of
   `Y_1` where `X = g(Y)` has a bivariate cgf (Daniels and Young, 1991), e.g., the noncentral
-  and doubly noncentral t, which have no moment generating function themselves.
+  and doubly noncentral t, which have no moment generating function themselves. By the Laplace
+  approximation or, where that fails, by numerical integration (`backend="integrate"`).
 - **Quadratic forms in normal variables:** `quadratic_form` and `weighted_chi2`, with
   `imhof_sf`, Imhof's (1961) exact tail, as a reference.
 - **Ruin probabilities:** `RuinProbability(claims, intensity, premium)` gives the

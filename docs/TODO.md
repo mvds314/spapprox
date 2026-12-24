@@ -782,7 +782,7 @@ Contract violations and silently wrong results in narrower situations.
   and 0.011 saddle point (two-sided), and the intervals (1.88, 13.53) and (1.92, 13.57), as
   published up to 0.01. The other numbers do not use this value.
 
-### [ ] 68. `MarginalSaddlePointApprox` normalization is very slow on an infinite support
+### [x] 68. `MarginalSaddlePointApprox` normalization is very slow on an infinite support
 
 - **Where:** `spapprox/spa/ratio.py:743-756`, `MarginalSaddlePointApprox._normalization`;
   also `RatioSaddlePointApprox._pdf_normalization` (`ratio.py:481`)
@@ -793,8 +793,16 @@ Contract violations and silently wrong results in narrower situations.
   could integrate over `(0, inf)` only.
 - **Fix:** find the effective support first (where the log density drops below a threshold)
   and integrate there, vectorized.
+- **Resolved:** `_outward_masses` integrates over panels that double in width from `alpha`
+  outwards, and stops where a panel is negligible or, for a power tail, where the rest is a
+  geometric series. The saddle point solver is a damped Newton method that fails fast, and the
+  continuation no longer retries the full step after each halving. The `lambda` marginal takes
+  10-20 s on the infinite support. `RatioSaddlePointApprox` still uses `quad` (0.2-2 s),
+  now in units of the spread around the center: with a narrow peak far from 0 it missed the
+  peak and returned 0. Tests: `test_normalize_*` in `tests/test_marginal.py`,
+  `test_normalization_narrow_peak_away_from_zero` in `tests/test_ratio.py`.
 
-### [ ] 69. `MarginalSaddlePointApprox._solve` can land on a maximum
+### [x] 69. `MarginalSaddlePointApprox._solve` can land on a maximum
 
 - **Where:** `spapprox/spa/ratio.py:657`
 - **What:** it root-finds the stationarity condition in the nuisance variable. When the
@@ -804,6 +812,14 @@ Contract violations and silently wrong results in narrower situations.
   silent half value, but there is no integrated backend to fall back on.
 - **Fix:** minimize instead of root finding (check the second derivative), or offer a
   `backend="integrate"` for the marginal.
+- **Resolved:** `pdf`, `cdf` and `ppf` take `backend="integrate"`, which integrates the joint
+  density over `y_2` and reproduces the integrated columns of Tables 2 (a) and (b) up to 5e-4.
+  With the default `"laplace"`, points where the solution is a maximum use it too, with a
+  `RuntimeWarning`. Minimizing instead does not help: near the split the Laplace value is up to
+  twice too large, below it about half. Tests: `test_two_peaks*`, `test_integrate_student_t*`.
+- **Open:** if the peaks differ in height, the Laplace backend can follow one of them without
+  noticing the other. `"integrate"` only looks for the range from that peak outwards, so it
+  misses a peak beyond a gap where the integrand is below `exp(-40)` of the first.
 
 ---
 

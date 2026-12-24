@@ -17,7 +17,7 @@ from ..cgfs import (
     multivariate_sample_mean,
     _rotate_quadratic_forms,
 )
-from ..util import PandasWrapper, root_with_fallback
+from ..util import PandasWrapper
 from .multivariate import BivariateSaddlePointApprox
 from .univariate import UnivariateSaddlePointApprox
 
@@ -63,6 +63,85 @@ def _increasing_root(f, x0=0.0, max_doublings=64):
         else:
             a, fa = m, fm
     return np.nan
+
+
+def _adaptive_gauss(f, a, b, atol=1e-10, rtol=1e-8, max_depth=20):
+    """Integral of the vectorized ``f`` over ``[a, b]``: Gauss-Legendre with 20 nodes, the error
+    estimated from 12 nodes, on halves of the interval where that error is too large."""
+    (x, w), (x0, w0) = _GAUSS
+    half = (b - a) / 2
+    values = f(a + half * (1 + np.r_[x, x0]))
+    value = half * (w @ values[: x.size])
+    error = abs(value - half * (w0 @ values[x.size :]))
+    if not error > max(atol, rtol * abs(value)) or max_depth == 0:
+        return float(value)
+    m = a + half
+    return sum(
+        _adaptive_gauss(f, c, d, atol / 2, rtol, max_depth - 1) for c, d in ((a, m), (m, b))
+    )
+
+
+_GAUSS = tuple(np.polynomial.legendre.leggauss(n) for n in (20, 12))
+
+
+def _outward_masses(f, center, scale, support=(-np.inf, np.inf), rtol=1e-9, max_panels=200):
+    r"""
+    Integrals of a density ``f`` over panels that double in width outwards from ``center``.
+
+    Each side stops at the end of the support, or at the first panel whose mass is below
+    ``rtol`` times the total so far. Points far in the tail, where ``f`` can be slow or
+    impossible to evaluate, are thus not visited, unlike in a quadrature over the whole line.
+    The masses of the panels in a power tail decrease by a constant factor; once they do, the
+    rest of the tail is the sum of a geometric series.
+
+    Parameters
+    ----------
+    f : callable
+        The density at a 1-d array.
+    center : float
+        Where to start, near the bulk of the mass and inside the support.
+    scale : float
+        Width of the first panel on either side, about a standard deviation.
+    support : tuple of float, optional
+        Where the density lives.
+    rtol : float, optional
+        Relative mass of a panel at which to stop.
+    max_panels : int, optional
+        Bound on the number of panels on one side.
+
+    Returns
+    -------
+    tuple of array
+        The increasing edges of the panels, infinite for the rest of a power tail, and the
+        mass of each panel. A ``nan`` mass stops its side.
+    """
+    sides, total = [], 0.0
+    for direction, end in ((-1, support[0]), (1, support[1])):
+        a, width, side, factor = float(center), scale, [], np.nan
+        for _ in range(max_panels):
+            if direction * (end - a) <= 0:
+                break
+            b = center + direction * width
+            if direction * (end - b) < 0:
+                b = float(end)
+            mass = _adaptive_gauss(f, min(a, b), max(a, b))
+            side.append((b, mass))
+            total += mass
+            if not abs(mass) > rtol * abs(total):
+                break
+            if np.isinf(end) and len(side) > 1 and side[-2][1] > mass > 0:
+                previous, factor = factor, mass / side[-2][1]
+                rest = mass * factor / (1 - factor)
+                # The error of the factor, amplified by the sum of the series
+                if abs(factor - previous) * rest / (factor * (1 - factor)) < rtol * total / 10:
+                    side.append((direction * np.inf, rest))
+                    total += rest
+                    break
+            a, width = b, 2 * width
+        sides.append(side)
+    left, right = sides
+    edges = [b for b, _ in left[::-1]] + [float(center)] + [b for b, _ in right]
+    return np.array(edges), np.array([m for _, m in left[::-1]] + [m for _, m in right])
 
 
 class RatioSaddlePointApprox:
@@ -481,7 +560,21 @@ class RatioSaddlePointApprox:
     def _pdf_normalization(self):
         if not hasattr(self, "_pdf_normalization_cache"):
             with np.errstate(all="ignore"):
-                val, _ = quad(lambda r: np.nan_to_num(self._pdf_at(r)), -np.inf, np.inf, limit=200)
+                center = self._center()
+                height = self._pdf_at(center)
+                # The standard deviation of a normal density of this height. In these units
+                # around the center, the quadrature cannot miss a narrow peak far from 0
+                scale = 1 / (np.sqrt(2 * np.pi) * height) if height > 0 else 1 + abs(center)
+
+                def f(u):
+                    return scale * np.nan_to_num(self._pdf_at(center + scale * u))
+
+                # Split at R = 0, often the end of the support, and close to the center
+                cuts = {-np.inf, 0.0, np.inf, -center / scale}
+                if abs(center) > 10 * scale:
+                    cuts.add(-10.0 * np.sign(center))
+                cuts = sorted(cuts)
+                val = sum(quad(f, a, b, limit=200)[0] for a, b in zip(cuts, cuts[1:]))
             self._pdf_normalization_cache = val
         return self._pdf_normalization_cache
 
@@ -574,6 +667,20 @@ class MarginalSaddlePointApprox:
     where a step fails. At :math:`y_1=\alpha` the cdf formula has a removable singularity; it
     is interpolated across it.
 
+    This is the Laplace approximation (``backend="laplace"``) of the integral over :math:`y_2`
+    of the saddle point density of :math:`Y`,
+
+    .. math::
+        \hat f(y_1) = \int \frac{|\det\partial g/\partial y|}{2\pi\sqrt{\det K''(\hat t)}}
+        \exp\big(K(\hat t)-\hat t^\top g(y)\big)\,dy_2, \qquad K'(\hat t)=g(y).
+
+    It needs an integrand with a single peak in :math:`y_2`. With two peaks, as for the
+    standard deviation of a sample from a mixture of two normals [1, Section 5], the solution
+    of the equations can be the trough between them. There the integral is computed
+    numerically instead, with a warning. Close to such points the Laplace approximation is
+    poor, and a second peak away from the solution goes unnoticed. ``backend="integrate"``
+    computes the integral at every point: slower, but accurate in these cases.
+
     For Student's t the renormalized density is exact; for the noncentral t, scipy's ``nct``,
     the renormalized density is within 0.5% and the cdf within 7e-4. See
     ``examples/example_noncentral_t.py``.
@@ -585,8 +692,9 @@ class MarginalSaddlePointApprox:
     g : callable
         :math:`g(y)`, mapping an array of shape ``(2,)`` to one of shape ``(2,)``.
     g_inv : callable
-        :math:`g^{-1}(x)`, the same way; used once, for :math:`\alpha` and the start of the
-        continuation.
+        :math:`g^{-1}(x)`, the same way; used for :math:`\alpha` and the start of the
+        continuation, and by ``backend="integrate"`` to leave out values of :math:`y_2` that
+        are not of the form :math:`g^{-1}(x)`, e.g., a negative standard deviation.
     dg : callable, optional
         The Jacobian :math:`\partial g/\partial y` at :math:`y`, shape ``(2, 2)``, column
         :math:`j` the derivative in :math:`y_j`. By default, central differences of ``g``.
@@ -631,7 +739,7 @@ class MarginalSaddlePointApprox:
             raise TypeError(
                 "cgf should be a MultivariateCumulantGeneratingFunction of dimension 2"
             )
-        self.cgf, self.g, self.support = cgf, g, tuple(support)
+        self.cgf, self.g, self.g_inv, self.support = cgf, g, g_inv, tuple(support)
         self.dg = dg if dg is not None else self._numerical_dg
         self.d2g = d2g if d2g is not None else self._numerical_d2g
         y0 = np.asarray(g_inv(np.asarray(cgf.dK0, dtype=float)), dtype=float)
@@ -640,6 +748,7 @@ class MarginalSaddlePointApprox:
         self.alpha = float(y0[0])
         # Solved points (y_1, (t_1, t_2, y_2)), starting with alpha, where t = 0
         self._solved_y, self._solved_z = [self.alpha], [np.r_[0.0, 0.0, y0[1]]]
+        self._masses_cache = {}
 
     def _numerical_dg(self, y):
         h = 1e-6 * (1 + np.abs(y))
@@ -654,16 +763,55 @@ class MarginalSaddlePointApprox:
         e = np.array([0.0, h])
         return (self.g(y + e) - 2 * self.g(y) + self.g(y - e)) / h**2
 
-    def _solve(self, y1, z0):
-        """The saddle point ``(t_1, t_2, y_2)`` at ``y1``, starting at ``z0``; None if it fails."""
-        K = self.cgf
+    def _solve(self, y1, z0, max_iter=50):
+        """The saddle point ``(t_1, t_2, y_2)`` at ``y1`` by damped Newton iterations from
+        ``z0``; None if they fail, which takes few iterations, so that the caller can take a
+        smaller step."""
 
         def F(z):
             t, y = z[:2], np.array([y1, z[2]])
-            return np.r_[np.asarray(K.dK(t), dtype=float) - self.g(y), t @ self.dg(y)[:, 1]]
+            b = self.dg(y)[:, 1]
+            return np.r_[np.asarray(self.cgf.dK(t), dtype=float) - self.g(y), t @ b], b
 
-        res = root_with_fallback(F, z0, methods=("hybr", "lm"), atol=1e-10, tol=1e-12)
-        return None if res is None else res.x
+        z = np.array(z0, dtype=float)
+        with np.errstate(all="ignore"):
+            r, b = F(z)
+            for _ in range(max_iter):
+                t = z[:2]
+                H = np.asarray(self.cgf.d2K(t), dtype=float)
+                if not (np.isfinite(H).all() and np.isfinite(r).all() and np.linalg.det(H) > 0):
+                    return None
+                Hinv = np.linalg.inv(H)
+                info = b @ Hinv @ b  # squared scale of 1 / y_2
+                jac = np.zeros((3, 3))
+                jac[:2, :2], jac[:2, 2], jac[2, :2] = H, -b, b
+                jac[2, 2] = t @ self.d2g(np.array([y1, z[2]]))
+                try:
+                    step = np.linalg.solve(jac, r)
+                except np.linalg.LinAlgError:
+                    return None
+
+                def size(r):
+                    # Squared residual in units of the standard deviations of the tilted X
+                    return r[:2] @ Hinv @ r[:2] + r[2] ** 2 / info
+
+                old, lam = size(r), 1.0
+                distance = step[:2] @ H @ step[:2] + step[2] ** 2 * info
+                if distance < 1e-18:
+                    # Newton converges quadratically: this step reaches roundoff
+                    return z - step
+                for _ in range(12):
+                    z_new = z - lam * step
+                    r_new, b_new = F(z_new)
+                    if size(r_new) <= (1 - 1e-4 * lam) * old:
+                        break
+                    lam /= 2
+                else:
+                    # Rounding errors, above all of numerical derivatives of g multiplied by a
+                    # large t, can keep the residual from decreasing at the solution
+                    return z if distance < 1e-10 else None
+                z, r, b = z_new, r_new, b_new
+        return None
 
     def _path(self, y1):
         """Saddle points at the 1-d ``y1``, by continuation from alpha outwards; NaN rows where
@@ -680,18 +828,22 @@ class MarginalSaddlePointApprox:
             j = np.flatnonzero(between)[np.argmax(side * known[between])]
             prev_y, z = known[j], self._solved_z[j]
             for i in idx:
-                target, ok = y1[i], True
+                target, ok, limit = y1[i], True, np.inf
                 while prev_y != target and ok:
-                    step = target - prev_y
+                    # After a step that had to be halved, grow the steps again gradually: a
+                    # failing solve is much slower than a succeeding one
+                    step = np.clip(target - prev_y, -limit, limit)
                     for _ in range(40):
                         znew = self._solve(prev_y + step, z)
                         if znew is not None and np.isfinite(znew).all():
                             break
                         step /= 2
+                        limit = abs(step)
                     else:
                         ok = False
                         break
-                    prev_y, z = prev_y + step, znew
+                    prev_y = target if step == target - prev_y else prev_y + step
+                    z, limit = znew, 2 * limit
                 if ok:
                     out[i] = z
                     if len(self._solved_y) < 10000:
@@ -700,9 +852,11 @@ class MarginalSaddlePointApprox:
         return out
 
     def _terms(self, y1):
-        """``w``, ``u`` and ``d`` at the 1-d ``y1``."""
+        """``w``, ``u`` and ``d`` at the 1-d ``y1``, and where the solution is not a minimum in
+        ``y_2`` of the exponent, so that the Laplace approximation (``u`` is NaN) fails."""
         z = self._path(y1)
         w, u, d = (np.full(y1.size, np.nan) for _ in range(3))
+        trough = np.zeros(y1.size, dtype=bool)
         for i, (yy, zi) in enumerate(zip(y1, z)):
             if not np.all(np.isfinite(zi)):
                 continue
@@ -713,13 +867,197 @@ class MarginalSaddlePointApprox:
             with np.errstate(invalid="ignore", divide="ignore"):
                 w[i] = np.sign(yy - self.alpha) * np.sqrt(max(2 * r, 0.0))
                 inner = b @ np.linalg.solve(K2, b) + t @ self.d2g(y)
-                u[i] = np.sqrt(np.linalg.det(K2) * inner) / abs(np.linalg.det(J))
+                trough[i] = inner <= 0
+                u[i] = np.nan if trough[i] else np.sqrt(np.linalg.det(K2) * inner)
+                u[i] /= abs(np.linalg.det(J))
                 d[i] = 1 / (t @ J[:, 0])
-        return w, u, d
+        return w, u, d, trough
 
-    def pdf(self, y1, normalize_pdf=False, fillna=np.nan):
+    def _saddles(self, x, t0, floor, max_iter=60):
+        """Solve ``K'(t) = x`` for the rows of ``x`` by damped Newton iterations from the rows
+        of ``t0``; NaN rows where there is no solution, or where ``K(t) - t'x`` drops below
+        ``floor``. Its minimum is the exponent of the density."""
+        K = self.cgf
+        out = np.full(x.shape, np.nan)
+        todo, t = np.arange(len(x)), np.array(t0, dtype=float)
+
+        def objective(t, x):
+            return np.asarray(K.K(t), dtype=float) - np.sum(t * x, axis=1)
+
+        obj = objective(t, x)
+        for _ in range(max_iter):
+            grad = np.asarray(K.dK(t), dtype=float) - x
+            H = np.asarray(K.d2K(t), dtype=float)
+            det = np.linalg.det(H)
+            ok = np.isfinite(obj) & np.isfinite(det) & (det > 0) & np.isfinite(grad).all(axis=1)
+            ok &= obj > floor[todo]
+            todo, t, x, obj, grad, H = (v[ok] for v in (todo, t, x, obj, grad, H))
+            if not len(todo):
+                break
+            step = np.linalg.solve(H, grad[..., None])[..., 0]
+            decrement = np.sum(grad * step, axis=1)
+            # Rounding error of the objective, a difference that can be of large terms
+            noise = 1e-15 * np.sum(np.abs(t * x), axis=1)
+            lam = np.ones(len(todo))
+            new_t = t - step
+            new_obj = objective(new_t, x)
+            # Close to the solution the decrease is below the resolution of the objective
+            search = decrement >= 1e-9 + 100 * noise
+            for _ in range(30):
+                search = search & ~(new_obj <= obj - 1e-4 * lam * decrement)
+                if not search.any():
+                    break
+                lam[search] /= 2
+                new_t[search] = t[search] - lam[search, None] * step[search]
+                new_obj[search] = objective(new_t[search], x[search])
+            # Newton converges quadratically: the step just taken squares this decrement
+            done = decrement < 1e-12 + noise
+            out[todo[done]] = new_t[done]
+            keep = ~done & ~search
+            todo, t, x, obj = todo[keep], new_t[keep], x[keep], new_obj[keep]
+            if not len(todo):
+                break
+        return out
+
+    def _log_joint(self, y1, y2, t0, scale, floor):
+        """Log of the saddle point density of ``Y`` at the points ``(y1, y2)``, 1-d arrays, and
+        the saddle points, started at the rows of ``t0``; -inf where it does not exist, where
+        its exponent is below ``floor``, or where ``g_inv(g(y))`` is not ``y``, i.e., outside
+        the range on which ``g`` is a bijection. ``scale`` is the order of magnitude of
+        ``y2``."""
+        ys = np.column_stack([y1, y2])
+        x = np.array([self.g(y) for y in ys], dtype=float).reshape(ys.shape)
+        det = np.array([np.linalg.det(self.dg(y)) for y in ys])
+        back = np.array([self.g_inv(v) for v in x], dtype=float).reshape(ys.shape)
+        tol = 1e-4 * np.abs(ys) + 1e-8 * np.column_stack([np.ones(y2.size), scale])
+        out, saddles = np.full(y2.size, -np.inf), np.full(ys.shape, np.nan)
+        idx = np.flatnonzero((det != 0) & (np.abs(back - ys) <= tol).all(axis=1))
+        if idx.size:
+            t = self._saddles(x[idx], t0[idx], floor[idx])
+            good = np.isfinite(t).all(axis=1)
+            idx, t = idx[good], t[good]
+            saddles[idx] = t
+        if idx.size:
+            _, logdet = np.linalg.slogdet(np.asarray(self.cgf.d2K(t), dtype=float))
+            exponent = np.asarray(self.cgf.K(t), dtype=float) - np.sum(t * x[idx], axis=1)
+            out[idx] = exponent - logdet / 2 + np.log(np.abs(det[idx])) - np.log(2 * np.pi)
+        return np.where(np.isnan(out), -np.inf, out), saddles
+
+    def _integrated(self, y1, rtol=1e-9, drop=40.0):
         r"""
-        The marginal density :math:`\hat f(y_1)=\phi(w)/u`, see the class.
+        The density at the 1-d ``y1`` as the integral over :math:`y_2`, by Gauss-Legendre
+        quadrature over the range where the integrand is within a factor ``exp(-drop)`` of its
+        peak. All points are handled at once: the evaluations of the cgf are vectorized.
+        """
+        with np.errstate(all="ignore"):
+            return self._integrate_joint(np.asarray(y1, dtype=float), rtol, drop)
+
+    def _integrate_joint(self, y1, rtol, drop):
+        out = np.full(y1.size, np.nan)
+        # The solution of the Laplace approximation is a peak of the integrand, or a trough
+        z = self._path(y1)
+        rows = np.flatnonzero(np.isfinite(z).all(axis=1))
+        if not rows.size:
+            return out
+        y1, t0, center = y1[rows], z[rows, :2], z[rows, 2]
+        ys = np.column_stack([y1, center])
+        J = np.array([self.dg(y) for y in ys])
+        b = J[:, :, 1:]
+        H = np.asarray(self.cgf.d2K(t0), dtype=float)
+        width = 1 / np.sqrt((b.transpose(0, 2, 1) @ np.linalg.solve(H, b))[:, 0, 0])
+        scale = np.abs(center) + width
+        x0 = np.array([self.g(y) for y in ys])
+        floor = np.asarray(self.cgf.K(t0), dtype=float) - np.sum(t0 * x0, axis=1) - 2 * drop
+        # Per row, the points solved so far (sorted) and their saddle points, as starts
+        known = [(np.array([c]), t[None]) for c, t in zip(center, t0)]
+
+        def log_f(rows, y2):
+            """At the 2-d ``y2``, one row for each of ``rows``."""
+            start = np.empty(y2.shape + (2,))
+            for i, r in enumerate(rows):
+                for k in range(2):
+                    start[i, :, k] = np.interp(y2[i], known[r][0], known[r][1][:, k])
+            m = y2.shape[1]
+            values, t = self._log_joint(
+                np.repeat(y1[rows], m),
+                y2.ravel(),
+                start.reshape(-1, 2),
+                np.repeat(scale[rows], m),
+                np.repeat(floor[rows], m),
+            )
+            values, t = values.reshape(y2.shape), t.reshape(start.shape)
+            for i, r in enumerate(rows):
+                good = np.isfinite(values[i])
+                y, order = np.unique(np.r_[known[r][0], y2[i, good]], return_index=True)
+                known[r] = y, np.vstack([known[r][1], t[i, good]])[order]
+            return values
+
+        top = log_f(np.arange(y1.size), center[:, None])[:, 0]
+        failed = ~np.isfinite(top)
+        # The range outside which the integrand is negligible, by steps that double. The
+        # integrand can stop abruptly, at the edge of the range of y_2
+        ends = np.empty((2, y1.size))
+        for direction, end in zip((-1, 1), ends):
+            inside, outside = np.zeros(y1.size), width / 2
+            todo = np.flatnonzero(~failed)
+            for _ in range(40):
+                values = log_f(todo, (center + direction * outside)[todo, None])[:, 0]
+                top[todo] = np.maximum(top[todo], values)
+                todo = todo[values >= top[todo] - drop]
+                if not todo.size:
+                    break
+                inside[todo] = outside[todo]
+                outside[todo] *= 2
+            failed[todo] = True
+            todo = np.flatnonzero(~failed)
+            for _ in range(15):
+                if not todo.size:
+                    break
+                grid = np.linspace(inside[todo], outside[todo], 10, axis=1)
+                values = log_f(todo, center[todo, None] + direction * grid[:, 1:-1])
+                top[todo] = np.maximum(top[todo], np.max(values, axis=1))
+                again = []
+                for i, r in enumerate(todo):
+                    side = np.r_[np.inf, values[i], -np.inf]
+                    j = np.flatnonzero(side >= top[r] - drop)[-1]
+                    inside[r], outside[r] = grid[i, j], grid[i, j + 1]
+                    smooth = 0 < j and side[j] < top[r] - drop / 2
+                    if not smooth and outside[r] - inside[r] > 1e-11 * outside[r]:
+                        again.append(r)
+                todo = np.array(again, dtype=int)
+            end[:] = center + direction * outside
+        nodes, weights = np.polynomial.legendre.leggauss(16)
+        value, todo = np.full(y1.size, np.nan), np.flatnonzero(~failed)
+        for panels in (3, 6, 12, 24, 48, 96):
+            half = (ends[1] - ends[0])[todo] / (2 * panels)
+            unit = (2 * np.arange(panels)[:, None] + 1 + nodes).ravel()
+            f = np.exp(log_f(todo, ends[0][todo, None] + half[:, None] * unit))
+            new, old = half * (f @ np.tile(weights, panels)), value[todo]
+            value[todo] = new
+            todo = todo[~(np.abs(new - old) <= rtol * new)]
+            if not todo.size:
+                break
+        out[rows] = value
+        return out
+
+    @staticmethod
+    def _check_backend(backend):
+        if backend not in ("laplace", "integrate"):
+            raise ValueError("backend must be either 'laplace' or 'integrate'")
+
+    @staticmethod
+    def _warn_trough():
+        warnings.warn(
+            "The Laplace approximation fails at some points, where the integrand has more than "
+            "one peak; numerical integration is used there. Use backend='integrate' to "
+            "integrate numerically at all points.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+    def pdf(self, y1, normalize_pdf=False, fillna=np.nan, backend="laplace"):
+        r"""
+        The marginal density :math:`\hat f(y_1)`, see the class.
 
         Parameters
         ----------
@@ -729,33 +1067,59 @@ class MarginalSaddlePointApprox:
             Divide by the integral of the density over ``support``, computed once.
         fillna : float, optional
             The value to replace NaNs with.
+        backend : str, optional
+            ``"laplace"`` (default), :math:`\phi(w)/u`, or ``"integrate"``, the numerical
+            integral over :math:`y_2`.
         """
+        self._check_backend(backend)
         wrapper = PandasWrapper(y1)
         y = np.atleast_1d(np.asarray(y1, dtype=float))
-        w, u, _ = self._terms(y.reshape(-1))
-        f = sps.norm.pdf(w) / u
+        if backend == "integrate":
+            f = self._integrated(y.reshape(-1))
+        else:
+            w, u, _, trough = self._terms(y.reshape(-1))
+            f = sps.norm.pdf(w) / u
+            if trough.any():
+                self._warn_trough()
+                f[trough] = self._integrated(y.reshape(-1)[trough])
         if normalize_pdf:
-            f = f / self._normalization
+            f = f / np.sum(self._masses(backend)[1])
         f = np.where(np.isnan(f), fillna, f).reshape(y.shape)
         return float(f[0]) if np.ndim(y1) == 0 else wrapper.wrap(f)
 
-    @property
-    def _normalization(self):
-        if not hasattr(self, "_normalization_cache"):
-            lo, hi = self.support
-
-            def f(v):
-                return float(self.pdf(v))
-
+    def _masses(self, backend):
+        """Edges and masses of panels covering ``support``, see :func:`_outward_masses`."""
+        if backend not in self._masses_cache:
+            scale = float(self._terms(np.array([self.alpha]))[1][0])
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                total = (
-                    quad(f, lo, self.alpha, limit=200)[0] + quad(f, self.alpha, hi, limit=200)[0]
+                self._masses_cache[backend] = _outward_masses(
+                    lambda v: self.pdf(v, backend=backend),
+                    self.alpha,
+                    scale,
+                    self.support,
+                    rtol=1e-9 if backend == "laplace" else 1e-7,
                 )
-            self._normalization_cache = total
-        return self._normalization_cache
+        return self._masses_cache[backend]
 
-    def cdf(self, y1, fillna=np.nan):
+    def _integrated_cdf(self, y1):
+        """The cdf at the 1-d ``y1``: the normalized integral of the integrated density."""
+        edges, masses = self._masses("integrate")
+        below = np.r_[0.0, np.cumsum(masses)]
+        out = np.full(y1.size, np.nan)
+        for i, y in enumerate(y1):
+            if np.isnan(y):
+                continue
+            y = np.clip(y, edges[0], edges[-1])
+            if y in (edges[0], edges[-1]):
+                out[i] = float(y == edges[-1])
+                continue
+            j = np.argmin(np.abs(edges - y))
+            part = _adaptive_gauss(self._integrated, edges[j], y)
+            out[i] = (below[j] + part) / below[-1]
+        return out
+
+    def cdf(self, y1, fillna=np.nan, backend="laplace"):
         r"""
         The marginal distribution function
         :math:`\hat F(y_1)=\Phi(w)+\phi(w)(1/w-d/u)`, see the class. Within a small distance
@@ -767,22 +1131,33 @@ class MarginalSaddlePointApprox:
             Points at which to evaluate.
         fillna : float, optional
             The value to replace NaNs with.
+        backend : str, optional
+            ``"laplace"`` (default), the formula above, or ``"integrate"``, the integral of the
+            normalized density of ``pdf(backend="integrate")`` up to :math:`y_1`.
         """
+        self._check_backend(backend)
         wrapper = PandasWrapper(y1)
         y = np.atleast_1d(np.asarray(y1, dtype=float)).reshape(-1)
+        if backend == "integrate":
+            F = self._integrated_cdf(y)
+            F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
+            return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
         h = 1e-3 * (1 + abs(self.alpha))
         near = np.abs(y - self.alpha) < h
         pts = np.r_[np.where(near, self.alpha + h, y), self.alpha - h, self.alpha + h]
-        w, u, d = self._terms(pts)
+        w, u, d, trough = self._terms(pts)
         with np.errstate(divide="ignore", invalid="ignore"):
             F = sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - d / u)
         lo, hi = F[-2], F[-1]
-        F = F[:-2]
+        F, trough = F[:-2], trough[:-2]
         F[near] = lo + (hi - lo) * (y[near] - (self.alpha - h)) / (2 * h)
+        if trough.any():
+            self._warn_trough()
+            F[trough] = self._integrated_cdf(y[trough])
         F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
         return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
 
-    def ppf(self, q, xtol=1e-10):
+    def ppf(self, q, xtol=1e-10, backend="laplace"):
         r"""
         Inverse of :meth:`cdf`, by Brent's method on a bracket widened from :math:`\alpha`.
 
@@ -792,7 +1167,14 @@ class MarginalSaddlePointApprox:
             Probabilities, in :math:`(0, 1)`.
         xtol : float, optional
             Absolute tolerance on the quantile.
+        backend : str, optional
+            As in :meth:`cdf`. With ``"integrate"`` a quantile takes many integrals.
         """
+        self._check_backend(backend)
+
+        def cdf(v):
+            return self.cdf(v, backend=backend)
+
         wrapper = PandasWrapper(q)
         qa = np.atleast_1d(np.asarray(q, dtype=float))
         if np.any((qa <= 0) | (qa >= 1)):
@@ -800,16 +1182,16 @@ class MarginalSaddlePointApprox:
         out = np.full(qa.shape, np.nan)
         for k, qq in enumerate(qa.reshape(-1)):
             a = b = self.alpha
-            fa = fb = self.cdf(self.alpha)
+            fa = fb = cdf(self.alpha)
             for i in range(60):
                 if fa < qq <= fb:
                     break
                 if fa >= qq:
                     a = self.alpha - 2.0**i
-                    fa = self.cdf(a)
+                    fa = cdf(a)
                 if fb < qq:
                     b = self.alpha + 2.0**i
-                    fb = self.cdf(b)
+                    fb = cdf(b)
             if np.isfinite(fa) and np.isfinite(fb) and fa < qq <= fb:
-                out.reshape(-1)[k] = spo.brentq(lambda v: self.cdf(v) - qq, a, b, xtol=xtol)
+                out.reshape(-1)[k] = spo.brentq(lambda v: cdf(v) - qq, a, b, xtol=xtol)
         return float(out[0]) if np.ndim(q) == 0 else wrapper.wrap(out)

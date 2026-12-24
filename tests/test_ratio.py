@@ -328,3 +328,10 @@ def test_from_sample_not_definite():
     assert np.asarray(R.cdf([-1.0, 0.3])) == pytest.approx(
         np.asarray(RatioSaddlePointApprox(bootstrap_mean_cgf(x, y)).cdf([-1.0, 0.3])), abs=1e-12
     )
+
+
+@pytest.mark.parametrize("mu, sd", [([1000.0, 1.0], [1.0, 1e-6]), ([5.0, 1.0], [1e-4, 1e-6])])
+def test_normalization_narrow_peak_away_from_zero(mu, sd):
+    """The normalizing integral over the real line missed the peak and was 0."""
+    R = gaussian_ratio(np.array(mu), np.diag(np.square(sd)))
+    assert R._pdf_normalization == pytest.approx(1.0, abs=1e-6)
