@@ -26,6 +26,7 @@ from ..cgfs import (
 )
 from ..util import PandasWrapper
 from .base import (
+    _barndorff_nielsen,
     _chernoff_cap,
     _check_correction,
     _check_order,
@@ -525,9 +526,9 @@ class MixtureSaddlePointApprox:
         interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
-        and the cap of :func:`_chernoff_cap`, but for all components in one go. ``None`` for other options (e.g.,
-        ``backend="BN"``) or without ``_batch_derivatives``. ``derivatives`` replaces
-        ``_batch_derivatives``, for other cgfs of the same structure, see
+        and the corrections of :func:`_chernoff_cap`, but for all components in one go. ``None``
+        for other options (e.g., ``backend="BN"``) or without ``_batch_derivatives``.
+        ``derivatives`` replaces ``_batch_derivatives``, for other cgfs of the same structure, see
         :meth:`_batched_gordy_parts`.
         """
         if derivatives is None:
@@ -541,9 +542,9 @@ class MixtureSaddlePointApprox:
         T = np.asarray(saddle_points, dtype=float)
         lattice = (delta, correction)
 
-        def lr(t):
+        def at(formula, t):  # _lugannani_rice or _barndorff_nielsen
             Kt, X, d2Kt, _, _ = derivatives(t)
-            return _lugannani_rice(X, t, Kt, d2Kt, *lattice, tail)
+            return formula(X, t, Kt, d2Kt, *lattice, tail)
 
         def term(t):
             Kt, X, d2Kt, d3Kt, d4Kt = derivatives(t)
@@ -562,12 +563,14 @@ class MixtureSaddlePointApprox:
             limit = rho3 / 6
             if delta is not None and correction == 1:
                 limit = limit - delta / 2 / np.sqrt(d2K0)
-            limit = (1 / 2 + limit / np.sqrt(2 * np.pi))[:, None]
-            if tail == "upper":
-                limit = 1 - limit
-            fm, fp = (lr(s * h) for s in (-1, 1))
-            quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
-            y = first = np.where(np.abs(T) < h, quad, lr(T))
+            limit = (limit if tail == "lower" else -limit)[:, None]
+
+            def interpolated(formula, limit, h=h):
+                fm, fp = (at(formula, s * h) for s in (-1, 1))
+                quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
+                return np.where(np.abs(T) < h, quad, at(formula, T))
+
+            y = first = interpolated(_lugannani_rice, 1 / 2 + limit / np.sqrt(2 * np.pi))
             if order == 2:
                 # the cubic through t = -2h, -h, h, 2h
                 h = width(UA._pe_singular_width)
@@ -581,7 +584,15 @@ class MixtureSaddlePointApprox:
                 sign = 1 if tail == "lower" else -1
                 y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
             Kt, X, _, _, _ = derivatives(T)
-            y = _chernoff_cap(y, X, T, Kt, tail, (lambda: first) if order == 2 else None)
+            y = _chernoff_cap(
+                y,
+                X,
+                T,
+                Kt,
+                tail,
+                first=(lambda: first) if order == 2 else None,
+                fallback=lambda: interpolated(_barndorff_nielsen, sps.norm.cdf(limit)),
+            )
         return y
 
     @staticmethod

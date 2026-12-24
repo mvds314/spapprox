@@ -259,16 +259,34 @@ def _lugannani_rice(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
         return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
 
 
-def _chernoff_cap(y, x, t, Kt, tail="lower", first=None):
+def _barndorff_nielsen(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
     r"""
-    The cdf approximation ``y``, or its upper tail, capped where it is impossible.
+    The Barndorff-Nielsen cdf :math:`\Phi(w+\log(u/w)/w)`, or its complement for
+    ``tail="upper"``. Elementwise, as :func:`_lugannani_rice`. Singular at :math:`t=0`.
+    """
+    sign = 1 if tail == "lower" else -1
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = np.sign(t) * np.sqrt(2 * (t * x - Kt))
+        u = _lattice_u(t, d2Kt, delta, correction)
+        return sps.norm.cdf(sign * (w + np.log(u / w) / w))
+
+
+def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
+    r"""
+    The cdf approximation ``y``, or its upper tail, corrected where it is impossible.
 
     For :math:`t>0`, every variable satisfies the Chernoff bound
     :math:`P(X\geq x)\leq e^{K(t)-tx}`, and for :math:`t<0` the lower tail does. Near an end of
     the support that carries an atom, :math:`K''(t)` vanishes and the formulas diverge, but the
     bound tends to the atom. ``first`` is for a second-order ``y``, whose extra term diverges
     with either sign: a callable that returns the first-order values, which replace ``y`` where
-    it is negative or above the bound. Elementwise, as :func:`_lugannani_rice`.
+    it is negative or above the bound.
+
+    The bound says nothing about the other tail, and nothing at :math:`t=0`, but the
+    Lugannani-Rice formula leaves :math:`[0,1]` there too if the variable is very skewed: at
+    the mean it is :math:`1/2+\rho_3/(6\sqrt{2\pi})`. ``fallback`` is a callable that returns
+    the Barndorff-Nielsen values, which are probabilities by construction. They replace ``y``
+    where it is outside :math:`[0,1]`, before the cap. Elementwise, as :func:`_lugannani_rice`.
     """
     with np.errstate(all="ignore"):
         bound = np.exp(Kt - t * x)
@@ -276,11 +294,17 @@ def _chernoff_cap(y, x, t, Kt, tail="lower", first=None):
     same = t < 0 if tail == "lower" else t > 0
     other = t > 0 if tail == "lower" else t < 0
     if first is not None:
-        bad = (same & ((y < 0) | (y > bound))) | (other & ((y > 1) | (y < 1 - bound)))
+        bad = (y < 0) | (y > 1) | (same & (y > bound)) | (other & (y < 1 - bound))
         if np.any(bad):
             y = np.where(bad, first(), y)
+    if fallback is not None:
+        bad = (y < 0) | (y > 1)
+        if np.any(bad):
+            bn = fallback()
+            y = np.where(bad & np.isfinite(bn), bn, y)
     y = np.where(same & (y > bound), bound, y)
-    return np.where(other & (y < 1 - bound), 1 - bound, y)
+    y = np.where(other & (y < 1 - bound), 1 - bound, y)
+    return np.clip(y, 0, 1)
 
 
 def _outlier_indices(outlier, n):

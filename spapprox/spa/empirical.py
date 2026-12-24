@@ -4,10 +4,11 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import scipy.stats as sps
 from scipy.special import logsumexp
 
 from ..util import type_wrapper
-from .base import _lugannani_rice, _solve_increasing
+from .base import _barndorff_nielsen, _lugannani_rice, _solve_increasing
 
 
 def _ees_log_weight(y, gamma):
@@ -554,14 +555,26 @@ class ExtendedEmpiricalSaddlePointApprox:
 
     def _cdf_whitened(self, y, tail):
         """
-        The Lugannani-Rice cdf at the whitened points ``y``, of shape ``(p,)``.
+        The Lugannani-Rice cdf at the whitened points ``y``, of shape ``(p,)``; the
+        Barndorff-Nielsen one where that is outside [0, 1].
+        """
+        F = self._cdf_formula(y, tail, _lugannani_rice)
+        bad = (F < 0) | (F > 1)
+        if np.any(bad):
+            F[bad] = self._cdf_formula(y[bad], tail, _barndorff_nielsen)
+        return np.clip(F, 0, 1)
+
+    def _cdf_formula(self, y, tail, approximation):
+        """
+        The cdf at the whitened points ``y`` by ``approximation``, either ``_lugannani_rice`` or
+        ``_barndorff_nielsen``, interpolated near the mean.
         """
 
         def formula(y):
             t, K, H, converged = self._saddle(y[:, None])
             _warn_ees_failures(y[:, None], converged)
             return np.where(
-                converged, _lugannani_rice(y, t[:, 0], K, H[:, 0, 0], tail=tail), np.nan
+                converged, approximation(y, t[:, 0], K, H[:, 0, 0], tail=tail), np.nan
             )
 
         # Near the mean g(x) = 1 + O((x - mu)^6), so the limit is that of the empirical cgf
@@ -571,7 +584,11 @@ class ExtendedEmpiricalSaddlePointApprox:
         F = np.empty_like(y)
         F[~near] = formula(y[~near])
         if np.any(near):
-            limit = skew / (6 * np.sqrt(2 * np.pi)) * (1 if tail == "lower" else -1) + 1 / 2
+            limit = skew / 6 * (1 if tail == "lower" else -1)
+            if approximation is _barndorff_nielsen:
+                limit = sps.norm.cdf(limit)
+            else:
+                limit = 1 / 2 + limit / np.sqrt(2 * np.pi)
             fm, fp = formula(np.array([-h, h]))
             v = y[near] / h
             F[near] = limit + (fp - fm) / 2 * v + (fp - 2 * limit + fm) / 2 * np.square(v)
@@ -586,7 +603,9 @@ class ExtendedEmpiricalSaddlePointApprox:
             F(x) \approx \Phi(w)+\phi(w)\left(\frac1w-\frac1u\right),\quad
             w = \mathrm{sgn}(t)\sqrt{2\{tx-K(t;x)\}},\quad u = t\sqrt{K''(t;x)},
 
-        at the saddle point :math:`t` of :math:`x`, with its limit at the mean.
+        at the saddle point :math:`t` of :math:`x`, with its limit at the mean. For a very skewed
+        sample, e.g., one with a far outlier, it can leave :math:`[0,1]`; there the
+        Barndorff-Nielsen formula :math:`\Phi(w+\log(u/w)/w)` is used, and the cdf can jump down.
 
         This is not part of Fasiolo et al. (2018), which only treats the density. As the cgf changes with
         :math:`x`, it is not exactly the integral of :meth:`pdf`, from which it differed by

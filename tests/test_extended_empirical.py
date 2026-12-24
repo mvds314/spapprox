@@ -258,3 +258,13 @@ def test_beats_normal_out_of_sample():
     assert ll - EES(X, gamma=0.005).logpdf(new).mean() < 0.08
     kde = np.log(sps.gaussian_kde(X.T)(new.T))
     assert ll - kde.mean() > 0.15
+
+
+def test_cdf_with_a_far_outlier_is_a_probability():
+    """The sample has a skewness of 14; the cdf reached 18, and was 1.43 at the mean."""
+    x = np.append(np.random.default_rng(0).normal(size=200) * 0.01, 5.0)
+    approx = EES(x, gamma=0.5)
+    points = np.append(np.linspace(-0.1, 0.3, 9), x.mean())
+    lower, upper = approx.cdf(points), approx.cdf(points, tail="upper")
+    assert np.all((lower >= 0) & (lower <= 1)), lower
+    np.testing.assert_allclose(lower + upper, 1, atol=1e-10)
