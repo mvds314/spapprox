@@ -848,7 +848,7 @@ Contract violations and silently wrong results in narrower situations.
   marginal, `ldot` or `size_biased`, `cdf(x=-1.0)` raised "Could not find valid lb".
   Regression tests in `tests/test_support_ends.py`.
 
-### [ ] 73. The Lugannani-Rice cdf leaves [0, 1] at and above the mean of a very skewed variable
+### [x] 73. The Lugannani-Rice cdf leaves [0, 1] at and above the mean of a very skewed variable
 
 - **Where:** `_bound_cdf` in `spapprox/spa/univariate.py`, `_chernoff_cap` in `spapprox/spa/base.py`
 - **What:** at the mean the formula gives `1/2 + rho3 / (6 sqrt(2 pi))`, with `rho3` the
@@ -863,6 +863,25 @@ Contract violations and silently wrong results in narrower situations.
 - **Fix:** keep the result in [0, 1], perhaps by falling back on `backend="BN"` where
   Lugannani-Rice leaves it. That stays a probability in these cases, but is still off: 0.943
   for `inverse_gaussian(10)` at its mean, exact 0.822.
+- **Resolved:** `_chernoff_cap` replaces values outside [0, 1] by the Barndorff-Nielsen ones, also
+  just below the mean, before it applies the bound; `_batched_cdf` of the mixtures does the same,
+  and so does `ExtendedEmpiricalSaddlePointApprox`, whose cdf reached 18 for a sample with an outlier.
+  Clipping to [0, 1] would give an upper tail of 0 at the mean. `partial_expectation` takes the
+  same probability: its upper tail was negative from the mean on (-149.5 for
+  `inverse_gaussian(100)` at its mean). Possible values are not changed, so the cdf jumps down
+  where the formulas change over, by at most 0.115 in the cases tried; `backend="BN"` does not.
+  Regression tests in `tests/test_support_ends.py`. What is left is item 74.
+
+### [ ] 74. Possible but inaccurate cdfs of very skewed variables, above all with `order=2`
+
+- **Where:** `cdf(order=2)` and `partial_expectation(order=2)` in `spapprox/spa/univariate.py`
+- **What:** values inside [0, 1] are kept, however far off. The second-order term is large for a
+  very skewed variable, also well above the mean.
+- **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(10)).cdf(x=50.0, order=2)` gives 0.558;
+  exact 0.956. It breaks Markov's inequality `P(X >= x) <= mu / x` for a positive variable, and
+  `partial_expectation(x=50.0, tail="upper", order=2)` is 22.1, above the mean of 10.
+- **Fix:** perhaps fall back on order 1 where the second-order term is not small, or bound the
+  probability by the mean and the ends of the support, as Markov's inequality does.
 
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 

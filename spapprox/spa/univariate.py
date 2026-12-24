@@ -12,6 +12,7 @@ from ..cgfs import UnivariateCumulantGeneratingFunction, univariate_sample_mean
 from ..util import PandasWrapper, fib, root_with_fallback, type_wrapper
 from .base import (
     SaddlePointApprox,
+    _barndorff_nielsen,
     _chernoff_cap,
     _check_correction,
     _check_order,
@@ -171,11 +172,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         return np.where(np.isnan(retval), fillna, retval)
 
     def _barndorff_nielsen(self, x, t, delta=None, correction=2, tail="lower"):
-        sign = 1 if tail == "lower" else -1
-        with np.errstate(divide="ignore", invalid="ignore"):
-            w = np.sign(t) * np.sqrt(2 * (t * x - self.cgf.K(t)))
-            u = self._lattice_u(t, delta, correction)
-            return sps.norm.cdf(sign * (w + np.log(u / w) / w))
+        return _barndorff_nielsen(
+            x, t, self.cgf.K(t), self.cgf.d2K(t), delta, correction, tail
+        )
 
     def _singular_width(self, width):
         r"""
@@ -408,6 +407,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         largest value. Where the second-order approximation below is negative or above the
         bound, the first-order one is used.
 
+        For a very skewed variable the Lugannani-Rice approximation leaves :math:`[0,1]` around
+        and above the mean: its limit at :math:`t=0` exceeds 1 for a skewness above 7.52. There
+        the Barndorff-Nielsen approximation, always a probability, is used instead. It is still
+        rough for such a variable, and the result jumps, down by up to about 0.1, where the
+        formulas change over. ``backend="BN"`` has no such jump.
+
         Close to :math:`t=0` both approximations suffer from catastrophic cancellation,
         so they are quadratically interpolated between the limit and the values at
         :math:`t=\pm h`, with :math:`h` given by ``_cdf_singular_width`` in
@@ -562,19 +567,23 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
     def _bound_cdf(self, y, x, t, delta=None, correction=2, order=1, tail="lower"):
         r"""
-        Correct the approximation ``y`` of :meth:`_cdf_formula` where it breaks down, near and
-        beyond the ends of the support.
+        Correct the approximation ``y`` of :meth:`_cdf_formula` where it breaks down: near and
+        beyond the ends of the support, and around the mean of a very skewed variable.
 
-        The tail in the direction of ``t`` is capped, see :func:`_chernoff_cap`. At and beyond
+        Values outside [0, 1] are replaced by those of the Barndorff-Nielsen formula, and the
+        tail in the direction of ``t`` is capped, see :func:`_chernoff_cap`. At and beyond
         an end the probability is exact: 0, 1, or determined by the atom there.
         """
         lower_tail = tail == "lower"
 
-        def first():
-            return self._cdf_formula(x, t, delta=delta, correction=correction, tail=tail)
+        def formula(backend):
+            return lambda: self._cdf_formula(
+                x, t, backend=backend, delta=delta, correction=correction, tail=tail
+            )
 
         Kt = np.asanyarray(self.cgf.K(t))
-        y = _chernoff_cap(y, x, t, Kt, tail, first if order == 2 else None)
+        first = formula("LR") if order == 2 else None
+        y = _chernoff_cap(y, x, t, Kt, tail, first, formula("BN"))
 
         lo, hi = self._support_ends()
         if np.isinf(lo) and np.isinf(hi):
@@ -1214,8 +1223,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`z^+\leq e^{tz-1}/t`, the others keep the means of :math:`X` on both sides of
         :math:`x` inside the support. For :math:`t<0` the same holds for the lower tail and
         :math:`\mathbb{E}[(x-X)^+]`; the tail against the direction of ``t`` is :math:`\mu` minus
-        the other. An impossible probability of order 2 is replaced by that of order 1, and an
-        impossible excess by the first-order one,
+        the other. An impossible probability of order 2 is replaced by that of order 1, one
+        outside [0, 1] by the Barndorff-Nielsen one, as in :meth:`cdf`, and an impossible
+        excess by the first-order one,
         :math:`|x-\mu|(\phi(w)/|w|-\Phi(-|w|))`, before the bounds apply. Possible values are
         not changed.
 
@@ -1237,15 +1247,18 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             slack = 1e-10 * np.where(other, 1.0, bound)
 
             valid = np.isfinite(bound)
-            bad_prob = valid & ~(prob <= bound + slack)
-            if order == 2:
-                bad_prob |= valid & (prob < -slack)
+            bad_prob = valid & ~((prob >= -slack) & (prob <= bound + slack))
             if not bound_prob:
                 bad_prob = np.zeros_like(bad_prob)
             if order == 2 and np.any(bad_prob):
                 first = np.asarray(self._spapprox_cdf_LR(x, t, tail=tail), dtype=float)
                 prob = np.where(bad_prob, np.where(other, 1 - first, first), prob)
-            prob = np.where(bad_prob, np.fmin(prob, bound), prob)
+            outside = bad_prob & ((prob < 0) | (prob > 1))
+            if np.any(outside):
+                bn = np.asarray(self._spapprox_cdf_BN(x, t, tail=tail), dtype=float)
+                bn = np.where(other, 1 - bn, bn)
+                prob = np.where(outside & np.isfinite(bn), bn, prob)
+            prob = np.where(bad_prob, np.clip(np.fmin(prob, bound), 0, 1), prob)
 
             # The distances of x and the mean to the end ahead of x, and to the one behind it
             ahead = np.where(s > 0, hi - x, x - lo)
@@ -1263,6 +1276,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 return y
             w = np.sqrt(np.maximum(-2 * log_bound, 0))
             first = np.abs(x - mu) * (sps.norm.pdf(w) / w - sps.norm.sf(w))
+            # Its limit at the mean, where w = 0 and |x - mu| / w tends to the standard deviation
+            first = np.where(w == 0, np.sqrt(self.cgf.d2K0 / (2 * np.pi)), first)
             first = np.where(np.isfinite(first), first, excess)
             excess = np.where(bad_excess, np.clip(first, 0, max_excess), excess)
             bounded = x * prob + s * excess

@@ -288,3 +288,76 @@ def test_support_of_transformed_inverse_gaussian(make_cgf, support):
     x, value = (lo - 1.0, 0) if np.isfinite(lo) else (hi + 1.0, 1)
     assert np.isnan(approx.cgf.dK_inv(x))
     assert approx.cdf(x=x) == value
+
+
+# The Lugannani-Rice cdf at the mean, 1/2 + rho3 / (6 sqrt(2 pi)), exceeds 1 for all of these
+VERY_SKEWED = [
+    pytest.param(lambda: inverse_gaussian(10), sps.invgauss(10), id="inverse_gaussian(10)"),
+    pytest.param(lambda: inverse_gaussian(100), sps.invgauss(100), id="inverse_gaussian(100)"),
+    pytest.param(lambda: gamma(0.05), sps.gamma(0.05), id="gamma(0.05)"),
+    pytest.param(lambda: gamma(0.01), sps.gamma(0.01), id="gamma(0.01)"),
+]
+AROUND_MEAN = np.array([0.1, 0.5, 0.9, 1 - 1e-6, 1, 1 + 1e-6, 1.1, 2, 5, 10, 30, 100])
+
+
+@pytest.mark.parametrize("kwargs", BACKENDS)
+@pytest.mark.parametrize("make_cgf,dist", VERY_SKEWED)
+def test_cdf_of_very_skewed_variable(make_cgf, dist, kwargs):
+    """The cdf of inverse_gaussian(100) at its mean was 2.495, and -47.4 with order=2."""
+    approx = UnivariateSaddlePointApprox(make_cgf())
+    x = dist.mean() * AROUND_MEAN
+    lower, upper = approx.cdf(x=x, **kwargs), approx.cdf(x=x, tail="upper", **kwargs)
+    for y in (lower, upper):
+        assert np.all((y >= 0) & (y <= 1)), y
+    np.testing.assert_allclose(lower + upper, 1, atol=1e-10)
+    # Around the mean it is the Barndorff-Nielsen cdf, without a jump at the mean
+    near = np.abs(AROUND_MEAN - 1) < 0.01
+    np.testing.assert_allclose(lower[near], dist.cdf(x[near]), atol=0.13)
+    np.testing.assert_allclose(lower[near], approx.cdf(x=x[near], backend="BN"), atol=1e-10)
+    assert approx.cdf(x=float(dist.mean()), **kwargs) == lower[4]
+
+
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("correction", [1, 2])
+def test_lattice_cdf_of_very_skewed_variable(order, correction):
+    approx = UnivariateSaddlePointApprox(poisson(0.01))
+    x = np.arange(4)
+    for tail in ("lower", "upper"):
+        y = approx.cdf(x=x, delta=1, correction=correction, order=order, tail=tail)
+        assert np.all((y >= 0) & (y <= 1)), y
+
+
+@pytest.mark.parametrize("kwargs", PE_KWARGS)
+@pytest.mark.parametrize("make_cgf,dist", VERY_SKEWED)
+def test_partial_expectation_of_very_skewed_variable(make_cgf, dist, kwargs):
+    """
+    E[X 1{X > x}] is at least x P(X > x), and at most the mean. For inverse_gaussian(100) it was
+    -149.5 at the mean.
+    """
+    approx = UnivariateSaddlePointApprox(make_cgf())
+    mu = dist.mean()
+    x = mu * AROUND_MEAN[AROUND_MEAN < 3]
+    upper = approx.partial_expectation(x=x, tail="upper", **kwargs)
+    order = {"order": kwargs.get("order", 1)}
+    assert np.all(upper >= x * approx.cdf(x=x, tail="upper", **order) - 1e-9 * mu), upper
+    assert np.all(upper <= mu * (1 + 1e-9)), upper
+    lower = approx.partial_expectation(x=x, **kwargs)
+    np.testing.assert_allclose(lower + upper, mu, rtol=1e-9)
+    # No jump at the mean
+    near = np.abs(x / mu - 1) < 0.01
+    np.testing.assert_allclose(upper[near], upper[near][0], rtol=1e-3)
+
+
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("tail", ["lower", "upper"])
+def test_batched_mixture_cdf_of_very_skewed_components(order, tail):
+    """The batched path gives what the components give one by one, at their means too."""
+    exposures = np.array([1.0, 1.0, 1.0, 1.0, 200.0])
+    mix = MixtureSaddlePointApprox.from_vasicek(exposures, np.full(5, 0.002), 0.2, nodes=8)
+    x = np.concatenate([[float(c.cgf.dK0) for c in mix.components], [0.05, 0.7, 3.0, 50.0]])
+    y = mix.cdf(x, order=order, tail=tail)
+    assert np.all((y >= 0) & (y <= 1)), y
+    single = sum(
+        p * c.cdf(x=x, order=order, tail=tail) for p, c in zip(mix.weights, mix.components)
+    )
+    np.testing.assert_allclose(y, single, atol=1e-7)

@@ -105,7 +105,10 @@ masking rather than branching.
 
 **Support ends (`_bound_cdf`):** near an end with an atom $K''(t)\to 0$ and the formulas
 diverge, so the tail in the direction of $t$ is capped at the Chernoff bound $e^{K(t)-tx}$
-(order 2 first falls back to order 1 where it is negative or above the bound). At and beyond a
+(order 2 first falls back to order 1 where it is outside [0, 1] or above the bound). Values
+outside [0, 1], which LR gives around and above the mean of a very skewed variable ($|\rho_3|>7.52$
+at the mean itself), are first replaced by the BN ones (`fallback` of `_chernoff_cap`); the cdf
+jumps down there by up to ~0.1. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the domain of $t$ is
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
