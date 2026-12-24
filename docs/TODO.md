@@ -891,6 +891,19 @@ Contract violations and silently wrong results in narrower situations.
 - **Fix:** perhaps fall back on order 1 where the second-order term is not small, or bound the
   probability by the mean and the ends of the support, as Markov's inequality does.
 
+### [x] 75. The normalized pdf of a chi-square(1) is negative
+
+- **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox._integrate_pdf`
+- **What:** `chi2(1)` at `x=1` gives -3596, exact 0.242. The density is infinite at 0, so the
+  inferred range of `t` is -7e7 to 0.48, and `quad` over it misses the mass around `t = 0`: the
+  normalizing constant is -8e-5 instead of 1.166. The same for `gamma(a)` with `a < 1` (0.5,
+  0.1), scaled and shifted versions, and `order=2`; `chi2(2)` and up were fine.
+- **Resolved:** beyond 32 / standard deviation the integral runs over `log|t|`, without the
+  location, which would cancel in the exponent with a rounding error. Exact up to 1e-6. Test:
+  `test_normalized_pdf_infinite_at_end_of_support` in `tests/test_spa.py`.
+- **Open:** for `gamma(a)` with `a` of 0.05 or less, `infer_t_range` still raises a `ValueError`,
+  as the saddle point cdf exceeds 1 at its first bound.
+
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 
 - **Where:** `spapprox/spa.py`, `UnivariateSaddlePointApprox._dK_inv`

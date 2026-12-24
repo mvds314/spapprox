@@ -2504,3 +2504,27 @@ def test_support_ignores_rounding_plateau_at_domain_bound():
         domain=Domain(l=bound),
     )
     assert UnivariateSaddlePointApprox(cgf).support()[1] == np.inf
+
+
+@pytest.mark.parametrize(
+    "cgf, dist",
+    [
+        (chi2(1), sps.chi2(1)),
+        (gamma(a=0.5), sps.gamma(0.5)),
+        (gamma(a=0.1, scale=3), sps.gamma(0.1, scale=3)),
+        # A large location cancels in the exponent K(t) - t * x
+        (chi2(1) * 100 + 7, sps.chi2(1, loc=7, scale=100)),
+        (chi2(5) * 100 + 7, sps.chi2(5, loc=7, scale=100)),
+        (chi2(1) * 0.001, sps.chi2(1, scale=0.001)),
+    ],
+)
+@pytest.mark.parametrize("order", [1, 2])
+def test_normalized_pdf_infinite_at_end_of_support(cgf, dist, order):
+    """
+    The density of a chi-square(1) or a gamma with shape below 1 is infinite at 0, and the range
+    of t is wide (-7e7 to 0.5): the normalizing integral missed the mass and was about -1e-4.
+    The normalized density is exact.
+    """
+    x = dist.ppf([0.1, 0.5, 0.9])
+    y = UnivariateSaddlePointApprox(cgf).pdf(x=x, normalize_pdf=True, order=order)
+    np.testing.assert_allclose(y, dist.pdf(x), rtol=1e-6)

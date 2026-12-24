@@ -217,6 +217,10 @@ The saddle point density does not integrate to one, so `pdf` divides by
 integrating the *unnormalized* approximation in `t`-space, substituting
 $dx = K''(t)\,dt$:
 
+The range of `t` can be 1e8 or more wide, e.g. for a density that is infinite at the end of its
+support (`chi2(1)`, `gamma` with shape below 1). Beyond 32 / standard deviation `_integrate_pdf`
+therefore integrates over `log|t|`, without the location, which cancels in the exponent.
+
 ```python
 quad(lambda t: self.pdf(t=t, normalize_pdf=False, fillna=0) * self.cgf.d2K(t, fillna=0), a, b)
 ```
