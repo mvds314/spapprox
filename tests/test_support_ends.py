@@ -18,8 +18,11 @@ from spapprox import (
     binomial,
     exponential,
     gamma,
+    inverse_gaussian,
     poisson,
+    size_biased,
     univariate_empirical,
+    univariate_sample_mean,
 )
 
 BACKENDS = [{}, {"backend": "BN"}, {"order": 2}]
@@ -240,3 +243,48 @@ def test_expected_shortfall_is_beyond_the_quantile(sign_flip, kwargs):
         es = approx.expected_shortfall(q, **kwargs)
         # Both NaN is allowed: the formula need not reach this level
         assert (np.isnan(var) and np.isnan(es)) or var * (1 - 1e-3) <= es <= m * (1 + 1e-3)
+
+
+@pytest.mark.parametrize("mu", [1e-4, 0.5, 1, 100])
+def test_inverse_gaussian_below_support(mu):
+    """dK_inv is even in x by its formula, so the cdf at -x equalled that at x."""
+    cgf = inverse_gaussian(mu)
+    approx = UnivariateSaddlePointApprox(cgf)
+    x = np.array([-2.0, -1.0, 0.0]) * mu
+    assert approx.support() == (0, np.inf)
+    assert np.all(np.isnan(cgf.dK_inv(x)))
+    assert np.isnan(cgf.dK_inv(-mu)) and np.isclose(cgf.dK_inv(mu), 0)
+    assert np.all(approx.cdf(x=x) == 0)
+    assert np.all(approx.cdf(x=x, tail="upper") == 1)
+    assert np.all(approx.pdf(x=x, normalize_pdf=False, fillna=0) == 0)
+
+
+def _independent(*cgfs):
+    return MultivariateCumulantGeneratingFunction.from_univariate(*cgfs)
+
+
+@pytest.mark.parametrize(
+    "make_cgf,support",
+    [
+        pytest.param(lambda ig: ig + 2, (2, np.inf), id="shift"),
+        pytest.param(lambda ig: -1 * ig, (-np.inf, 0), id="negative"),
+        pytest.param(lambda ig: ig + inverse_gaussian(2), (0, np.inf), id="sum"),
+        pytest.param(lambda ig: univariate_sample_mean(ig, 5), (0, np.inf), id="mean"),
+        pytest.param(lambda ig: size_biased(ig), (0, np.inf), id="size biased"),
+        pytest.param(lambda ig: _independent(ig, gamma(2))[0], (0, np.inf), id="marginal"),
+        pytest.param(
+            lambda ig: _independent(ig, gamma(2)).ldot(np.array([1, 1])), (0, np.inf), id="ldot"
+        ),
+    ],
+)
+def test_support_of_transformed_inverse_gaussian(make_cgf, support):
+    """
+    K' tends to the end of the support like |t|^(-1/2), slowly. When the limit was not found,
+    the support was infinite, and without an analytic dK_inv a point outside it raised.
+    """
+    approx = UnivariateSaddlePointApprox(make_cgf(inverse_gaussian(1)))
+    np.testing.assert_allclose(approx.support(), support, atol=1e-8)
+    lo, hi = support
+    x, value = (lo - 1.0, 0) if np.isfinite(lo) else (hi + 1.0, 1)
+    assert np.isnan(approx.cgf.dK_inv(x))
+    assert approx.cdf(x=x) == value
