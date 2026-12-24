@@ -50,10 +50,6 @@ one-sided p-value from 0.0486 to 0.0502, closer to the exact 0.0507: the probabi
 observed sum itself is about 0.003. The correction matters even more for rank statistics,
 such as the Wilcoxon rank sum test at the end: the same test applied to the ranks
 1, ..., n, a grid with step 1.
-
-Note: our exact significance level for the analgesia data (0.044 one-sided) does not match
-the 0.012 of the paper (reproduced from Robinson, 1982), probably due to a transcription
-error in the data; the pain relief data do match.
 """
 
 from itertools import combinations
@@ -71,7 +67,7 @@ data = {
     ),
     "analgesia": (
         [17.9, 13.3, 10.6, 7.6, 5.7, 5.6, 5.4, 3.3, 3.1, 0.9],
-        [7.7, 5.0, 1.7, 0.0, -3.0, -3.1, 10.5],
+        [7.7, 5.0, 1.7, 0.0, -3.0, -3.1, -10.5],
         {"p": (0.012, 0.011), "ci": ((1.88, 13.52), (1.92, 13.56))},
     ),
 }

@@ -52,7 +52,8 @@ approx.pdf(x=None, t=None, normalize_pdf=True, fillna=np.nan, **solver_kwargs)
 The `x`/`t` resolution step at the top of `pdf` (and `cdf`) is shared:
 
 ```python
-assert x is not None or t is not None
+if x is None and t is None:
+    raise ValueError("either x or t should be specified")
 if x is None:
     x = self.cgf.dK(t)                     # cheap
 elif t is None:

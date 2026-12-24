@@ -135,7 +135,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     """
 
     def __init__(self, cgf, pdf_normalization=None):
-        assert isinstance(cgf, MultivariateCumulantGeneratingFunction)
+        if not isinstance(cgf, MultivariateCumulantGeneratingFunction):
+            raise TypeError("cgf should be a MultivariateCumulantGeneratingFunction")
         self.cgf = cgf
         self._pdf_normalization_user = pdf_normalization
         self._pdf_normalization_cache = pdf_normalization
@@ -988,7 +989,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         [4] Tasche (2008) - Capital allocation to business units and sub-portfolios: the
             Euler principle.
         """
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         _check_order(order)
         w = self._check_weights(weights)
         given = x if t is None else t
@@ -1440,7 +1442,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             return super().pdf(
                 x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs
             )
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         if x is None:
             x = self.cgf.dK(t)
         elif t is None:
@@ -1689,7 +1692,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         [2] Kolassa, Li (2010) - Multivariate saddlepoint approximations in tail probability
             and conditional inference
         """
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         if tail == "upper":
             return self._upper_orthant(
                 x=x,

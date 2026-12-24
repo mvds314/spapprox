@@ -556,7 +556,8 @@ class TensorDerivative:
 
     @f.setter
     def f(self, f):
-        assert callable(f)
+        if not callable(f):
+            raise TypeError("f should be callable")
         self._f_cache = f
 
     @property

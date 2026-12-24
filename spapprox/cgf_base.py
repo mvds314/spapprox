@@ -173,7 +173,8 @@ class CumulantGeneratingFunction(ABC):
         self._d3K0_raw_cache = d3K0
         if domain is None:
             domain = Domain()
-        assert isinstance(domain, Domain)
+        if not isinstance(domain, Domain):
+            raise TypeError("domain should be a Domain")
         self.domain = domain
         self.loc = loc
         self.scale = scale

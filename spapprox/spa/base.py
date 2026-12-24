@@ -36,9 +36,10 @@ class SaddlePointApprox(ABC):
     _pe_singular_width = 5e-2
 
     def __init__(self, cgf, pdf_normalization=None):
-        assert isinstance(
+        if not isinstance(
             cgf, (UnivariateCumulantGeneratingFunction, MultivariateCumulantGeneratingFunction)
-        )
+        ):
+            raise TypeError("cgf should be a cumulant generating function")
         self.cgf = cgf
         self._pdf_normalization_user = pdf_normalization
         self._pdf_normalization_cache = pdf_normalization
@@ -80,7 +81,8 @@ class SaddlePointApprox(ABC):
         [1] Daniels (1954) - Saddlepoint approximations in statistics
         [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 1.1
         """
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         if x is None:
             x = self.cgf.dK(t)
         elif t is None:
