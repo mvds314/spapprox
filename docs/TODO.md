@@ -848,6 +848,22 @@ Contract violations and silently wrong results in narrower situations.
   marginal, `ldot` or `size_biased`, `cdf(x=-1.0)` raised "Could not find valid lb".
   Regression tests in `tests/test_support_ends.py`.
 
+### [ ] 73. The Lugannani-Rice cdf leaves [0, 1] at and above the mean of a very skewed variable
+
+- **Where:** `_bound_cdf` in `spapprox/spa/univariate.py`, `_chernoff_cap` in `spapprox/spa/base.py`
+- **What:** at the mean the formula gives `1/2 + rho3 / (6 sqrt(2 pi))`, with `rho3` the
+  skewness, which exceeds 1 for `rho3 > 7.52`: `inverse_gaussian(mu)` with `mu > 6.3`,
+  `gamma(a)` with `a < 0.07`. The Chernoff bound caps the tail in the direction of `t` from
+  above only. Above the mean the upper tail is negative, so the cap does nothing, and the cdf
+  stays above 1. Just below the mean it is capped at 1, also far off. `order=2` gives the same
+  values above the mean and negative ones at the mean itself.
+- **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(100)).cdf(x=100.0)` gives 2.495 and
+  `cdf(x=100.0, tail="upper")` -1.495; exact 0.929 and 0.071. With `order=2` the cdf is -47.4.
+  `gamma(0.01)` at its mean gives 1.830; exact 0.960.
+- **Fix:** keep the result in [0, 1], perhaps by falling back on `backend="BN"` where
+  Lugannani-Rice leaves it. That stays a probability in these cases, but is still off: 0.943
+  for `inverse_gaussian(10)` at its mean, exact 0.822.
+
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 
 - **Where:** `spapprox/spa.py`, `UnivariateSaddlePointApprox._dK_inv`
