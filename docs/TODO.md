@@ -834,7 +834,7 @@ Contract violations and silently wrong results in narrower situations.
   the excess, as its quantile solves the formula for the probability. Regression tests in
   `tests/test_support_ends.py`.
 
-### [ ] 72. `inverse_gaussian` accepts negative `x`
+### [x] 72. `inverse_gaussian` accepts negative `x`
 
 - **Where:** `spapprox/cgfs.py`, `inverse_gaussian`
 - **What:** its `dK_inv` gives the same saddle point for `x` and `-x`, so the cdf at -1 equals
@@ -842,6 +842,11 @@ Contract violations and silently wrong results in narrower situations.
   `|t|^(-1/2)`, too slowly to be recognized as converging.
 - **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(1)).cdf(x=-1.0)` gives 0.699.
 - **Fix:** return NaN for `x <= 0` in `dK_inv`, and let a cgf declare its support.
+- **Resolved:** `dK_inv` returns NaN for `x <= 0`. Instead of a declared support, `_dK_limit`
+  now doubles `t` up to 120 times rather than 60, which is enough to recognize a limit
+  approached like `|t|^(-1/2)`. That also covers cgfs derived from this one: for a sum, a
+  marginal, `ldot` or `size_biased`, `cdf(x=-1.0)` raised "Could not find valid lb".
+  Regression tests in `tests/test_support_ends.py`.
 
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 

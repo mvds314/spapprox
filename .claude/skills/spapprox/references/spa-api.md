@@ -138,7 +138,8 @@ widening with Fibonacci scalings `1 - 1/fib(i)`.
 
 `q == 0` and `q == 1` short-circuit to `support()`: the limits of $K'(t)$ at the
 bounds of the domain of $K$, found by stepping $t$ geometrically towards each bound
-and Aitken-extrapolating; divergence gives `-inf`/`inf`. Cached in `_support_cache`.
+and Aitken-extrapolating; divergence gives `-inf`/`inf`. Cached in `_support_cache`. Up to 120
+doublings of $t$: an inverse Gaussian's $K'$ tends to 0 only like $|t|^{-1/2}$.
 
 With `delta` (and `correction`), `ppf` returns the smallest lattice point with lattice
 `cdf >= q` (`_lattice_ppf`): it solves for the continuous root through `_ppf_t(...,

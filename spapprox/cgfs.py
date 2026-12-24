@@ -352,10 +352,17 @@ def inverse_gaussian(mu=1, scale=1):
 
     [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 1.1
     """
+
+    def dK_inv(x, mu=mu):
+        x = np.asanyarray(x, dtype=float)
+        # K' is positive; the formula is even in x and would give -x the saddle point of x
+        x = np.where(x > 0, x, np.nan)
+        return 1 / (2 * mu**2) - 1 / (2 * x**2)
+
     return UnivariateCumulantGeneratingFunction(
         K=lambda t, mu=mu: (1 - np.sqrt(1 - 2 * mu**2 * t)) / mu,
         dK=lambda t, mu=mu: mu / np.sqrt(1 - 2 * mu**2 * t),
-        dK_inv=lambda x, mu=mu: 1 / (2 * mu**2) - 1 / (2 * np.asanyarray(x) ** 2),
+        dK_inv=dK_inv,
         d2K=lambda t, mu=mu: mu**3 / (1 - 2 * mu**2 * t) ** 1.5,
         d3K=lambda t, mu=mu: 3 * mu**5 / (1 - 2 * mu**2 * t) ** 2.5,
         d4K=lambda t, mu=mu: 15 * mu**7 / (1 - 2 * mu**2 * t) ** 3.5,

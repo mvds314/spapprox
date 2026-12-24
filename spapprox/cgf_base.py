@@ -835,7 +835,9 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             self._dK_limit(b, s, loc, scale) for b, s in zip(self._t_domain_bounds(scale), (-1, 1))
         )
 
-    def _dK_limit(self, t_bound, sign, loc, scale, max_iter=60, rtol=1e-10):
+    def _dK_limit(self, t_bound, sign, loc, scale, max_iter=120, rtol=1e-10):
+        # K' of an inverse Gaussian variable tends to 0 like |t|^(-1/2), so each doubling of t
+        # gains only a factor 1.4; 60 doublings were too few to recognize the limit
         k = np.arange(max_iter)
         if np.isinf(t_bound):
             ts = sign * 2.0**k
