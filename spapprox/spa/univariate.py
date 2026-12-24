@@ -62,7 +62,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
     """
 
     def __init__(self, cgf, pdf_normalization=None):
-        assert isinstance(cgf, UnivariateCumulantGeneratingFunction)
+        if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+            raise TypeError("cgf should be a UnivariateCumulantGeneratingFunction")
         super().__init__(cgf, pdf_normalization)
 
     @type_wrapper(xloc=1)
@@ -255,13 +256,53 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             return np.nan_to_num(integrand(t), nan=0.0)
 
         a, b, a_converged, b_converged = self._infer_t_range()
-        val = quad(integrand, a=a, b=b)[0]
+        # The mass lies around t=0 on the scale of 1 / standard deviation, but the range can be
+        # many orders of magnitude wider, e.g., for a density that is infinite at the end of its
+        # support, as of a chi-square with one degree of freedom. A quadrature over all of it
+        # misses the mass, so beyond ``wide`` integrate over log|t|.
+        wide = 32 / np.sqrt(float(self.cgf.d2K0))
+
+        def log_integrand(u, sign):
+            with np.errstate(all="ignore"):
+                t = sign * np.exp(u)
+                # Without the location, as t * loc cancels in the exponent
+                Kt, x = self.cgf.K(t, loc=0), self.cgf.dK(t, loc=0)
+                if not np.abs(t * x) * np.finfo(float).eps < 1e-6:
+                    # Rounding errors dominate the exponent K(t) - t * x
+                    return 0.0
+                y = np.exp(Kt - t * x) * np.sqrt(self.cgf.d2K(t) / (2 * np.pi)) * abs(t)
+                if order == 2:
+                    y = y * (1 + self._second_order_terms(t)[1])
+            return float(np.nan_to_num(y, nan=0.0, posinf=0.0))
+
+        def log_scale(sign, start, stop):
+            # Panel by panel until the rest is negligible; |t| stays below the largest float
+            u, stop = np.log(start), min(np.log(stop), 700.0)
+            val = 0.0
+            while u < stop:
+                v = min(u + 5, stop)
+                panel = quad(log_integrand, u, v, args=(sign,), limit=200)[0]
+                val, u = val + panel, v
+                if abs(panel) < 1e-12:
+                    break
+            return val
+
         lower, upper = self._t_domain_bounds()
-        if a_converged and lower < a:
-            val += quad(tail_integrand, a=lower, b=a)[0]
-        if b_converged and b < upper:
-            val += quad(tail_integrand, a=b, b=upper)[0]
-        assert not np.isnan(val) and np.isfinite(val), ()
+        val = quad(integrand, a=max(a, -wide), b=min(b, wide))[0]
+        for sign, end, bound, converged in (
+            (-1, -a, -lower, a_converged),
+            (1, b, upper, b_converged),
+        ):
+            if end > wide:
+                val += log_scale(sign, wide, bound if converged else end)
+            elif converged and end < bound:
+                val += quad(tail_integrand, *sorted((sign * end, sign * bound)))[0]
+        if not np.isfinite(val):
+            raise ValueError(
+                f"The density cannot be normalized: its integral is {val}. Check that K and its "
+                "derivatives are finite on the domain of the cgf, also at t=0, or use "
+                "normalize_pdf=False"
+            )
         return val
 
     def _second_order_terms(self, t):
@@ -337,7 +378,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if order == 1:
             y = super().pdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs)
         else:
-            assert x is not None or t is not None
+            if x is None and t is None:
+                raise ValueError("either x or t should be specified")
             if x is None:
                 x = self.cgf.dK(t)
             elif t is None:
@@ -513,7 +555,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         [3] Daniels (1987) - Tail probability approximations
         [4] Butler (2007) - Saddlepoint Approximations with Applications, Sections 1.2, 2.4
         """
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         correction = _check_correction(correction, delta)
@@ -759,7 +802,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         For ``q`` equal to 0 or 1, the lower or upper bound of the support is returned, see
         :meth:`support` (the other way round for ``tail="upper"``).
         """
-        assert np.all((0 <= np.asanyarray(q)) & (np.asanyarray(q) <= 1))
+        if not np.all((0 <= np.asanyarray(q)) & (np.asanyarray(q) <= 1)):
+            raise ValueError("q must lie in [0, 1]")
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         if tail not in ("lower", "upper"):
@@ -1166,7 +1210,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         [7] Kim, Kim (2015) - Saddlepoint methods for conditional expectations with
             applications to risk management. arXiv:1510.01858.
         """
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
         _check_pe_options(backend, order)
@@ -1697,7 +1742,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         [3] Gordy (2002) - Saddlepoint approximation of CreditRisk+. Journal of Banking &
             Finance.
         """
-        assert x is not None or t is not None
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
         _check_order(order)
         tilted = _check_tilted_mean(tilted_mean, order + 1)
         given = x if t is None else t
@@ -2194,7 +2240,8 @@ class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
     """
 
     def __init__(self, cgf, sample_size, pdf_normalization=None):
-        assert isinstance(cgf, UnivariateCumulantGeneratingFunction)
+        if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+            raise TypeError("cgf should be a UnivariateCumulantGeneratingFunction")
         self.sample_size = sample_size
         cgf = univariate_sample_mean(cgf, sample_size)
         super().__init__(cgf, pdf_normalization=pdf_normalization)

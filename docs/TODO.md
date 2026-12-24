@@ -767,7 +767,7 @@ Contract violations and silently wrong results in narrower situations.
 - **Resolved:** applied as proposed. Regression test:
   `test_laplace_dK_inv_at_mean` in `tests/test_cgfs.py`.
 
-### [ ] 67. Analgesia data in the two-sample permutation example has a sign typo
+### [x] 67. Analgesia data in the two-sample permutation example has a sign typo
 
 - **Where:** `examples/example_permutation_two_sample.py:74`
 - **What:** Class II ends in `10.5`; Robinson (1982, p. 98, Table 2) prints `-10.5`. This is
@@ -778,6 +778,9 @@ Contract violations and silently wrong results in narrower situations.
   (1.915, 13.571) against their (1.92, 13.56).
 - **Fix:** change the value, drop the note at lines 54-56 of the example, and check the
   example's other printed numbers.
+- **Resolved:** the value is `-10.5` and the note is gone. The example now prints 0.012 exact
+  and 0.011 saddle point (two-sided), and the intervals (1.88, 13.53) and (1.92, 13.57), as
+  published up to 0.01. The other numbers do not use this value.
 
 ### [ ] 68. `MarginalSaddlePointApprox` normalization is very slow on an infinite support
 
@@ -806,7 +809,7 @@ Contract violations and silently wrong results in narrower situations.
 
 ## Low severity / robustness
 
-### [ ] 70. Bare assertions without a message
+### [x] 70. Bare assertions without a message
 
 - `spapprox/spa/univariate.py:264`: `_integrate_pdf` raises `AssertionError: ()` when the
   integrand is NaN, e.g. `K = log(sinh t / t)` given alone, NaN at `t = 0`, so the default
@@ -814,6 +817,11 @@ Contract violations and silently wrong results in narrower situations.
 - `spapprox/cgf_base.py:176`: `assert isinstance(domain, Domain)`; passing a lambda as
   `domain` gives an empty `AssertionError`.
 - **Fix:** raise `ValueError`/`TypeError` with a message.
+- **Resolved:** both raise with a message, and so do the other checks of user input that had
+  none: neither `x` nor `t` given, a `cgf` of the wrong type, `q` outside `[0, 1]`, a bad
+  `sample_size`, `loc`/`scale` or `decimals`, a derivative of something not callable. The bare
+  assertions left guard internal invariants, or `None` as an operand in `domain.py`. Tests:
+  `tests/test_error_messages.py`.
 
 ### [x] 71. `partial_expectation` diverges at an atom at the end of the support
 
@@ -882,6 +890,19 @@ Contract violations and silently wrong results in narrower situations.
   `partial_expectation(x=50.0, tail="upper", order=2)` is 22.1, above the mean of 10.
 - **Fix:** perhaps fall back on order 1 where the second-order term is not small, or bound the
   probability by the mean and the ends of the support, as Markov's inequality does.
+
+### [x] 75. The normalized pdf of a chi-square(1) is negative
+
+- **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox._integrate_pdf`
+- **What:** `chi2(1)` at `x=1` gives -3596, exact 0.242. The density is infinite at 0, so the
+  inferred range of `t` is -7e7 to 0.48, and `quad` over it misses the mass around `t = 0`: the
+  normalizing constant is -8e-5 instead of 1.166. The same for `gamma(a)` with `a < 1` (0.5,
+  0.1), scaled and shifted versions, and `order=2`; `chi2(2)` and up were fine.
+- **Resolved:** beyond 32 / standard deviation the integral runs over `log|t|`, without the
+  location, which would cancel in the exponent with a rounding error. Exact up to 1e-6. Test:
+  `test_normalized_pdf_infinite_at_end_of_support` in `tests/test_spa.py`.
+- **Open:** for `gamma(a)` with `a` of 0.05 or less, `infer_t_range` still raises a `ValueError`,
+  as the saddle point cdf exceeds 1 at its first bound.
 
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 
@@ -1429,10 +1450,8 @@ delta=...)`, on the general-`d` engine of phase B (`spapprox/kl.py`)
         in `examples/example_permutation_two_sample.py`. The paper calls the correction for its
         Table 1 negligible, but for the pain relief data it moves the one-sided level from 0.0486
         to 0.0502 (exact 0.0507)
-  - the analgesia data of Booth and Butler (1990), Table 1 (b), do not reproduce the published
-    exact significance level (0.012; we get 0.044 one-sided); find Robinson (1982), Lehmann
-    (1975) p. 92 to check the data. Found: a sign typo in our data, see item 67 (Robinson
-    1982 prints `-10.5`, the example has `10.5`)
+  - [x] the analgesia data of Booth and Butler (1990), Table 1 (b), did not reproduce the
+    published exact significance level: a sign typo in our data, fixed, see item 67
 - implement multivariate saddle point approximations
   - cdf for any dimension: phase A of `docs/multivariate_cdf_plan.md` is done,
     `MultivariateSaddlePointApprox.cdf(backend="Kolassa")` (Kolassa 2003). Error

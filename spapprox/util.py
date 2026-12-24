@@ -44,7 +44,8 @@ class Timer:
     def __init__(self, msg="Running", decimals=2):
         self.msg = f"{msg}..."
         self.t0 = 0
-        assert isinstance(decimals, int) and decimals >= 0
+        if not isinstance(decimals, int) or decimals < 0:
+            raise ValueError("decimals should be a nonnegative integer")
         self.decimals = decimals
 
     def __enter__(self):

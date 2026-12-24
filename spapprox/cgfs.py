@@ -163,10 +163,12 @@ def multivariate_norm(loc=0, scale=None, dim=None, cov=None):
     elif cov is not None:
         assert scale is None, "Cannot specify both scale and cov"
         scale = np.linalg.cholesky(cov)
-    assert scale is not None
+    if scale is None:
+        raise ValueError("either scale or cov should be specified")
     scale = np.asanyarray(scale)
     # Initialize loc
-    assert loc is not None
+    if loc is None:
+        raise ValueError("loc should be specified")
     loc = np.asanyarray(loc)
     # Infer dimension
     if dim is None:
@@ -1740,8 +1742,10 @@ def univariate_sample_mean(cgf, sample_size):
     [1] Daniels (1954) - Saddlepoint approximations in statistics
     [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 3.1
     """
-    assert isinstance(cgf, UnivariateCumulantGeneratingFunction)
-    assert isinstance(sample_size, int) and sample_size > 0
+    if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+        raise TypeError("cgf should be a UnivariateCumulantGeneratingFunction")
+    if not isinstance(sample_size, int) or sample_size <= 0:
+        raise ValueError("sample_size should be a positive integer")
     return UnivariateCumulantGeneratingFunction(
         lambda t, n=sample_size, cgf=cgf: n * cgf.K(t / n),
         dK=lambda t, n=sample_size, cgf=cgf: cgf.dK(t / n),

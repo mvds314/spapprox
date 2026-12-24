@@ -52,7 +52,8 @@ approx.pdf(x=None, t=None, normalize_pdf=True, fillna=np.nan, **solver_kwargs)
 The `x`/`t` resolution step at the top of `pdf` (and `cdf`) is shared:
 
 ```python
-assert x is not None or t is not None
+if x is None and t is None:
+    raise ValueError("either x or t should be specified")
 if x is None:
     x = self.cgf.dK(t)                     # cheap
 elif t is None:
@@ -215,6 +216,10 @@ The saddle point density does not integrate to one, so `pdf` divides by
 `_pdf_normalization` unless `normalize_pdf=False`. The constant is computed by
 integrating the *unnormalized* approximation in `t`-space, substituting
 $dx = K''(t)\,dt$:
+
+The range of `t` can be 1e8 or more wide, e.g. for a density that is infinite at the end of its
+support (`chi2(1)`, `gamma` with shape below 1). Beyond 32 / standard deviation `_integrate_pdf`
+therefore integrates over `log|t|`, without the location, which cancels in the exponent.
 
 ```python
 quad(lambda t: self.pdf(t=t, normalize_pdf=False, fillna=0) * self.cgf.d2K(t, fillna=0), a, b)
