@@ -367,7 +367,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         Returns
         -------
         float or array_like
-            The approximate density, or probability mass if ``delta`` is given.
+            The approximate density, or probability mass if ``delta`` is given. At and beyond
+            a finite end of the support, see :meth:`support`, there is no saddle point and the
+            value is ``fillna``. Towards an end that carries an atom, e.g., the largest
+            observation of a :func:`~spapprox.univariate_empirical` cgf, the density grows
+            without bound; :meth:`cdf` returns the probability of that atom.
 
         References
         ----------
@@ -380,6 +384,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         _check_order(order)
         if normalize_pdf is None:
             normalize_pdf = delta is None
+        at_end = self._at_support_end(x) if t is None and x is not None else False
         if order == 1:
             y = super().pdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs)
         else:
@@ -396,6 +401,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             if normalize_pdf:
                 y = y / self._pdf_normalization_order2
             y = np.where(np.isnan(y), fillna, y)
+            y = y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+        if np.any(at_end):
+            wrapper = PandasWrapper(x)
+            y = np.where(at_end, fillna, np.asanyarray(y))
             y = y.tolist() if y.ndim == 0 else wrapper.wrap(y)
         return y if delta is None else y * delta
 
@@ -695,6 +704,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             end if np.isinf(b) else sign * np.inf
             for end, b, sign in zip(self.support(), self._t_domain_bounds(), (-1, 1))
         )
+
+    def _at_support_end(self, x):
+        """
+        Whether ``x`` is a finite end of the support, up to rounding. The saddle point equation
+        has no solution there, but its solver can stop at a large ``|t|`` where :math:`K'(t)`
+        equals the end to rounding.
+        """
+        x = np.asarray(x, dtype=float)
+        ends = [end for end in self._support_ends() if np.isfinite(end)]
+        return np.any([np.abs(x - end) <= 1e-14 * abs(end) for end in ends], axis=0)
 
     def _end_atom(self, end, sign, max_iter=60, tol=1e-8):
         r"""

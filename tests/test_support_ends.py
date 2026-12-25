@@ -132,6 +132,35 @@ def test_cdf_atom_of_sample_mean():
     assert approx.cdf(x=4.6, tail="upper") == 0
 
 
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"normalize_pdf": False}, {"normalize_pdf": False, "order": 2}]
+)
+def test_pdf_at_support_ends(kwargs):
+    """
+    There is no saddle point at an end. With an atom there the density grows without bound
+    towards it, and the solver used to stop at an arbitrary point with an arbitrary value.
+    """
+    rng = np.random.default_rng(3)
+    for sample in (np.array([1.0, 2.0, 4.0, 7.5]), rng.exponential(size=50), rng.normal(size=20)):
+        lo, hi = sample.min(), sample.max()
+        mid = np.median(sample)
+        for approx in (
+            UnivariateSaddlePointApprox(univariate_empirical(sample)),
+            UnivariateSaddlePointApproxMean(univariate_empirical(sample), 5),
+        ):
+            assert np.isnan(approx.pdf(x=lo, **kwargs))
+            assert np.isnan(approx.pdf(x=hi, **kwargs))
+            assert approx.pdf(x=hi, fillna=0, **kwargs) == 0
+            pdf = approx.pdf(x=np.array([lo, mid, hi]), **kwargs)
+            assert np.isnan(pdf[[0, 2]]).all()
+            assert np.isclose(pdf[1], approx.pdf(x=mid, **kwargs))
+    # Without an atom nothing changes: just above the end the density is as before
+    approx = UnivariateSaddlePointApprox(gamma(3))
+    assert np.isnan(approx.pdf(x=0, **kwargs))
+    if "normalize_pdf" not in kwargs:
+        assert np.isclose(approx.pdf(x=1e-10, **kwargs), sps.gamma(3).pdf(1e-10), rtol=1e-3)
+
+
 def test_finite_limit_at_finite_domain_bound_is_no_support_end():
     """
     K' of a cgf that is not steep has a finite limit at a finite bound of the domain. Beyond it

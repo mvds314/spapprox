@@ -934,6 +934,28 @@ Contract violations and silently wrong results in narrower situations.
 - **Fix:** invert the Barndorff-Nielsen cdf where the Lugannani-Rice one is not increasing within
   [0, 1], or raise.
 
+### [x] 76. The pdf at the smallest or largest observation is an arbitrary number
+
+- **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox.pdf`
+- **What:** with a `univariate_empirical` cgf, also of a sample mean, `pdf(x)` exactly at an end
+  of the sample returned the density where the solver happened to stop, e.g., 58,812 for the
+  sample 1, 2, 4, 7.5 at 1, and -2.8e15 with `order=2`. There is no saddle point at an end, and
+  the density grows without bound towards one with an atom. For the other cgfs the solver fails
+  there and the value was NaN already. Found while turning Fasiolo et al. (2018) into a skill.
+- **Resolved:** `fillna` (NaN by default) at a finite end of the support, up to rounding; `cdf`
+  gives the probability of the atom. Test: `test_pdf_at_support_ends` in
+  `tests/test_support_ends.py`.
+
+### [ ] 77. The normalized second-order pdf fails for the mean of a sample
+
+- **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox._integrate_pdf`
+- **What:** `UnivariateSaddlePointApproxMean(univariate_empirical(x), 5).pdf(v, order=2)` raises
+  "its integral is inf" for 50 exponential draws, and gives a normalizing constant of -2.3e13
+  for 20 normal draws (`np.random.default_rng(3)`, the exponential sample drawn first), so the
+  density comes out as -3e-14. Presumably the second-order terms diverge towards the atoms at
+  the ends. `normalize_pdf=False` works.
+- **Fix:** perhaps stop the integral where the second-order term is no longer small.
+
 ### [x] 75. The normalized pdf of a chi-square(1) is negative
 
 - **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox._integrate_pdf`
