@@ -51,8 +51,16 @@ At fixed `u`, with the saddle point `t` (`K'(t) = u`), `w = sign(t) sqrt(2 (t u 
     Q_dot = phi(w) (w_dot (1/w^2 - w/s) - s_dot / s^2).
 
 This is the exact derivative of the approximation, not an approximation of the derivative.
-It need not be Gatto's formula (18)-(19), which we have not seen in full; both should agree to
-the accuracy of the saddle point approximation.
+It is not Gatto's (2020) Theorem 3.6, and the two do not agree, for two reasons:
+
+- `sensitivity` keeps the premium `c` fixed, so `rho` moves with the mean claim (`rho_dot`
+  above). Gatto's theorem leaves `rho_dot` out, although his definition (2) has `c` and
+  `lambda` fixed; it holds if the premium follows the mean claim, with the loading fixed.
+- His theorem keeps only the leading term of the derivative; we keep all terms.
+
+In his example (Weibull claims with shape 3/2, loading 0.5, `u = 7.98`, a point mass at
+`x = 5`) the exact derivative is 1.4528 with the premium fixed and 1.0057 with the loading
+fixed. His theorem gives 1.1094; the 0.2003 he prints lacks the factor `x / mu_H`.
 
 Prototype (exponential claims, mean 2, `rho = 0.8`): the formula matches finite differences in
 `eps` of `RuinProbability.psi` to 1e-7, for an exponential and for a point-mass direction. For
