@@ -106,14 +106,17 @@ masking rather than branching.
 
 **Support ends (`_bound_cdf`):** near an end with an atom $K''(t)\to 0$ and the formulas
 diverge, so the tail in the direction of $t$ is capped at the Chernoff bound $e^{K(t)-tx}$
-(order 2 first falls back to order 1 where it is outside [0, 1] or above the bound). Values
+(order 2 first falls back to order 1 where it is outside [0, 1] or above the bound, and where
+its extra term is not small: `_order2_unreliable`, also in `partial_expectation` and the
+mixtures' `_batched_cdf`). Values
 outside [0, 1], which LR gives around and above the mean of a very skewed variable ($|\rho_3|>7.52$
 at the mean itself), are first replaced by the BN ones (`fallback` of `_chernoff_cap`); the cdf
 jumps down there by up to ~0.1. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the domain of $t$ is
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
-bounds, not `cdf(t=...)`, which jumps at the ends.
+bounds, not `cdf(t=...)`, which jumps at the ends. So quantiles of very skewed variables are far
+off (TODO item 76).
 
 **Lattice (`delta=span`):** `cdf(x, delta=...)` and `pdf(x, delta=...)` handle a discrete
 variable; `x` must lie on the lattice. The cdf is the second continuity correction of Daniels
@@ -239,14 +242,16 @@ implemented well" for some heavy-tailed cases.
 - `infer_t_range(atol=1e-4, rtol=1e-4)` -- finds `[lb, ub]` bracketing
   essentially all probability mass, by starting from the largest `+/-0.9**i` where
   `dK` is not NaN and expanding by Fibonacci-derived scalings until the cdf is
-  within tolerance of 0 and 1. Asserts `lb <= 0 <= ub`.
+  within tolerance of 0 and 1. Asserts `lb <= 0 <= ub`. Where the cdf leaves [0, 1] at the first
+  bounds (very skewed), it uses the Chernoff bound on the tails instead.
 - `fit_saddle_point_eqn(t_range=None, atol, rtol, num=1000, **solver_kwargs)` --
   fills `_x_cache = np.linspace(*cgf.dK(t_range), num)` and
   `_t_cache = cgf.dK_inv(_x_cache)`. Afterwards `_dK_inv` starts from `np.interp` on those
   arrays and polishes by up to five vectorized Newton steps instead of per-point root
   finding (near t = 0 the cdf amplifies interpolation error, TODO item 64); outside the grid
   or without convergence it falls back to the root solver.
-- `fit_ppf(...)` -- fills `_cdf_cache` and `_t_cache` so `ppf` interpolates.
+- `fit_ppf(...)` -- fills `_cdf_cache` and `_ppf_t_cache` so `ppf` interpolates; with extra
+  points in `log|t|` if the range of `t` is wide, and the BN cdf if the LR one jumps down.
 - `clear_cache()` -- drops all of the above plus the normalization constant.
 
 Reach for these when evaluating at many `x` values; skip them when you can drive
@@ -685,7 +690,8 @@ the masses of doubling panels from `alpha` outwards (`_outward_masses`, power ta
 extrapolated; cached per backend in `_masses_cache`). `backend="integrate"` (`pdf`, `cdf`,
 `ppf`) integrates the joint density over `y_2`, batched over all points (`_integrate_joint`);
 `g_inv(g(y)) == y` marks the valid `y_2`. The default `"laplace"` falls back on it, with a
-`RuntimeWarning`, where the solution is a trough in `y_2` (two peaks). Student t exact after normalizing; nct 0.2% / 7e-4.
+`RuntimeWarning`, where the solution is a trough in `y_2`, or where `_second_peak` finds another
+peak at least `exp(-5)` as high on a grid of plausible `y_2` (`_scan`). Student t exact after normalizing; nct 0.2% / 7e-4.
 `tests/test_marginal.py`, `examples/example_noncentral_t.py`.
 
 `spa.imhof_sf(q, weights, df=1, nc=0, tol=1e-7)` (`spapprox/imhof.py`): Imhof's exact tail of

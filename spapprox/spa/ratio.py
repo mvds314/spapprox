@@ -676,10 +676,12 @@ class MarginalSaddlePointApprox:
 
     It needs an integrand with a single peak in :math:`y_2`. With two peaks, as for the
     standard deviation of a sample from a mixture of two normals [1, Section 5], the solution
-    of the equations can be the trough between them. There the integral is computed
-    numerically instead, with a warning. Close to such points the Laplace approximation is
-    poor, and a second peak away from the solution goes unnoticed. ``backend="integrate"``
-    computes the integral at every point: slower, but accurate in these cases.
+    of the equations can be the trough between them, or one of the two. So a grid over the
+    plausible values of :math:`y_2` is searched for a second peak, at least ``exp(-5)`` times as
+    high. Where there is one, the integral is computed numerically instead, with a warning.
+    Close to such points the Laplace approximation is poor. ``backend="integrate"`` computes the
+    integral at every point, over all peaks: slower, but accurate in these cases. Either can
+    still miss a peak much narrower than the spacing of the grid, 40 or 80 points.
 
     For Student's t the renormalized density is exact; for the noncentral t, scipy's ``nct``,
     the renormalized density is within 0.5% and the cdf within 7e-4. See
@@ -749,6 +751,7 @@ class MarginalSaddlePointApprox:
         # Solved points (y_1, (t_1, t_2, y_2)), starting with alpha, where t = 0
         self._solved_y, self._solved_z = [self.alpha], [np.r_[0.0, 0.0, y0[1]]]
         self._masses_cache = {}
+        self._plausible_cache = None
 
     def _numerical_dg(self, y):
         h = 1e-6 * (1 + np.abs(y))
@@ -851,12 +854,13 @@ class MarginalSaddlePointApprox:
                         self._solved_z.append(z)
         return out
 
-    def _terms(self, y1):
-        """``w``, ``u`` and ``d`` at the 1-d ``y1``, and where the solution is not a minimum in
-        ``y_2`` of the exponent, so that the Laplace approximation (``u`` is NaN) fails."""
+    def _terms(self, y1, check=True):
+        """``w``, ``u`` and ``d`` at the 1-d ``y1``, and where the Laplace approximation fails
+        (``u`` is NaN): where the solution is not a minimum in ``y_2`` of the exponent, and, with
+        ``check``, where the integrand has a second peak that matters."""
         z = self._path(y1)
         w, u, d = (np.full(y1.size, np.nan) for _ in range(3))
-        trough = np.zeros(y1.size, dtype=bool)
+        trough = self._second_peak(y1, z) if check else np.zeros(y1.size, dtype=bool)
         for i, (yy, zi) in enumerate(zip(y1, z)):
             if not np.all(np.isfinite(zi)):
                 continue
@@ -867,11 +871,111 @@ class MarginalSaddlePointApprox:
             with np.errstate(invalid="ignore", divide="ignore"):
                 w[i] = np.sign(yy - self.alpha) * np.sqrt(max(2 * r, 0.0))
                 inner = b @ np.linalg.solve(K2, b) + t @ self.d2g(y)
-                trough[i] = inner <= 0
+                trough[i] |= inner <= 0
                 u[i] = np.nan if trough[i] else np.sqrt(np.linalg.det(K2) * inner)
                 u[i] /= abs(np.linalg.det(J))
                 d[i] = 1 / (t @ J[:, 0])
         return w, u, d, trough
+
+    def _plausible_y2(self, directions=48, levels=24):
+        r"""
+        Values of :math:`y_2` over the plane of :math:`X`, sorted, with the exponent
+        :math:`I=t^\top x-K(t)` of the density there, for :meth:`_scan`: the points
+        :math:`x=K'(t)` along rays from :math:`t=0`, on which :math:`I` increases.
+        """
+        if self._plausible_cache is None:
+            K = self.cgf
+            L = np.linalg.cholesky(np.linalg.inv(np.asarray(K.d2K0, dtype=float)))
+            angle = 2 * np.pi * (np.arange(directions) + 0.5) / directions
+            rays = np.column_stack([np.cos(angle), np.sin(angle)]) @ L.T
+
+            def points(radius):
+                t = radius[:, None] * rays
+                x = np.asarray(K.dK(t), dtype=float)
+                return x, np.sum(t * x, axis=1) - np.asarray(K.K(t), dtype=float)
+
+            y2, exponent = [], []
+            with np.errstate(all="ignore"):
+                # Per ray, the steps grow while they stay in the domain, and shrink at its bound
+                radius, step = np.zeros(directions), np.full(directions, 0.25)
+                for _ in range(4 * levels):
+                    x, exp = points(radius + step)
+                    ok = np.isfinite(x).all(axis=1) & np.isfinite(exp) & (exp < 1e4)
+                    radius = np.where(ok, radius + step, radius)
+                    step = np.where(ok, step * 1.25, step / 2)
+                    for v, e in zip(x[ok], exp[ok]):
+                        y2.append(float(np.asarray(self.g_inv(v), dtype=float)[1]))
+                        exponent.append(float(e))
+            y2, exponent = np.array(y2), np.array(exponent)
+            good = np.isfinite(y2)
+            order = np.argsort(y2[good])
+            self._plausible_cache = y2[good][order], exponent[good][order]
+        return self._plausible_cache
+
+    def _scan(self, center, max_exponent, num):
+        """
+        Per row, ``num`` sorted points ``y_2`` at which to look for peaks other than the one at
+        ``center``: half of them spread as the plausible values with an exponent up to
+        ``max_exponent`` are, and half equally spaced over their range.
+        """
+        values, exponent = self._plausible_y2()
+        out = np.empty((center.size, num))
+        for i, (c, limit) in enumerate(zip(center, max_exponent)):
+            v = values[exponent <= limit]
+            v = np.append(v, c)
+            spread = np.quantile(v, np.linspace(0, 1, num // 2))
+            even = np.linspace(v.min(), v.max(), num - num // 2 + 2)[1:-1]
+            out[i] = np.sort(np.r_[spread, even])
+        return out
+
+    def _second_peak(self, y1, z, num=40, drop=5.0):
+        """
+        Whether the integrand over ``y_2`` has a peak that the solution ``z`` of the Laplace
+        approximation, a peak itself, does not see: at least ``exp(-drop)`` times as high, and
+        separated from it by a trough.
+        """
+        out = np.zeros(y1.size, dtype=bool)
+        rows = np.flatnonzero(np.isfinite(z).all(axis=1))
+        if not rows.size:
+            return out
+        y1, t0, center = y1[rows], z[rows, :2], z[rows, 2]
+        with np.errstate(all="ignore"):
+            x0 = np.array([self.g(np.array(y)) for y in zip(y1, center)], dtype=float)
+            exponent = np.sum(t0 * x0, axis=1) - np.asarray(self.cgf.K(t0), dtype=float)
+            # The factor in front of the exponential varies, too
+            limit = exponent + 3 * drop
+            grid = np.column_stack([center, self._scan(center, limit, num)])
+            n = grid.shape[1]
+            values, _ = self._log_joint(
+                np.repeat(y1, n),
+                grid.ravel(),
+                np.repeat(t0, n, axis=0),
+                np.repeat(np.abs(center) + np.ptp(grid, axis=1), n),
+                np.repeat(-limit - drop, n),
+            )
+        values = values.reshape(grid.shape)
+        for row, y, v in zip(rows, grid, values):
+            order = np.argsort(y, kind="stable")
+            own, v = np.flatnonzero(order == 0)[0], v[order]
+            if not np.isfinite(v[own]):
+                continue
+            v = np.maximum(v, v[own] - 100)  # instead of -inf, where there is no density
+            for j in 1 + np.flatnonzero((v[1:-1] >= v[:-2]) & (v[1:-1] >= v[2:])):
+                between = v[min(j, own) : max(j, own) + 1]
+                if not min(v[j], v[own]) - between.min() > 0.01:
+                    continue
+                # The peak lies between grid points: take the top of the parabola through three
+                height, (left, right) = v[j], np.diff(y[order][j - 1 : j + 2])
+                if left > 0 and right > 0:
+                    up, down = (v[j] - v[j - 1]) / left, (v[j + 1] - v[j]) / right
+                    curvature = (down - up) / (left + right)
+                    slope = (up * right + down * left) / (left + right)
+                    if curvature < 0:
+                        height -= slope**2 / (4 * curvature)
+                if height >= v[own] - drop:
+                    out[row] = True
+                    break
+        return out
 
     def _saddles(self, x, t0, floor, max_iter=60):
         """Solve ``K'(t) = x`` for the rows of ``x`` by damped Newton iterations from the rows
@@ -946,8 +1050,8 @@ class MarginalSaddlePointApprox:
     def _integrated(self, y1, rtol=1e-9, drop=40.0):
         r"""
         The density at the 1-d ``y1`` as the integral over :math:`y_2`, by Gauss-Legendre
-        quadrature over the range where the integrand is within a factor ``exp(-drop)`` of its
-        peak. All points are handled at once: the evaluations of the cgf are vectorized.
+        quadrature over the ranges where the integrand is within a factor ``exp(-drop)`` of its
+        highest peak. All points are handled at once: the evaluations of the cgf are vectorized.
         """
         with np.errstate(all="ignore"):
             return self._integrate_joint(np.asarray(y1, dtype=float), rtol, drop)
@@ -992,52 +1096,77 @@ class MarginalSaddlePointApprox:
                 known[r] = y, np.vstack([known[r][1], t[i, good]])[order]
             return values
 
-        top = log_f(np.arange(y1.size), center[:, None])[:, 0]
+        n = y1.size
+        top = log_f(np.arange(n), center[:, None])[:, 0]
         failed = ~np.isfinite(top)
-        # The range outside which the integrand is negligible, by steps that double. The
+        # Look for other peaks, which the search from the center outwards does not find beyond a
+        # gap. A range is searched around each peak: ``parent`` is the row it belongs to
+        grid = self._scan(center, -floor - drop, 80)
+        values = log_f(np.arange(n), grid)
+        top = np.maximum(top, np.max(values, axis=1))
+        padded = np.pad(values, ((0, 0), (1, 1)), constant_values=-np.inf)
+        peak = (values > padded[:, :-2]) & (values >= padded[:, 2:])
+        extra, j = np.nonzero(peak & (values >= top[:, None] - drop) & ~failed[:, None])
+        parent = np.r_[np.arange(n), extra]
+        center, width = np.r_[center, grid[extra, j]], width[parent]
+        # The ranges outside which the integrand is negligible, by steps that double. The
         # integrand can stop abruptly, at the edge of the range of y_2
-        ends = np.empty((2, y1.size))
+        ends = np.empty((2, parent.size))
         for direction, end in zip((-1, 1), ends):
-            inside, outside = np.zeros(y1.size), width / 2
-            todo = np.flatnonzero(~failed)
+            inside, outside = np.zeros(parent.size), width / 2
+            todo = np.flatnonzero(~failed[parent])
             for _ in range(40):
-                values = log_f(todo, (center + direction * outside)[todo, None])[:, 0]
-                top[todo] = np.maximum(top[todo], values)
-                todo = todo[values >= top[todo] - drop]
+                values = log_f(parent[todo], (center + direction * outside)[todo, None])[:, 0]
+                np.maximum.at(top, parent[todo], values)
+                todo = todo[values >= top[parent[todo]] - drop]
                 if not todo.size:
                     break
                 inside[todo] = outside[todo]
                 outside[todo] *= 2
-            failed[todo] = True
-            todo = np.flatnonzero(~failed)
+            failed[parent[todo]] = True
+            todo = np.flatnonzero(~failed[parent])
             for _ in range(15):
                 if not todo.size:
                     break
                 grid = np.linspace(inside[todo], outside[todo], 10, axis=1)
-                values = log_f(todo, center[todo, None] + direction * grid[:, 1:-1])
-                top[todo] = np.maximum(top[todo], np.max(values, axis=1))
+                values = log_f(parent[todo], center[todo, None] + direction * grid[:, 1:-1])
+                np.maximum.at(top, parent[todo], np.max(values, axis=1))
                 again = []
                 for i, r in enumerate(todo):
                     side = np.r_[np.inf, values[i], -np.inf]
-                    j = np.flatnonzero(side >= top[r] - drop)[-1]
+                    j = np.flatnonzero(side >= top[parent[r]] - drop)[-1]
                     inside[r], outside[r] = grid[i, j], grid[i, j + 1]
-                    smooth = 0 < j and side[j] < top[r] - drop / 2
+                    smooth = 0 < j and side[j] < top[parent[r]] - drop / 2
                     if not smooth and outside[r] - inside[r] > 1e-11 * outside[r]:
                         again.append(r)
                 todo = np.array(again, dtype=int)
             end[:] = center + direction * outside
+        # Ranges that overlap are one
+        ranges, owner = [], []
+        for r in np.flatnonzero(~failed):
+            mine = np.flatnonzero(parent == r)
+            mine = mine[np.argsort(ends[0][mine])]
+            for lower, upper in ends[:, mine].T:
+                if owner and owner[-1] == r and lower <= ranges[-1][1]:
+                    ranges[-1][1] = max(ranges[-1][1], upper)
+                else:
+                    ranges.append([lower, upper])
+                    owner.append(r)
+        ranges, owner = np.reshape(ranges, (-1, 2)), np.array(owner, dtype=int)
         nodes, weights = np.polynomial.legendre.leggauss(16)
-        value, todo = np.full(y1.size, np.nan), np.flatnonzero(~failed)
+        value, todo = np.full(owner.size, np.nan), np.arange(owner.size)
         for panels in (3, 6, 12, 24, 48, 96):
-            half = (ends[1] - ends[0])[todo] / (2 * panels)
-            unit = (2 * np.arange(panels)[:, None] + 1 + nodes).ravel()
-            f = np.exp(log_f(todo, ends[0][todo, None] + half[:, None] * unit))
-            new, old = half * (f @ np.tile(weights, panels)), value[todo]
-            value[todo] = new
-            todo = todo[~(np.abs(new - old) <= rtol * new)]
             if not todo.size:
                 break
-        out[rows] = value
+            half = (ranges[todo, 1] - ranges[todo, 0]) / (2 * panels)
+            unit = (2 * np.arange(panels)[:, None] + 1 + nodes).ravel()
+            f = np.exp(log_f(owner[todo], ranges[todo, :1] + half[:, None] * unit))
+            new, old = half * (f @ np.tile(weights, panels)), value[todo]
+            value[todo] = new
+            total = np.bincount(owner, weights=value, minlength=n)
+            todo = todo[~(np.abs(new - old) <= rtol * total[owner[todo]])]
+        total = np.bincount(owner, weights=value, minlength=n)
+        out[rows] = np.where(failed, np.nan, total)
         return out
 
     @staticmethod
@@ -1090,7 +1219,7 @@ class MarginalSaddlePointApprox:
     def _masses(self, backend):
         """Edges and masses of panels covering ``support``, see :func:`_outward_masses`."""
         if backend not in self._masses_cache:
-            scale = float(self._terms(np.array([self.alpha]))[1][0])
+            scale = float(self._terms(np.array([self.alpha]), check=False)[1][0])
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 self._masses_cache[backend] = _outward_masses(

@@ -33,6 +33,7 @@ from .base import (
     _check_tilted_mean,
     _contributions_output,
     _lugannani_rice,
+    _order2_unreliable,
     _outlier_counts,
     _outlier_indices,
     _parse_delta,
@@ -43,7 +44,7 @@ from .multivariate import (
     MultivariateSaddlePointApprox,
     _smallest_index_reaching,
 )
-from .univariate import UnivariateSaddlePointApprox, _cdf_order2_term
+from .univariate import UnivariateSaddlePointApprox, _cdf_order2_term, _second_order_terms
 
 
 class MixtureSaddlePointApprox:
@@ -526,7 +527,7 @@ class MixtureSaddlePointApprox:
         interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
-        and the corrections of :func:`_chernoff_cap`, but for all components in one go. ``None``
+        and the corrections of :func:`_order2_unreliable` and :func:`_chernoff_cap`, but for all components in one go. ``None``
         for other options (e.g., ``backend="BN"``) or without ``_batch_derivatives``.
         ``derivatives`` replaces ``_batch_derivatives``, for other cgfs of the same structure, see
         :meth:`_batched_gordy_parts`.
@@ -583,14 +584,17 @@ class MixtureSaddlePointApprox:
                 cubic = cubic + coef[3][:, None]
                 sign = 1 if tail == "lower" else -1
                 y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
-            Kt, X, _, _, _ = derivatives(T)
+            Kt, X, d2Kt, d3Kt, d4Kt = derivatives(T)
+            if order == 2:
+                kappa = _second_order_terms(d2Kt, d3Kt, d4Kt)[1]
+                y = np.where(_order2_unreliable(y, first, X, T, Kt, kappa), first, y)
             y = _chernoff_cap(
                 y,
                 X,
                 T,
                 Kt,
                 tail,
-                first=(lambda: first) if order == 2 else None,
+                first=first if order == 2 else None,
                 fallback=lambda: interpolated(_barndorff_nielsen, sps.norm.cdf(limit)),
             )
         return y

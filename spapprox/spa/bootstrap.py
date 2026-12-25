@@ -1780,7 +1780,9 @@ class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
     gives the bootstrap-t interval :math:`[\bar x-s z^*_{1-\alpha/2},\bar x-s z^*_{\alpha/2}]`
     with :math:`z^*_q` the quantiles of :math:`Z^*`. With divisor :math:`n` and without a factor
     :math:`\sqrt n`, :math:`Z^*` is Daniels and Young's :math:`\Lambda`; Student's statistic is
-    :math:`\sqrt{n-1}\,Z^*`.
+    :math:`\sqrt{n-1}\,Z^*`. Mind the factor when comparing with papers: the argument
+    :math:`a_1` of Jing, Feuerverger and Robinson (1994) and of Daniels and Young (1991),
+    Section 6, is :math:`\sqrt n\,Z^*`, so evaluate the cdf at :math:`a_1/\sqrt n`.
 
     With the centred data :math:`x_i-\bar x`, :math:`Z^*` and the bootstrap variance
     :math:`V^*={S^*}^2` solve the estimating equations [2], (6.3),
@@ -1836,6 +1838,7 @@ class StudentizedMeanSaddlePointApprox(_StudentizedSaddlePointApprox):
     [2] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
         with applications in bootstrap and robust inference, PhD thesis, Chapter 6
     [3] Davison and Hinkley (1997) - Bootstrap methods and their application, Section 9.5.3
+    [4] Jing, Feuerverger and Robinson (1994) - On the bootstrap saddlepoint approximations
     """
 
     def __init__(self, x, outlier=None, tail_tol=1e-4):

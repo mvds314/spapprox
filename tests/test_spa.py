@@ -2528,3 +2528,55 @@ def test_normalized_pdf_infinite_at_end_of_support(cgf, dist, order):
     x = dist.ppf([0.1, 0.5, 0.9])
     y = UnivariateSaddlePointApprox(cgf).pdf(x=x, normalize_pdf=True, order=order)
     np.testing.assert_allclose(y, dist.pdf(x), rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "cgf, dist",
+    [
+        (gamma(a=0.05), sps.gamma(0.05)),
+        (gamma(a=0.05) * 0.01 + 100, sps.gamma(0.05, loc=100, scale=0.01)),
+        (gamma(a=0.07), sps.gamma(0.07)),
+        (inverse_gaussian(10), sps.invgauss(10)),
+        (inverse_gaussian(100), sps.invgauss(100)),
+    ],
+)
+def test_normalized_pdf_very_skewed(cgf, dist):
+    """
+    The Lugannani-Rice cdf exceeds 1 around the mean, and infer_t_range raised a ValueError. The
+    normalized density is exact.
+    """
+    approx = UnivariateSaddlePointApprox(cgf)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the location limits the range of t
+        lb, ub = approx.infer_t_range()
+    assert lb < 0 < ub
+    x = dist.ppf([0.6, 0.9, 0.99])
+    np.testing.assert_allclose(approx.pdf(x=x), dist.pdf(x), rtol=1e-6)
+
+
+def test_infer_t_range_extremely_skewed():
+    """For gamma(0.01) the range of t would exceed the largest float: a warning, no error."""
+    with np.errstate(all="ignore"), pytest.warns(RuntimeWarning, match="Could not expand"):
+        lb, ub = UnivariateSaddlePointApprox(gamma(a=0.01)).infer_t_range()
+    assert -np.inf < lb < -1e200 and 0 < ub < 1
+
+
+@pytest.mark.parametrize("cgf", [gamma(a=0.1), -1 * gamma(a=0.1), gamma(a=0.5)])
+def test_fit_ppf_wide_t_range(cgf):
+    """
+    With t from -3e41 to 1, linear interpolation in t gave a median of 1e-42 for gamma(0.1).
+    """
+    approx = UnivariateSaddlePointApprox(cgf)
+    q = np.array([0.2, 0.5, 0.8])
+    approx.fit_ppf()
+    np.testing.assert_allclose(approx.cdf(x=approx.ppf(q)), q, atol=5e-3)
+
+
+def test_fit_ppf_very_skewed():
+    """The cdf jumps down, and the interpolation needs one that increases."""
+    approx = UnivariateSaddlePointApprox(inverse_gaussian(10))
+    approx.fit_ppf()
+    assert np.all(np.diff(approx._cdf_cache) >= 0)
+    x = approx.ppf(np.array([0.1, 0.5, 0.9, 0.99]))
+    assert np.all(np.diff(x) > 0)
+    np.testing.assert_allclose(approx.cdf(x=x, backend="BN"), [0.1, 0.5, 0.9, 0.99], atol=1e-2)

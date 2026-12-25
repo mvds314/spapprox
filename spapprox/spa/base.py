@@ -273,6 +273,28 @@ def _barndorff_nielsen(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
         return sps.norm.cdf(sign * (w + np.log(u / w) / w))
 
 
+def _order2_unreliable(y, first, x, t, Kt, kappa, max_ratio=0.5):
+    r"""
+    Where the second-order cdf ``y``, or its upper tail, is not to be trusted, and the
+    first-order one ``first`` is the better choice: a boolean array.
+
+    The expansion is asymptotic, so its second-order term only helps while it is small. That
+    fails for a very skewed variable, also at points where the outcome still is a possible
+    probability. Two terms are checked: the difference of the two orders, relative to the
+    probability of the smaller tail, for which the larger of :math:`\Phi(-|w|)` and the
+    first-order value is taken; and :math:`|\kappa|`, with ``kappa`` the relative correction
+    :math:`\rho_4/8-5\rho_3^2/24` of the density at the saddle point. Neither may exceed
+    ``max_ratio``. The value 0.5 is empirical: of the inverse Gaussian, gamma, negative binomial,
+    Poisson and noncentral chi-square distributions tried, with a skewness from 0.2 to 30, it
+    rejects the second order where it is far off, and keeps it where it is the better one.
+    NaN is not rejected. Elementwise, as :func:`_lugannani_rice`.
+    """
+    with np.errstate(all="ignore"):
+        w = np.sqrt(np.maximum(2 * (t * x - Kt), 0))
+        tail = np.fmax(sps.norm.sf(w), np.minimum(first, 1 - first))
+        return (np.abs(y - first) > max_ratio * tail) | (np.abs(kappa) > max_ratio)
+
+
 def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     r"""
     The cdf approximation ``y``, or its upper tail, corrected where it is impossible.
@@ -281,7 +303,7 @@ def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     :math:`P(X\geq x)\leq e^{K(t)-tx}`, and for :math:`t<0` the lower tail does. Near an end of
     the support that carries an atom, :math:`K''(t)` vanishes and the formulas diverge, but the
     bound tends to the atom. ``first`` is for a second-order ``y``, whose extra term diverges
-    with either sign: a callable that returns the first-order values, which replace ``y`` where
+    with either sign: the first-order values, which replace ``y`` where
     it is negative or above the bound.
 
     The bound says nothing about the other tail, and nothing at :math:`t=0`, but the
@@ -298,7 +320,7 @@ def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     if first is not None:
         bad = (y < 0) | (y > 1) | (same & (y > bound)) | (other & (y < 1 - bound))
         if np.any(bad):
-            y = np.where(bad, first(), y)
+            y = np.where(bad, first, y)
     if fallback is not None:
         bad = (y < 0) | (y > 1)
         if np.any(bad):
