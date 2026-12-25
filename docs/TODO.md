@@ -823,9 +823,7 @@ Contract violations and silently wrong results in narrower situations.
   weights 0.4 and 0.6. Both now look for peaks on a grid of plausible `y_2` (`_scan`, `_second_peak`).
   Laplace integrates where the other peak is at least `exp(-5)` times as high. The normalization
   takes up to twice as long. Tests: `test_unequal_peaks`, `test_peaks_beyond_a_gap`.
-- **Open:** for those unequal mixtures the normalizing integral of the standard deviation, thus also
-  `cdf` with `backend="integrate"`, takes minutes: the continuation from `alpha` gets stuck on the
-  way to 0. It did before, too.
+- **Open:** for those unequal mixtures the normalizing integral takes minutes, see item 79.
 
 ---
 
@@ -920,19 +918,7 @@ Contract violations and silently wrong results in narrower situations.
   hardly matters, and the largest error of order 2 falls from 0.60 to 0.29, that of order 1. It
   changes nothing for the milder ones. The repro gives 0.994: still 0.04 off, as the first order
   is rough there too. The partial expectation is 10, exact 5.3. Regression tests in
-  `tests/test_support_ends.py`. What is left is item 76.
-
-### [ ] 76. Quantiles of very skewed variables are far off
-
-- **Where:** `ppf` and `expected_shortfall` in `spapprox/spa/univariate.py`
-- **What:** they invert the formula itself (`_smooth_cdf`), without the corrections of `cdf`
-  (items 73 and 74), as a root finder cannot handle a jump. Where the formula rises above 1 before
-  the mean, the quantile comes out far too low.
-- **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(10)).ppf(0.99)` gives 4.97; exact 146.6.
-  After `fit_ppf()`, which uses the Barndorff-Nielsen cdf there, 33.9. `gamma(0.05)` raises "cdf
-  is assumed to be increasing".
-- **Fix:** invert the Barndorff-Nielsen cdf where the Lugannani-Rice one is not increasing within
-  [0, 1], or raise.
+  `tests/test_support_ends.py`. What is left is item 78.
 
 ### [x] 76. The pdf at the smallest or largest observation is an arbitrary number
 
@@ -955,6 +941,29 @@ Contract violations and silently wrong results in narrower situations.
   density comes out as -3e-14. Presumably the second-order terms diverge towards the atoms at
   the ends. `normalize_pdf=False` works.
 - **Fix:** perhaps stop the integral where the second-order term is no longer small.
+
+### [ ] 78. Quantiles of very skewed variables are far off
+
+- **Where:** `ppf` and `expected_shortfall` in `spapprox/spa/univariate.py`
+- **What:** they invert the formula itself (`_smooth_cdf`), without the corrections of `cdf`
+  (items 73 and 74), as a root finder cannot handle a jump. Where the formula rises above 1 before
+  the mean, the quantile comes out far too low.
+- **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(10)).ppf(0.99)` gives 4.97; exact 146.6.
+  After `fit_ppf()`, which uses the Barndorff-Nielsen cdf there, 33.9. `gamma(0.05)` raises "cdf
+  is assumed to be increasing".
+- **Fix:** invert the Barndorff-Nielsen cdf where the Lugannani-Rice one is not increasing within
+  [0, 1], or raise.
+
+### [ ] 79. `MarginalSaddlePointApprox` normalizes very slowly for unequal normal mixtures
+
+- **Where:** `spapprox/spa/ratio.py`, `MarginalSaddlePointApprox._path`, called by `_masses`
+- **What:** for the standard deviation of a sample of 10 from `0.4 N(-2, 1) + 0.6 N(2, 1)`
+  (`standard_deviation(2.0, p=0.4)` in `tests/test_marginal.py`), `pdf(normalize_pdf=True)` and
+  `cdf(backend="integrate")` take minutes. A stack trace shows the continuation from `alpha`
+  still solving on the panel that runs down to 0. Not new in 26.12.81.
+- **Fix:** perhaps the solution that is followed ends on the way to 0, and each point beyond it
+  repeats the 40 halvings of the step; not confirmed. Then stop following it after a failure, or
+  start again from a peak that `_scan` finds.
 
 ### [x] 75. The normalized pdf of a chi-square(1) is negative
 
