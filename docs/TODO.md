@@ -942,7 +942,7 @@ Contract violations and silently wrong results in narrower situations.
   the ends. `normalize_pdf=False` works.
 - **Fix:** perhaps stop the integral where the second-order term is no longer small.
 
-### [ ] 78. Quantiles of very skewed variables are far off
+### [x] 78. Quantiles of very skewed variables are far off
 
 - **Where:** `ppf` and `expected_shortfall` in `spapprox/spa/univariate.py`
 - **What:** they invert the formula itself (`_smooth_cdf`), without the corrections of `cdf`
@@ -953,6 +953,25 @@ Contract violations and silently wrong results in narrower situations.
   is assumed to be increasing".
 - **Fix:** invert the Barndorff-Nielsen cdf where the Lugannani-Rice one is not increasing within
   [0, 1], or raise.
+- **Resolved:** `_ppf_backend` checks the formula on a grid of `t`, and picks the Barndorff-Nielsen
+  one for all quantiles of the variable if Lugannani-Rice fails and that one does not; with a
+  warning that the result is rough. From `inverse_gaussian(3)` and `gamma(0.08)` on. The quantile
+  of the repro is 33.9, still far below 146.6: no formula here is accurate for such a variable. With
+  that quantile the partial expectation gave an expected shortfall of -494 (exact 249), so
+  `_mean_beyond` averages the quantiles beyond the level instead: 95.9. `backend="Gordy"` gives
+  604, and is kept above the quantile. Tests in `tests/test_skewed_quantiles.py`. What is left is
+  item 80.
+
+### [ ] 80. Quantiles near an atom at an end of the support are wrong, fail or hang
+
+- **Where:** `_ppf_t` in `spapprox/spa/univariate.py`, without `delta`
+- **What:** near an end with an atom both cdf formulas turn around, so the root finder can stop at
+  the wrong end, find no bracket, or search forever. Not only for skewed variables.
+- **Repro:** `ppf(0.99)` of `univariate_empirical([1, 2, 4, 7.5, 8])` gives 1.0 and `ppf(0.01)` gives
+  8.0; `ppf(0.1)` raises an `AssertionError`. `bernoulli(0.5)`: 0.0007 and 0.9993.
+  `compound_poisson(0.5, exponential())` does not return for `ppf(0.5)`.
+- **Fix:** invert the cdf with the bounds of `_bound_cdf`, its running maximum as in `fit_ppf`, and
+  return the end of the support where the atom covers the level.
 
 ### [ ] 79. `MarginalSaddlePointApprox` normalizes very slowly for unequal normal mixtures
 
