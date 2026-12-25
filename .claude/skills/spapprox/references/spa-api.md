@@ -115,8 +115,8 @@ jumps down there by up to ~0.1. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the domain of $t$ is
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
-bounds, not `cdf(t=...)`, which jumps at the ends. So quantiles of very skewed variables are far
-off (TODO item 78).
+bounds, not `cdf(t=...)`, which jumps at the ends. The exception is
+`_tail_t_bn`, the quantiles of very skewed variables, see `ppf`.
 
 **Lattice (`delta=span`):** `cdf(x, delta=...)` and `pdf(x, delta=...)` handle a discrete
 variable; `x` must lie on the lattice. The cdf is the second continuity correction of Daniels
@@ -180,6 +180,14 @@ as in `cdf`, the excess by $e^{K(t)-tx}/(et)$ and by keeping the means on both s
 the support. `partial_expectation` is exact at and beyond a finite end
 (`_partial_expectation_at_ends`). `expected_shortfall` passes `bound_prob=False`: its quantile
 solves the formula for the probability, not the bound.
+
+**Very skewed variables:** `_ppf_backend(order, delta, correction)` (cached) checks with
+`_cdf_failure` whether the raw formula is increasing within [0, 1] on a grid of `t`. If LR fails and
+BN does not (`inverse_gaussian(3)`, `gamma(0.08)` and beyond), `_ppf_t` and `_isf_t` solve the
+bounded BN cdf by `_tail_t_bn`, with a `RuntimeWarning` that the quantile is rough, `fit_ppf`
+tabulates BN, and `expected_shortfall` (Martin and BW) is `_mean_beyond`, the average of the quantiles
+beyond `q`, as the partial expectation there gives negative values. If both fail it is an atom at an
+end of the support, and LR is kept (wrong quantiles near that end: TODO item 80).
 
 `expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the
 saddle point $t$, so no second root solve), then $H(\text{VaR})/(1-q)$ (upper, losses) or
