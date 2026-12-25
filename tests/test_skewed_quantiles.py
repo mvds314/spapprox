@@ -24,7 +24,7 @@ SKEWED = [
 @pytest.mark.parametrize("order", [1, 2])
 def test_ppf_inverts_barndorff_nielsen(cgf, order):
     approx = spa.UnivariateSaddlePointApprox(cgf())
-    if approx._ppf_backend(order) == "LR":
+    if approx._ppf_backend(order) != "BN":
         pytest.skip("the second-order formula is increasing here")
     with pytest.warns(RuntimeWarning, match=ROUGH):
         x = approx.ppf(QS, order=order)
@@ -117,10 +117,12 @@ def test_lattice_ppf_very_skewed():
     ],
 )
 @pytest.mark.parametrize("order", [1, 2])
-def test_lugannani_rice_kept(cgf, kwargs, order):
+def test_barndorff_nielsen_not_used(cgf, kwargs, order):
     """Also near an atom at an end of the support, where both formulas turn around."""
     approx = spa.UnivariateSaddlePointApprox(cgf())
+    assert approx._ppf_backend(order, **kwargs) != "BN"
     with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
+        warnings.filterwarnings("error", message=f".*{ROUGH}")
+        warnings.filterwarnings("ignore", message=".*more than once")
         approx.ppf(0.6, order=order, **kwargs)
         approx.ppf(0.4, order=order, tail="upper", **kwargs)

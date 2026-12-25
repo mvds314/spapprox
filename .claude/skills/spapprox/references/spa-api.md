@@ -115,8 +115,8 @@ jumps down there by up to ~0.1. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the domain of $t$ is
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
-bounds, not `cdf(t=...)`, which jumps at the ends. The exception is
-`_tail_t_bn`, the quantiles of very skewed variables, see `ppf`.
+bounds, not `cdf(t=...)`, which jumps at the ends. The exceptions are
+`_tail_t_bn` and `_bounded_quantile`, for very skewed variables and atoms, see `ppf`.
 
 **Lattice (`delta=span`):** `cdf(x, delta=...)` and `pdf(x, delta=...)` handle a discrete
 variable; `x` must lie on the lattice. The cdf is the second continuity correction of Daniels
@@ -186,8 +186,13 @@ solves the formula for the probability, not the bound.
 BN does not (`inverse_gaussian(3)`, `gamma(0.08)` and beyond), `_ppf_t` and `_isf_t` solve the
 bounded BN cdf by `_tail_t_bn`, with a `RuntimeWarning` that the quantile is rough, `fit_ppf`
 tabulates BN, and `expected_shortfall` (Martin and BW) is `_mean_beyond`, the average of the quantiles
-beyond `q`, as the partial expectation there gives negative values. If both fail it is an atom at an
-end of the support, and LR is kept (wrong quantiles near that end: TODO item 80).
+beyond `q`, as the partial expectation there gives negative values. 
+**Atoms at an end of the support:** there both formulas turn around, and `_ppf_backend` is
+`"bounded"` (only without `delta`). `_bounded_quantile` returns `(x, t)`: the end itself, with
+`t = -inf` or `inf`, for the levels its atom (`_end_atoms`) covers, else the crossing of the bounded
+`cdf` nearest to the mean, from a cached table and `brentq`; a `RuntimeWarning` where the cdf passes
+the level more than once. `_expected_shortfall_bounded` keeps the partial expectation unless it is
+outside `_shortfall_limits`, then uses `_mean_beyond`.
 
 `expected_shortfall(q)`: VaR from `_ppf_t` (the quantile solver, split out of `ppf`, returns the
 saddle point $t$, so no second root solve), then $H(\text{VaR})/(1-q)$ (upper, losses) or
