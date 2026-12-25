@@ -116,7 +116,7 @@ finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the d
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
 bounds, not `cdf(t=...)`, which jumps at the ends. So quantiles of very skewed variables are far
-off (TODO item 76).
+off (TODO item 78).
 
 **Lattice (`delta=span`):** `cdf(x, delta=...)` and `pdf(x, delta=...)` handle a discrete
 variable; `x` must lie on the lattice. The cdf is the second continuity correction of Daniels
