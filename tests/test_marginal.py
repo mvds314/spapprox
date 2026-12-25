@@ -10,9 +10,10 @@ import numpy as np
 import pandas as pd
 import pytest
 import scipy.stats as sps
-from scipy.integrate import quad
+from scipy.integrate import quad, simpson
 
 import spapprox as spa
+from spapprox.spa.ratio import _adaptive_gauss, _outward_masses
 
 MCGF = spa.MultivariateCumulantGeneratingFunction
 
@@ -267,3 +268,90 @@ def test_peaks_beyond_a_gap(c, s):
 def test_invalid_backend():
     with pytest.raises(ValueError, match="backend"):
         t_approx(5).pdf(0.0, backend="quad")
+
+
+def test_adaptive_gauss_regime_change():
+    """
+    Where Laplace and the numerical integral take turns, the density jumps or diverges as an
+    inverse square root. Halving the interval around that point took hundreds of evaluations.
+    """
+    cuts, calls = (0.3, 0.7), []
+
+    def regime(x):
+        return (x > cuts[0]) & (x < cuts[1])
+
+    def f(x):
+        calls.append(x.size)
+        with np.errstate(invalid="ignore"):
+            return np.where(regime(x), 5 + x, np.exp(x) / np.sqrt(np.abs(x - cuts[0])))
+
+    exact = quad(lambda v: 2 * np.exp(0.3 - v**2), 0, np.sqrt(0.3))[0]
+    exact += quad(lambda v: 2 * np.exp(0.3 + v**2), np.sqrt(0.4), np.sqrt(0.7))[0]
+    exact += 5 * 0.4 + (0.7**2 - 0.3**2) / 2
+    # The cuts are located up to 1e-11, of which the square root matters
+    assert _adaptive_gauss(f, 0.0, 1.0, regime=regime) == pytest.approx(exact, abs=1e-6)
+    assert len(calls) < 15
+
+
+def test_outward_masses_finite_end():
+    """A density that vanishes at the end of its support is not evaluated close to that end."""
+    seen = []
+
+    def f(x):
+        seen.append(np.min(x))
+        return sps.gamma(10).pdf(x)
+
+    edges, masses = _outward_masses(f, 10.0, 3.0, (0, np.inf))
+    assert edges[0] == 0 and masses.sum() == pytest.approx(1, abs=1e-8)
+    assert min(seen) > 0.1
+    # Not where it does not vanish
+    assert _outward_masses(sps.expon.pdf, 1.0, 1.0, (0, np.inf))[1].sum() == pytest.approx(1)
+
+
+def test_solver_close_to_zero():
+    """
+    Rounding errors keep the residual from decreasing at the solution. The solver rejected it, and
+    the continuation went on with ever smaller steps, without end.
+    """
+    s = 0.0145
+    approx = standard_deviation(2.0, p=0.4)
+    t1, t2, y2 = approx._path(np.array([s]))[0]
+    x = approx.g(np.array([s, y2]))
+    sd = np.sqrt(np.diag(approx.cgf.d2K(np.array([t1, t2]))))
+    np.testing.assert_allclose((approx.cgf.dK(np.array([t1, t2])) - x) / sd, 0, atol=1e-5)
+    assert s * y2 == pytest.approx(2, rel=1e-3)  # the mean, at a peak of the mixture
+
+
+def test_path_gives_up(monkeypatch):
+    """Steps that keep shrinking, each of which succeeds in the end, are bounded in number."""
+    approx, calls = t_approx(5), []
+
+    def solve(y1, z0):
+        calls.append(y1)
+        return np.array([0.0, 0.0, 1.0]) if y1 < 1 else None
+
+    monkeypatch.setattr(approx, "_solve", solve)
+    z = approx._path(np.array([0.5, 1.5, 2.0]))
+    assert np.isfinite(z[0]).all() and np.isnan(z[1:]).all()
+    assert len(calls) < 1000
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("backend,constant", [("laplace", 1.0497966), ("integrate", 1.0648295)])
+def test_normalize_unequal_mixture(backend, constant):
+    """
+    Took minutes, or did not return: the Laplace density jumps from 0.0995 to 0.122 at 1.2955,
+    where the integral takes over, and the solver got stuck at 0.0147.
+    """
+    approx = standard_deviation(2.0, p=0.4)
+    f = approx.pdf(1.5, normalize_pdf=True, backend=backend)
+    assert approx.pdf(1.5, backend=backend) / f == pytest.approx(constant, rel=1e-6)
+    # Simpson's rule on either side of the jump
+    cut = 1.2954656
+    total = 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for a, b in ((0.2, cut), (cut, 5.0)) if backend == "laplace" else ((0.2, 5.0),):
+            s = np.linspace(a + 1e-6, b - 1e-6, 161)
+            total += simpson(approx.pdf(s, backend=backend), x=s)
+    assert total == pytest.approx(constant, rel=2e-5)

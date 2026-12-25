@@ -275,7 +275,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     return 0.0
                 y = np.exp(Kt - t * x) * np.sqrt(self.cgf.d2K(t) / (2 * np.pi)) * abs(t)
                 if order == 2:
-                    y = y * (1 + self._second_order_terms(t)[1])
+                    y = y * self._second_order_factor(t)
             return float(np.nan_to_num(y, nan=0.0, posinf=0.0))
 
         def log_scale(sign, start, stop):
@@ -316,6 +316,17 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         """
         return _second_order_terms(self.cgf.d2K(t), self.cgf.d3K(t), self.cgf.d4K(t))
 
+    def _second_order_factor(self, t, max_ratio=0.5):
+        r"""
+        The factor :math:`1+\kappa` of the second-order density at the saddle point :math:`t`, but
+        1, i.e., the first-order density, where :math:`|\kappa|` exceeds ``max_ratio``, the bound
+        of :func:`_order2_unreliable`. Towards an atom at an end of the support :math:`\kappa`
+        diverges faster than the density vanishes, with either sign.
+        """
+        with np.errstate(all="ignore"):
+            kappa = self._second_order_terms(t)[1]
+            return np.where(np.abs(kappa) > max_ratio, 1.0, 1 + kappa)
+
     def pdf(
         self,
         x=None,
@@ -343,6 +354,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         removes it, and the normalized densities of both orders coincide. Elsewhere, e.g.,
         for a noncentral chi-square or a portfolio loss, it changes the shape of the tails.
         It uses :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
+
+        The correction only helps while it is small. Where it exceeds 0.5 in absolute value, the
+        first-order density is used instead, as in :meth:`cdf`. This happens for a very skewed
+        variable, and towards an end of the support that carries an atom, where the correction
+        diverges.
 
         Parameters
         ----------
@@ -394,8 +410,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 t = self._dK_inv(x, **solver_kwargs)
             wrapper = PandasWrapper(x)
             x, t = np.asanyarray(x), np.asanyarray(t)
-            with np.errstate(invalid="ignore"):
-                y = np.asanyarray(self._spapprox_pdf(x, t)) * (1 + self._second_order_terms(t)[1])
+            y = np.asanyarray(self._spapprox_pdf(x, t)) * self._second_order_factor(t)
             if normalize_pdf:
                 y = y / self._pdf_normalization_order2
             y = np.where(np.isnan(y), fillna, y)

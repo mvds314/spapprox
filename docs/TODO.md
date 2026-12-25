@@ -823,7 +823,7 @@ Contract violations and silently wrong results in narrower situations.
   weights 0.4 and 0.6. Both now look for peaks on a grid of plausible `y_2` (`_scan`, `_second_peak`).
   Laplace integrates where the other peak is at least `exp(-5)` times as high. The normalization
   takes up to twice as long. Tests: `test_unequal_peaks`, `test_peaks_beyond_a_gap`.
-- **Open:** for those unequal mixtures the normalizing integral takes minutes, see item 79.
+- **Follow-up, resolved:** for those unequal mixtures the normalizing integral took minutes, see item 79.
 
 ---
 
@@ -932,7 +932,7 @@ Contract violations and silently wrong results in narrower situations.
   gives the probability of the atom. Test: `test_pdf_at_support_ends` in
   `tests/test_support_ends.py`.
 
-### [ ] 77. The normalized second-order pdf fails for the mean of a sample
+### [x] 77. The normalized second-order pdf fails for the mean of a sample
 
 - **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox._integrate_pdf`
 - **What:** `UnivariateSaddlePointApproxMean(univariate_empirical(x), 5).pdf(v, order=2)` raises
@@ -941,6 +941,11 @@ Contract violations and silently wrong results in narrower situations.
   density comes out as -3e-14. Presumably the second-order terms diverge towards the atoms at
   the ends. `normalize_pdf=False` works.
 - **Fix:** perhaps stop the integral where the second-order term is no longer small.
+- **Resolved:** the relative correction diverges towards the atoms faster than the density
+  vanishes: -1e43 against 1e-32. `_second_order_factor` uses the first-order density where it
+  exceeds 0.5 in absolute value, the bound that `cdf(order=2)` has (`_order2_unreliable`), in
+  `pdf` too, so the unnormalized density is no longer negative there. The constants of the repro
+  are 1.0000 and 1.0018. Tests in `tests/test_order2_pdf.py`.
 
 ### [x] 78. Quantiles of very skewed variables are far off
 
@@ -980,7 +985,7 @@ Contract violations and silently wrong results in narrower situations.
   instead of 0.607; and since item 78 `compound_poisson(5, exponential())` was taken for a very
   skewed variable. With `delta` nothing changed. Tests in `tests/test_atom_quantiles.py`.
 
-### [ ] 79. `MarginalSaddlePointApprox` normalizes very slowly for unequal normal mixtures
+### [x] 79. `MarginalSaddlePointApprox` normalizes very slowly for unequal normal mixtures
 
 - **Where:** `spapprox/spa/ratio.py`, `MarginalSaddlePointApprox._path`, called by `_masses`
 - **What:** for the standard deviation of a sample of 10 from `0.4 N(-2, 1) + 0.6 N(2, 1)`
@@ -990,6 +995,17 @@ Contract violations and silently wrong results in narrower situations.
 - **Fix:** perhaps the solution that is followed ends on the way to 0, and each point beyond it
   repeats the 40 halvings of the step; not confirmed. Then stop following it after a failure, or
   start again from a peak that `_scan` finds.
+- **Resolved:** three causes. (1) The Laplace density jumps where the integral takes over, from
+  0.0995 to 0.122 at 1.2955, and diverges there as an inverse square root for equal weights;
+  `_adaptive_gauss` halved its interval 20 times around that point. It now splits there
+  (`regime`). (2) Close to 0 rounding errors of the numerical derivatives of `g`, times a large
+  `t`, kept `_solve` from converging, and `_path` went on with ever smaller steps, each of which
+  succeeded in the end. `_solve` accepts a solution at roundoff, and `_path` gives up after 200
+  failures. (3) Much time went to points with a negligible density: the panels now halve towards
+  a finite end at which the density vanishes. 20-40 s instead of minutes, and the same for
+  equal weights, with peaks further apart (`c = 4`) up to 80 s. What is left is the integral over
+  `y_2`, about 1-10 s per 32 points. Tests: `test_normalize_unequal_mixture` and the four
+  before it in `tests/test_marginal.py`.
 
 ### [ ] 81. The bivariate `"KL"` cdf is off just inside the domain boundary
 
