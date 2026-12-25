@@ -984,6 +984,43 @@ Contract violations and silently wrong results in narrower situations.
   repeats the 40 halvings of the step; not confirmed. Then stop following it after a failure, or
   start again from a peak that `_scan` finds.
 
+### [ ] 81. The bivariate `"KL"` cdf is off just inside the domain boundary
+
+- **Where:** `spapprox/spa/multivariate.py`, `BivariateSaddlePointApprox._kl_cdf`
+- **What:** it blends the two orders of integration by weight and leaves one out only if it is
+  NaN, i.e., if it needs `K` outside its domain. Just inside the boundary the order still has a
+  value, but a bad one, and it can get most of the weight. No warning.
+- **Repro:** two quadratic forms in 9 standard normals, with an exact cdf (chi-square times F):
+
+  ```python
+  def approx(t1, t2):
+      A = [np.eye(9) / t1, np.diag([1 - t2] * 8 + [1.0])]
+      return BivariateSaddlePointApprox(multivariate_quadratic_form(A, c=[-10, 0]))
+
+
+  def exact(t1, t2):
+      return stats.chi2.cdf(10 * t1, 9) * stats.f.cdf((t2 - 1) * 8, 1, 8)
+  ```
+
+  `approx(0.5, 1.3).cdf([0, 0])` gives 0.1793; exact 0.1392, `"Kolassa"` 0.1365. The two orders
+  give 0.1389 and 0.1898. At `(0.5, 1.32)` it is 34% too high; at `(0.5, 1.35)`, where the bad
+  order is NaN, it is right (0.1433, exact 0.1437). Found while turning the thesis of Jeganathan
+  (2016) into a skill.
+- **Fix:** perhaps lower the weight of an order as its nested saddle point nears the boundary, or
+  leave it out there.
+
+### [ ] 82. The bivariate `"KL"` cdf raises on the domain boundary
+
+- **Where:** `_mvn_logtail` in `spapprox/mvn.py`, called for `_kl_cdf` in
+  `spapprox/spa/multivariate.py`
+- **What:** where one order of integration needs `K` on the boundary of its domain, up to
+  rounding, the cdf raises `LinAlgError: Matrix is not positive definite`, although the other
+  order is fine.
+- **Repro:** `approx(0.7, 2.0).cdf([0, 0])`, with `approx` of item 81; exact 0.3548, `"Kolassa"`
+  0.3517. At `(0.7, 2.01)` it gives 0.3546, exact 0.3550.
+- **Fix:** perhaps treat the error as NaN, so that `_kl_cdf` leaves the order out. Best done
+  together with item 81.
+
 ### [x] 75. The normalized pdf of a chi-square(1) is negative
 
 - **Where:** `spapprox/spa/univariate.py`, `UnivariateSaddlePointApprox._integrate_pdf`
