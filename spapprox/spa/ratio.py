@@ -65,9 +65,15 @@ def _increasing_root(f, x0=0.0, max_doublings=64):
     return np.nan
 
 
-def _adaptive_gauss(f, a, b, atol=1e-10, rtol=1e-8, max_depth=20):
-    """Integral of the vectorized ``f`` over ``[a, b]``: Gauss-Legendre with 20 nodes, the error
-    estimated from 12 nodes, on halves of the interval where that error is too large."""
+def _adaptive_gauss(f, a, b, atol=1e-10, rtol=1e-8, max_depth=20, regime=None):
+    """
+    Integral of the vectorized ``f`` over ``[a, b]``: Gauss-Legendre with 20 nodes, the error
+    estimated from 12 nodes, on halves of the interval where that error is too large.
+
+    ``f`` may jump where the vectorized boolean ``regime`` changes, or diverge on one side of that
+    point as the inverse square root of the distance. The interval is then split there: halving
+    it around such a point converges slowly, and goes on until ``max_depth``.
+    """
     (x, w), (x0, w0) = _GAUSS
     half = (b - a) / 2
     values = f(a + half * (1 + np.r_[x, x0]))
@@ -75,16 +81,62 @@ def _adaptive_gauss(f, a, b, atol=1e-10, rtol=1e-8, max_depth=20):
     error = abs(value - half * (w0 @ values[x.size :]))
     if not error > max(atol, rtol * abs(value)) or max_depth == 0:
         return float(value)
-    m = a + half
+    cuts = [] if regime is None else _regime_changes(regime, a, b)
+    if not cuts:
+        m = a + half
+        return sum(
+            _adaptive_gauss(f, c, d, atol / 2, rtol, max_depth - 1, regime)
+            for c, d in ((a, m), (m, b))
+        )
+
+    def from_cut(cut, end):
+        # With x = cut + (end - cut) v^2 the integrand is smooth in v. The tolerance is larger and
+        # the depth smaller, as rounding errors in the location of a singularity, above all of
+        # numerical derivatives of g, matter close to it
+        width = end - cut
+        return _adaptive_gauss(
+            lambda v: 2 * abs(width) * v * f(cut + width * v**2),
+            0.0,
+            1.0,
+            max(atol, 1e-6),
+            rtol,
+            min(max_depth - 1, 8),
+        )
+
+    middle = [(c + d) / 2 for c, d in zip(cuts, cuts[1:])]
     return sum(
-        _adaptive_gauss(f, c, d, atol / 2, rtol, max_depth - 1) for c, d in ((a, m), (m, b))
+        from_cut(cut, end)
+        for cut, lower, upper in zip(cuts, [a, *middle], [*middle, b])
+        for end in (lower, upper)
     )
+
+
+def _regime_changes(regime, a, b, xtol=1e-11):
+    """The points in ``(a, b)`` where ``regime`` changes, by bisection between the Gauss nodes,
+    up to ``xtol`` times the width of the interval."""
+    x = a + (b - a) / 2 * (1 + _GAUSS[0][0])
+    values = regime(x)
+    cuts = []
+    for i in np.flatnonzero(values[1:] != values[:-1]):
+        lower, upper = x[i], x[i + 1]
+        while upper - lower > xtol * (b - a):
+            m = (lower + upper) / 2
+            if not lower < m < upper:
+                break
+            if regime(np.array([m]))[0] == values[i]:
+                lower = m
+            else:
+                upper = m
+        cuts.append(float(lower + (upper - lower) / 2))
+    return cuts
 
 
 _GAUSS = tuple(np.polynomial.legendre.leggauss(n) for n in (20, 12))
 
 
-def _outward_masses(f, center, scale, support=(-np.inf, np.inf), rtol=1e-9, max_panels=200):
+def _outward_masses(
+    f, center, scale, support=(-np.inf, np.inf), rtol=1e-9, max_panels=200, regime=None
+):
     r"""
     Integrals of a density ``f`` over panels that double in width outwards from ``center``.
 
@@ -92,7 +144,8 @@ def _outward_masses(f, center, scale, support=(-np.inf, np.inf), rtol=1e-9, max_
     ``rtol`` times the total so far. Points far in the tail, where ``f`` can be slow or
     impossible to evaluate, are thus not visited, unlike in a quadrature over the whole line.
     The masses of the panels in a power tail decrease by a constant factor; once they do, the
-    rest of the tail is the sum of a geometric series.
+    rest of the tail is the sum of a geometric series. Towards a finite end of the support at
+    which the density vanishes fast, the panels halve in width instead, for the same reason.
 
     Parameters
     ----------
@@ -108,6 +161,8 @@ def _outward_masses(f, center, scale, support=(-np.inf, np.inf), rtol=1e-9, max_
         Relative mass of a panel at which to stop.
     max_panels : int, optional
         Bound on the number of panels on one side.
+    regime : callable, optional
+        Boolean at a 1-d array, where ``f`` can jump if it changes, see :func:`_adaptive_gauss`.
 
     Returns
     -------
@@ -124,7 +179,16 @@ def _outward_masses(f, center, scale, support=(-np.inf, np.inf), rtol=1e-9, max_
             b = center + direction * width
             if direction * (end - b) < 0:
                 b = float(end)
-            mass = _adaptive_gauss(f, min(a, b), max(a, b))
+                m = (a + b) / 2
+                f_a, f_m = f(np.array([a, m]))
+                if f_m < 0.1 * f_a:
+                    b = m
+                    # The rest if the density vanishes as a power, or faster
+                    rest = f_a * abs(end - a) / (1 + np.log2(f_a / f_m)) if f_m > 0 else 0.0
+                    if rest < rtol * total:
+                        side.append((float(end), rest))
+                        break
+            mass = _adaptive_gauss(f, min(a, b), max(a, b), regime=regime)
             side.append((b, mass))
             total += mass
             if not abs(mass) > rtol * abs(total):
@@ -754,12 +818,12 @@ class MarginalSaddlePointApprox:
         self._plausible_cache = None
 
     def _numerical_dg(self, y):
-        h = 1e-6 * (1 + np.abs(y))
-        cols = [
-            (self.g(y + h[j] * e) - self.g(y - h[j] * e)) / (2 * h[j])
-            for j, e in enumerate(np.eye(2))
-        ]
-        return np.column_stack(cols)
+        h0, h1 = 1e-6 * (1 + np.abs(y))
+        e0, e1 = np.array([h0, 0.0]), np.array([0.0, h1])
+        out = np.empty((2, 2))
+        out[:, 0] = (self.g(y + e0) - self.g(y - e0)) / (2 * h0)
+        out[:, 1] = (self.g(y + e1) - self.g(y - e1)) / (2 * h1)
+        return out
 
     def _numerical_d2g(self, y):
         h = 1e-4 * (1 + abs(y[1]))
@@ -811,14 +875,18 @@ class MarginalSaddlePointApprox:
                     lam /= 2
                 else:
                     # Rounding errors, above all of numerical derivatives of g multiplied by a
-                    # large t, can keep the residual from decreasing at the solution
-                    return z if distance < 1e-10 else None
+                    # large t, can keep the residual from decreasing at the solution. The step is
+                    # then not small if the exponent is flat in y_2, but it does not change the
+                    # exponent, of which the solution is a stationary point
+                    change = np.abs(r * step).sum()
+                    stalled = distance < 1e-10 or (old < 1e-10 and change < 1e-6)
+                    return z if stalled else None
                 z, r, b = z_new, r_new, b_new
         return None
 
-    def _path(self, y1):
+    def _path(self, y1, max_failures=200):
         """Saddle points at the 1-d ``y1``, by continuation from alpha outwards; NaN rows where
-        the continuation fails."""
+        the continuation fails, and beyond the point where ``max_failures`` steps have failed."""
         out = np.full((y1.size, 3), np.nan)
         known = np.array(self._solved_y)
         for side in (1, -1):
@@ -830,7 +898,12 @@ class MarginalSaddlePointApprox:
             between = (side * (known - self.alpha) >= 0) & (side * (known - y1[idx[0]]) <= 0)
             j = np.flatnonzero(between)[np.argmax(side * known[between])]
             prev_y, z = known[j], self._solved_z[j]
+            # Near a point that cannot be passed the steps shrink forever, without a single one
+            # that fails altogether, so the number of failures is bounded, too
+            failures = 0
             for i in idx:
+                if failures >= max_failures:
+                    break
                 target, ok, limit = y1[i], True, np.inf
                 while prev_y != target and ok:
                     # After a step that had to be halved, grow the steps again gradually: a
@@ -840,10 +913,15 @@ class MarginalSaddlePointApprox:
                         znew = self._solve(prev_y + step, z)
                         if znew is not None and np.isfinite(znew).all():
                             break
+                        failures += 1
+                        if failures >= max_failures or prev_y + step / 2 == prev_y:
+                            ok = False
+                            break
                         step /= 2
                         limit = abs(step)
                     else:
                         ok = False
+                    if not ok:
                         break
                     prev_y = target if step == target - prev_y else prev_y + step
                     z, limit = znew, 2 * limit
@@ -1031,7 +1109,7 @@ class MarginalSaddlePointApprox:
         ``y2``."""
         ys = np.column_stack([y1, y2])
         x = np.array([self.g(y) for y in ys], dtype=float).reshape(ys.shape)
-        det = np.array([np.linalg.det(self.dg(y)) for y in ys])
+        det = np.linalg.det(np.array([self.dg(y) for y in ys], dtype=float).reshape(-1, 2, 2))
         back = np.array([self.g_inv(v) for v in x], dtype=float).reshape(ys.shape)
         tol = 1e-4 * np.abs(ys) + 1e-8 * np.column_stack([np.ones(y2.size), scale])
         out, saddles = np.full(y2.size, -np.inf), np.full(ys.shape, np.nan)
@@ -1228,6 +1306,8 @@ class MarginalSaddlePointApprox:
                     scale,
                     self.support,
                     rtol=1e-9 if backend == "laplace" else 1e-7,
+                    # The density jumps where the integral takes over from Laplace
+                    regime=(lambda v: self._terms(v)[3]) if backend == "laplace" else None,
                 )
         return self._masses_cache[backend]
 

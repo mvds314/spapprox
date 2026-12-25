@@ -207,7 +207,8 @@ $(\mu P(\tilde X\geq v)-v(q-P(X<v)))/(1-q)$, both tails from the lattice cdf at 
 
 `order=2` (needs `cgf.d4K`; `_second_order_terms(t)` gives $\rho_3$ and
 $\kappa=\rho_4/8-5\rho_3^2/24$ at the saddle point): `pdf` multiplies by $1+\kappa$ (own
-normalization, `_pdf_normalization_order2_cache`); `cdf` (LR only) subtracts
+normalization, `_pdf_normalization_order2_cache`; first order where the correction exceeds 0.5,
+`_second_order_factor`); `cdf` (LR only) subtracts
 `_cdf_order2_term`, $\phi(w)[\kappa/u-1/u^3-\rho_3/(2u^2)+1/w^3]$ (Daniels 1987, B-P (32.15)),
 in general $\phi(w)[\kappa G/\sqrt{K''}+\rho_3G'/(2K'')-G''/(2K''^{3/2})+1/w^3]$ with the tail
 amplitude $G$ of `_tail_amplitude` ($1/s$, or for `delta` the first/second continuity
@@ -699,7 +700,8 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
 `t' dg/dy_2 = 0` (`_solve`, damped Newton, fails fast) by continuation from `alpha`
 (`g_inv(K'(0))_1`, `t = 0`), halving failed steps; solved points cached (`_solved_y`). cdf
 interpolated across `alpha` (within `1e-3 (1 + |alpha|)`). `pdf(normalize_pdf=True)` divides by
-the masses of doubling panels from `alpha` outwards (`_outward_masses`, power tails
+the masses of doubling panels from `alpha` outwards (`_outward_masses`, halving towards a finite end where the density vanishes, split where
+Laplace and the integral take turns, `regime`; power tails
 extrapolated; cached per backend in `_masses_cache`). `backend="integrate"` (`pdf`, `cdf`,
 `ppf`) integrates the joint density over `y_2`, batched over all points (`_integrate_joint`);
 `g_inv(g(y)) == y` marks the valid `y_2`. The default `"laplace"` falls back on it, with a
