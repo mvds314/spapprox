@@ -174,9 +174,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         return np.where(np.isnan(retval), fillna, retval)
 
     def _barndorff_nielsen(self, x, t, delta=None, correction=2, tail="lower"):
-        return _barndorff_nielsen(
-            x, t, self.cgf.K(t), self.cgf.d2K(t), delta, correction, tail
-        )
+        return _barndorff_nielsen(x, t, self.cgf.K(t), self.cgf.d2K(t), delta, correction, tail)
 
     def _singular_width(self, width):
         r"""
@@ -719,7 +717,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         r"""
         The probability :math:`P(X=e)` of the finite end :math:`e` of the support, the limit of
         :math:`e^{K(t)-te}` as :math:`t\to\pm\infty` (``sign``); 0 if :math:`K(t)-te` does not
-        converge, as for a continuous variable.
+        converge, as for a continuous variable. It can converge slowly, e.g., as :math:`1/t` for a
+        compound Poisson sum of exponentials; then the steps shrink by a constant factor for a
+        :math:`t` that doubles, and their sum is extrapolated.
         """
         ts = sign * 2.0 ** np.arange(max_iter) / np.sqrt(float(self.cgf.d2K0))
         # Beyond this t, rounding dominates: of t * end, and of the t * loc inside K(t)
@@ -728,9 +728,26 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         with np.errstate(all="ignore"):
             logs = np.asarray(self.cgf.K(ts), dtype=float) - ts * end
         logs = logs[: np.argmin(np.isfinite(logs))] if not np.all(np.isfinite(logs)) else logs
-        if len(logs) < 2 or abs(logs[-1] - logs[-2]) > tol:
+        if len(logs) < 2:
             return 0.0
-        return float(np.exp(min(logs[-1], 0.0)))
+        limit, step = logs[-1], logs[-1] - logs[-2]
+        if abs(step) > tol:
+            before = logs[-2] - logs[-3] if len(logs) > 2 else 0.0
+            # The steps of a density that is a power of the distance to the end do not shrink
+            if abs(step) > 1e-4 or not 0 < step / before < 0.75:
+                return 0.0
+            limit += step * step / (before - step)
+        return float(np.exp(min(limit, 0.0)))
+
+    def _end_atoms(self):
+        """The ends of the support, see :meth:`_support_ends`, and the probabilities there."""
+        if not hasattr(self, "_end_atoms_cache"):
+            ends = self._support_ends()
+            atoms = (
+                self._end_atom(e, s) if np.isfinite(e) else 0.0 for e, s in zip(ends, (-1, 1))
+            )
+            self._end_atoms_cache = (*ends, *atoms)
+        return self._end_atoms_cache
 
     def _cdf_order2_term(self, x, t, delta=None, correction=2):
         r"""
@@ -813,9 +830,13 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         mean, or even decreases, and its inverse can be far below the quantile. If so, all
         quantiles of the variable are those of the Barndorff-Nielsen approximation, see
         :meth:`cdf`, whatever the ``order``, and a ``RuntimeWarning`` says that they are rough:
-        for ``inverse_gaussian(10)`` the 99% quantile is 33.9, exact 146.6. The ones of
-        Lugannani-Rice are kept if both approximations fail, as they do near an end of the
-        support with an atom.
+        for ``inverse_gaussian(10)`` the 99% quantile is 33.9, exact 146.6.
+
+        A variable with an atom at an end of its support, e.g., the mean of a small sample, has
+        that end as the quantile of all levels that the atom covers. The other quantiles invert
+        :meth:`cdf` with its bounds. If it passes a level more than once, next to the atom or
+        between two peaks of the density, the crossing nearest to the mean is returned, with a
+        ``RuntimeWarning``.
 
         Parameters
         ----------
@@ -848,8 +869,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             :math:`\hat P(X>x)\leq q`.
         **kwargs
             Passed on to the root finder, e.g., ``method``; not with ``tail="upper"``. The
-            Barndorff-Nielsen quantiles of a very skewed variable ignore these, ``t0`` and
-            ``ttol``.
+            quantiles of a very skewed variable, and of one with an atom at an end of its
+            support, ignore these, ``t0`` and ``ttol``.
 
         Returns
         -------
@@ -891,6 +912,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             return out
         if delta is not None:
             return self._lattice_ppf(q, delta, correction, t0, ttol, order, tail, **kwargs)
+        if self._ppf_backend(order) == "bounded":
+            return self._bounded_quantile(q, tail, order)[0]
         if tail == "upper":
             return self.cgf.dK(self._isf_t(q, order=order))
         return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
@@ -955,21 +978,28 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             out[solve] = x
         return out[0] if scalar else out
 
+    def _t_grid(self, width, num):
+        r"""
+        Grid of ``num`` points on either side of :math:`t=0`, equally spaced in
+        :math:`\log|t|` up to ``width`` standardized units, and towards a bound of the domain.
+        """
+        scale = 1 / np.sqrt(float(self.cgf.d2K0))
+        ts = [np.zeros(1)]
+        for bound, sign in zip(self._t_domain_bounds(), (-1, 1)):
+            t = scale * np.geomspace(1e-3, width, num=num)
+            if np.isfinite(bound):
+                b = abs(bound)
+                t = np.append(t[t < b / 2], b * (1 - np.geomspace(0.5, 1e-6, num=num)))
+            ts.append(sign * t)
+        return np.unique(np.concatenate(ts))
+
     def _cdf_failure(self, delta=None, correction=None, **kwargs):
         r"""
         How far :meth:`_smooth_cdf` is from a distribution function: the most by which it
         decreases in :math:`t` or leaves :math:`[0,1]`, on a grid of saddle points. For a
         lattice only at those of lattice points within the support.
         """
-        scale = 1 / np.sqrt(float(self.cgf.d2K0))
-        ts = [np.zeros(1)]
-        for bound, sign in zip(self._t_domain_bounds(), (-1, 1)):
-            t = scale * np.geomspace(1e-3, 1e3, num=100)
-            if np.isfinite(bound):  # geometrically towards the bound as well
-                b = abs(bound)
-                t = np.append(t[t < b / 2], b * (1 - np.geomspace(0.5, 1e-6, num=60)))
-            ts.append(sign * t)
-        t = np.unique(np.concatenate(ts))
+        t = self._t_grid(1e3, 100)
         with np.errstate(all="ignore"):
             if delta is not None:
                 lower, upper = self.support()
@@ -985,32 +1015,131 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
     def _ppf_backend(self, order=1, delta=None, correction=None):
         r"""
-        The formula that the quantiles invert, ``"LR"`` or ``"BN"``.
+        What the quantiles invert: ``"LR"``, ``"BN"`` or ``"bounded"``.
+
+        ``"LR"`` is the formula itself, if it is increasing within :math:`[0,1]`, see
+        :meth:`_cdf_failure`.
 
         For a very skewed variable the Lugannani-Rice formula rises above 1 before or around the
         mean and comes down again, so that it has a root far below the quantile. The
-        Barndorff-Nielsen formula is increasing there. It is used for all quantiles of the
-        variable, as they would not increase in ``q`` if the formula depended on ``q``.
+        Barndorff-Nielsen formula is increasing there, ``"BN"``. It is used for all quantiles of
+        the variable, as they would not increase in ``q`` if the formula depended on ``q``.
 
         Near an end of the support with an atom, both formulas turn around, see
-        :meth:`_bound_cdf`. That says nothing about the quantiles elsewhere, so the
-        Lugannani-Rice formula is kept if the other one fails too. The two causes are far apart:
-        the Barndorff-Nielsen formula fails by less than 0.004 for the skewed variables without
-        an atom that were tried, and by more than 0.07 for those with one. The second-order
-        formula can fail near an end where the first order does not, so both are checked.
+        :meth:`_bound_cdf`. Then the quantiles invert the cdf with its bounds, ``"bounded"``, see
+        :meth:`_bounded_quantile`. The second-order formula can fail there where the first order
+        does not. The two causes are far apart: the Barndorff-Nielsen formula fails by less than
+        0.004 for the skewed variables without an atom that were tried, and by more than 0.07 for
+        those with one. The lattice cdf is evaluated between the lattice points, away from the
+        ends, so with ``delta`` it is ``"LR"`` instead of ``"bounded"``.
         """
         if not hasattr(self, "_ppf_backend_cache"):
             self._ppf_backend_cache = {}
         key = (order, delta, correction)
         if key not in self._ppf_backend_cache:
             kwargs = {"delta": delta, "correction": correction}
-            broken = (
-                self._cdf_failure(**kwargs) > 1e-4
-                and (order == 1 or self._cdf_failure(order=order, **kwargs) > 1e-4)
-                and self._cdf_failure(backend="BN", **kwargs) < 1e-2
-            )
-            self._ppf_backend_cache[key] = "BN" if broken else "LR"
+            backend = "LR"
+            if self._cdf_failure(order=order, **kwargs) > 1e-4:
+                backend = "bounded" if delta is None else "LR"
+                # A small atom shows only at a t beyond the grid
+                atoms = delta is None and any(p > 0 for p in self._end_atoms()[2:])
+                if (
+                    not atoms
+                    and (order == 1 or self._cdf_failure(**kwargs) > 1e-4)
+                    and self._cdf_failure(backend="BN", **kwargs) < 1e-2
+                ):
+                    backend = "BN"
+            self._ppf_backend_cache[key] = backend
         return self._ppf_backend_cache[key]
+
+    def _increase_from_mean(self, t, y):
+        """
+        Make ``y``, a lower tail cdf at the increasing ``t`` (or minus the upper tail, below 0),
+        increasing: going away from ``t = 0``, a value is kept until the cdf passes it. If the
+        atom of an end covers the mean, its hump does so too, and the start is the other end.
+        """
+        y = np.array(y, dtype=float)
+        n = min(np.searchsorted(t, 0.0), len(t) - 1)
+        p_lo, p_hi = self._end_atoms()[2:]
+        shift = 1.0 if y[-1] <= 0 else 0.0
+        if y[n] + shift < p_lo:
+            n = len(t) - 1
+        elif y[n] + shift > 1 - p_hi:
+            n = 0
+        y[n:] = np.maximum.accumulate(y[n:])
+        y[: n + 1] = np.minimum.accumulate(y[: n + 1][::-1])[::-1]
+        return y
+
+    def _bounded_quantile(self, q, tail="lower", order=1):
+        r"""
+        The quantiles :math:`x` and their saddle points :math:`t`, from the cdf with the bounds of
+        :meth:`cdf`, for a variable with an atom at an end of its support.
+
+        An end is the quantile of all levels that its atom covers, with :math:`t=\pm\infty`. In
+        between, the bounded cdf can still have a hump next to the atom, so that it passes a level
+        more than once. The crossing nearest to the mean is taken, see :meth:`_increase_from_mean`,
+        which increases in ``q``. It is found on a grid, and refined by Brent's method. The levels of a hump give a warning.
+        """
+        lo, hi, p_lo, p_hi = self._end_atoms()
+        sign = 1 if tail == "lower" else -1
+
+        def cdf(t):  # increasing in t, the upper tail with a minus sign
+            with np.errstate(all="ignore"):
+                return sign * np.asarray(self.cdf(t=t, order=order, tail=tail), dtype=float)
+
+        if not hasattr(self, "_bounded_cdf_cache"):
+            self._bounded_cdf_cache = {}
+        if (tail, order) not in self._bounded_cdf_cache:
+            t = self._t_grid(1e6, 400)
+            y = cdf(t)
+            t, y = t[np.isfinite(y)], y[np.isfinite(y)]
+            bounds = (p_lo, 1 - p_hi) if tail == "lower" else (p_lo - 1, -p_hi)
+            z = np.clip(y, *bounds)
+            hump = np.minimum.accumulate(z[::-1])[::-1], np.maximum.accumulate(z)
+            table = t, self._increase_from_mean(t, y), *hump
+            self._bounded_cdf_cache[tail, order] = table
+        ts, ys, low, high = self._bounded_cdf_cache[tail, order]
+        q = np.asarray(q, dtype=float)
+        level = sign * q.ravel()
+        slack = 1e-12  # for the rounding of the atoms
+        if tail == "lower":
+            at_lo, at_hi = level <= p_lo + slack, level > 1 - p_hi + slack
+        else:
+            at_lo, at_hi = -level >= 1 - p_lo - slack, -level < p_hi * (1 - slack)
+        fitted = tail == "lower" and order == 1 and hasattr(self, "_cdf_cache")
+        if fitted:
+            t = np.interp(level, self._cdf_cache, self._ppf_t_cache)
+            t = np.where(at_lo, -np.inf, np.where(at_hi, np.inf, t))
+        else:
+            # The first point of the table at or above the level
+            i = np.searchsorted(ys, level)
+            at_lo, at_hi = at_lo | (i == 0), ~at_lo & (at_hi | (i == len(ys)))
+            t = np.where(at_lo, -np.inf, np.inf)
+            for j in np.flatnonzero(~at_lo & ~at_hi):
+                a, b = ts[i[j] - 1], ts[i[j]]
+                t[j] = spo.brentq(lambda t: float(cdf(t)) - level[j], a, b, xtol=1e-15, rtol=1e-13)
+        inside = np.isfinite(t)
+        x = np.where(at_lo, lo, hi)
+        x[inside] = self.cgf.dK(t[inside])
+        gap = 0.005
+        # The levels passed more than once; low and high increase in t
+        hump = np.concatenate([[False], (high - low) > 2 * gap, [False]])
+        starts, stops = np.flatnonzero(np.diff(hump.astype(int))).reshape(-1, 2).T
+        twice = [
+            np.any(
+                (level[inside] > low[a:b].min() + gap) & (level[inside] < high[a:b].max() - gap)
+            )
+            for a, b in zip(starts, stops)
+        ]
+        if np.any(twice):
+            warnings.warn(
+                "The saddle point cdf passes the level of the quantile more than once, next to an "
+                "atom at an end of the support or between two peaks of the density. The quantile "
+                "is one of the crossings, and is only a rough approximation",
+                RuntimeWarning,
+                stacklevel=4,
+            )
+        return x.reshape(q.shape), t.reshape(q.shape)
 
     @staticmethod
     def _warn_rough_quantile():
@@ -1106,6 +1235,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         q = np.asanyarray(q)
         cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
         backend = self._ppf_backend(order, **cdf_kwargs)
+        if backend == "bounded":
+            return self._bounded_quantile(q, order=order)[1]
         if backend == "BN":
             self._warn_rough_quantile()
 
@@ -1733,6 +1864,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`\text{VaR}_q+\int_{\text{VaR}_q}^\infty P(X>x)\,dx/(1-q)`, and ``"Gordy"`` is
         kept at or above the quantile. The warning of :meth:`ppf` applies: it is rough.
 
+        With an atom at an end of the support the expected shortfall is the average of the
+        quantiles beyond level :math:`q`, so it is exact where the quantile is that end. Elsewhere
+        a value that the quantile, the mean and the support rule out is replaced.
+
         ``backend="Gordy"`` instead writes the tail expectation of a nonnegative loss as a
         tail probability of its size-biased version :math:`\tilde X`, see
         :func:`~spapprox.size_biased`: :math:`\mathbb{E}[X1_{X>x}]=\mu P(\tilde X>x)`, so
@@ -1813,6 +1948,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if delta is not None or correction is not None:
             raise ValueError("delta and correction require backend='Gordy'")
         _check_pe_options(backend, order)
+        if self._ppf_backend(order) == "bounded":
+            return self._expected_shortfall_bounded(q, tail, backend, order, fillna)
         t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
         if self._ppf_backend(order) == "BN":
             return np.reshape(
@@ -1823,7 +1960,43 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         y = pe / (1 - q) if tail == "upper" else pe / q
         return np.where(np.isnan(y), fillna, y)
 
-    def _mean_beyond(self, t0, q, tail):
+    def _expected_shortfall_bounded(self, q, tail, backend, order, fillna=np.nan):
+        """
+        Expected shortfall at the quantiles of :meth:`_bounded_quantile`, for a variable with an
+        atom at an end of its support. Exact where the quantile is an end. In between, a value
+        outside :meth:`_shortfall_limits` is replaced by :meth:`_mean_beyond`.
+        """
+        q = np.asarray(q, dtype=float)
+        x, t = self._bounded_quantile(q, order=order)
+        low, high = self._shortfall_limits(q, x, tail)
+        # At the end beyond which nothing is left, the limits coincide; at the other end the
+        # expected shortfall is what the mean leaves, the outer limit
+        y = np.where(np.isfinite(t), np.nan, high if tail == "upper" else low)
+        inside = np.isfinite(t)
+        if np.any(inside):
+            xi, ti, p = x[inside], t[inside], 1 - q[inside] if tail == "upper" else q[inside]
+            pe = self._partial_expectation(xi, ti, tail, backend, order, bound_prob=True) / p
+            slack = 1e-9 * np.sqrt(float(self.cgf.d2K0))
+            for j in np.flatnonzero(~((pe >= low[inside] - slack) & (pe <= high[inside] + slack))):
+                pe[j] = self._mean_beyond(ti[j], q[inside][j], tail, backend="LR")
+            y[inside] = np.clip(pe, low[inside], high[inside])
+        return np.where(np.isnan(y), fillna, y)
+
+    def _shortfall_limits(self, q, x, tail):
+        r"""
+        The lowest and highest expected shortfall at level ``q`` with the quantile ``x``: it is
+        beyond the quantile and within the support, and the rest of the mean, :math:`q` or
+        :math:`1-q` times an average, is within the support too.
+        """
+        lo, hi = self._support_ends()
+        mu = float(self.cgf.dK0)
+        if tail == "upper":
+            high = np.minimum(hi, (mu - q * lo) / (1 - q))
+            return np.minimum(x, high), high
+        low = np.maximum(lo, (mu - (1 - q) * hi) / q)
+        return low, np.maximum(x, low)
+
+    def _mean_beyond(self, t0, q, tail, backend="BN"):
         r"""
         Expected shortfall at level ``q`` as the average of the quantiles beyond that level,
 
@@ -1831,8 +2004,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             v + \frac{1}{1-q}\int_v^\infty P(X>x)\,dx, \qquad
             v - \frac{1}{q}\int_{-\infty}^v P(X\leq x)\,dx,
 
-        for the upper and lower ``tail``, with :math:`v=K'(t_0)` the quantile and the
-        Barndorff-Nielsen cdf. For the variables of :meth:`_ppf_backend`, where the partial
+        for the upper and lower ``tail``, with :math:`v=K'(t_0)` the quantile and the cdf with the
+        given ``backend``. For the variables of :meth:`_ppf_backend`, where the partial
         expectation is not consistent with the quantile and can be negative. The integral over
         :math:`x=K'(t)` is computed over :math:`t`, by Gauss-Legendre quadrature on panels that
         grow geometrically away from :math:`t=0` and shrink towards a bound of the domain.
@@ -1857,7 +2030,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         half = np.diff(edges)[:, None] / 2
         t = (edges[:-1, None] + half * (1 + nodes)).ravel()
         with np.errstate(all="ignore"):
-            prob = np.asarray(self.cdf(t=t, backend="BN", tail=tail), dtype=float)
+            prob = np.asarray(self.cdf(t=t, backend=backend, tail=tail), dtype=float)
             f = prob * np.asarray(self.cgf.d2K(t), dtype=float)
         # Beyond the range of the floats there is no probability left
         f = np.where(np.isfinite(f), f, 0.0)
@@ -1884,9 +2057,21 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         q = np.asanyarray(q, dtype=float)
         with np.errstate(all="ignore"):
             if delta is None:
-                t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
-                var = np.asanyarray(self.cgf.dK(t), dtype=float)
-                tail = np.asanyarray(sb.cdf(x=var, order=order, tail="upper"), dtype=float)
+                if self._ppf_backend(order) == "bounded":
+                    var, t = self._bounded_quantile(q, order=order)
+                else:
+                    t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+                    var = np.asanyarray(self.cgf.dK(t), dtype=float)
+                inside = np.isfinite(t)  # else the quantile is an end of the support
+                tail = np.ones(np.shape(var))
+                if np.any(inside):
+                    sf = sb.cdf(
+                        x=np.atleast_1d(var)[np.atleast_1d(inside)], order=order, tail="upper"
+                    )
+                    tail[inside] = np.asanyarray(sf, dtype=float)
+                # The size-biased variable leaves out an atom at 0, so a low quantile can be below
+                # its support, where its saddle point equation has no solution
+                tail = np.where(np.isnan(tail) & (t < 0), 1.0, tail)
                 y = mu * tail / (1 - q)
             else:
                 lattice = {"delta": delta, "correction": correction, "order": order}
@@ -1902,8 +2087,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     tail[inside] = np.asanyarray(sf, dtype=float)
                 F, tail = F.reshape(np.shape(var)), tail.reshape(np.shape(var))
                 y = (mu * tail - var * (q - F)) / (1 - q)
-            if self._ppf_backend(order, delta, correction if delta is not None else None) == "BN":
+            formula = self._ppf_backend(order, delta, correction if delta is not None else None)
+            if formula == "BN":
                 y = np.maximum(y, var)  # it can come out below the rough quantile
+            elif formula == "bounded":
+                low, high = self._shortfall_limits(q, var, "upper")
+                y = np.where(np.isfinite(t), np.clip(y, low, high), high)
         return np.where(np.isnan(y), fillna, y)
 
     def var_contributions(
@@ -2404,8 +2593,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         t = np.unique(t[np.isfinite(t)])
         x_range = np.asarray(self.cgf.dK(t), dtype=float)
         cdf = np.asarray(self.cdf(x=x_range, t=t))
-        # More than rounding, or the formula that ppf inverts without a fit
-        if np.any(np.diff(cdf) < -1e-6) or self._ppf_backend() == "BN":
+        backend = self._ppf_backend()  # what ppf inverts without a fit
+        if backend == "bounded":
+            ok = np.isfinite(cdf)
+            t = t[ok]
+            cdf = self._increase_from_mean(t, cdf[ok])
+        elif np.any(np.diff(cdf) < -1e-6) or backend == "BN":  # more than rounding
             # For a very skewed variable the cdf jumps down, see :meth:`cdf`, and it cannot be
             # interpolated
             cdf = np.asarray(self.cdf(x=x_range, t=t, backend="BN"))

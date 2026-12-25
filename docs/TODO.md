@@ -962,7 +962,7 @@ Contract violations and silently wrong results in narrower situations.
   604, and is kept above the quantile. Tests in `tests/test_skewed_quantiles.py`. What is left is
   item 80.
 
-### [ ] 80. Quantiles near an atom at an end of the support are wrong, fail or hang
+### [x] 80. Quantiles near an atom at an end of the support are wrong, fail or hang
 
 - **Where:** `_ppf_t` in `spapprox/spa/univariate.py`, without `delta`
 - **What:** near an end with an atom both cdf formulas turn around, so the root finder can stop at
@@ -972,6 +972,13 @@ Contract violations and silently wrong results in narrower situations.
   `compound_poisson(0.5, exponential())` does not return for `ppf(0.5)`.
 - **Fix:** invert the cdf with the bounds of `_bound_cdf`, its running maximum as in `fit_ppf`, and
   return the end of the support where the atom covers the level.
+- **Resolved:** `_bounded_quantile` does so, with the crossing nearest to the mean where a hump next
+  to the atom gives more than one, and a warning there. `expected_shortfall` is exact where the
+  quantile is an end, and a value that the quantile, the mean or the support rules out is replaced.
+  The repro gives 1.0, 1.0 and 8.0 for 0.01, 0.1 and 0.99. Two more faults found on the way:
+  `_end_atom` missed an atom whose limit converges slowly, so `cdf(0)` of the compound Poisson was 0
+  instead of 0.607; and since item 78 `compound_poisson(5, exponential())` was taken for a very
+  skewed variable. With `delta` nothing changed. Tests in `tests/test_atom_quantiles.py`.
 
 ### [ ] 79. `MarginalSaddlePointApprox` normalizes very slowly for unequal normal mixtures
 
