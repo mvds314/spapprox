@@ -317,6 +317,41 @@ def test_cdf_of_very_skewed_variable(make_cgf, dist, kwargs):
     assert approx.cdf(x=float(dist.mean()), **kwargs) == lower[4]
 
 
+def test_second_order_falls_back_where_its_term_is_large():
+    """
+    A possible but wrong probability: 0.558 for the cdf at 50, exact 0.956, against Markov's
+    inequality P(X >= x) <= mu / x. The partial expectation was 22.1, above the mean of 10.
+    """
+    approx, dist = UnivariateSaddlePointApprox(inverse_gaussian(10)), sps.invgauss(10)
+    assert approx.cdf(x=50.0, order=2) == pytest.approx(dist.cdf(50), abs=0.05)
+    assert approx.partial_expectation(x=50.0, tail="upper", order=2) <= 10
+    for make_cgf, dist in [p.values for p in VERY_SKEWED] + [
+        (lambda: inverse_gaussian(4), sps.invgauss(4)),
+        (lambda: gamma(0.1), sps.gamma(0.1)),
+    ]:
+        approx, mu = UnivariateSaddlePointApprox(make_cgf()), dist.mean()
+        x = np.concatenate([mu * np.geomspace(0.05, 200, 60), dist.ppf([0.3, 0.6, 0.9, 0.99])])
+        first, second = approx.cdf(x=x), approx.cdf(x=x, order=2)
+        assert np.all(1 - second <= mu / x + 1e-12)
+        exact = dist.cdf(x)
+        assert np.max(np.abs(second - exact)) <= np.max(np.abs(first - exact)) + 0.02
+        np.testing.assert_allclose(second + approx.cdf(x=x, order=2, tail="upper"), 1, atol=1e-9)
+        assert np.all(approx.partial_expectation(x=x, tail="upper", order=2) <= mu * (1 + 1e-9))
+
+
+def test_second_order_is_kept_where_it_is_better():
+    """The fallback leaves moderately skewed variables alone, in the far tails as well."""
+    for cgf, dist in [
+        (inverse_gaussian(1), sps.invgauss(1)),
+        (gamma(0.5), sps.gamma(0.5)),
+        (gamma(3), sps.gamma(3)),
+    ]:
+        approx = UnivariateSaddlePointApprox(cgf)
+        q = np.array([1e-8, 1e-3, 0.1, 0.4, 0.9, 0.99, 1 - 1e-5])
+        t = approx.cgf.dK_inv(dist.ppf(q))
+        np.testing.assert_allclose(approx.cdf(t=t, order=2), approx._smooth_cdf(t, order=2))
+
+
 @pytest.mark.parametrize("order", [1, 2])
 @pytest.mark.parametrize("correction", [1, 2])
 def test_lattice_cdf_of_very_skewed_variable(order, correction):

@@ -817,9 +817,15 @@ Contract violations and silently wrong results in narrower situations.
   With the default `"laplace"`, points where the solution is a maximum use it too, with a
   `RuntimeWarning`. Minimizing instead does not help: near the split the Laplace value is up to
   twice too large, below it about half. Tests: `test_two_peaks*`, `test_integrate_student_t*`.
-- **Open:** if the peaks differ in height, the Laplace backend can follow one of them without
-  noticing the other. `"integrate"` only looks for the range from that peak outwards, so it
-  misses a peak beyond a gap where the integrand is below `exp(-40)` of the first.
+- **Follow-up, resolved:** if the peaks differ in height, the Laplace backend followed one of them
+  without noticing the other, and `"integrate"` missed a peak beyond a gap where the integrand is
+  below `exp(-40)` of the first: 60 times too low for a mixture of `N(-4, 1)` and `N(4, 1)` with
+  weights 0.4 and 0.6. Both now look for peaks on a grid of plausible `y_2` (`_scan`, `_second_peak`).
+  Laplace integrates where the other peak is at least `exp(-5)` times as high. The normalization
+  takes up to twice as long. Tests: `test_unequal_peaks`, `test_peaks_beyond_a_gap`.
+- **Open:** for those unequal mixtures the normalizing integral of the standard deviation, thus also
+  `cdf` with `backend="integrate"`, takes minutes: the continuation from `alpha` gets stuck on the
+  way to 0. It did before, too.
 
 ---
 
@@ -896,7 +902,7 @@ Contract violations and silently wrong results in narrower situations.
   where the formulas change over, by at most 0.115 in the cases tried; `backend="BN"` does not.
   Regression tests in `tests/test_support_ends.py`. What is left is item 74.
 
-### [ ] 74. Possible but inaccurate cdfs of very skewed variables, above all with `order=2`
+### [x] 74. Possible but inaccurate cdfs of very skewed variables, above all with `order=2`
 
 - **Where:** `cdf(order=2)` and `partial_expectation(order=2)` in `spapprox/spa/univariate.py`
 - **What:** values inside [0, 1] are kept, however far off. The second-order term is large for a
@@ -906,6 +912,27 @@ Contract violations and silently wrong results in narrower situations.
   `partial_expectation(x=50.0, tail="upper", order=2)` is 22.1, above the mean of 10.
 - **Fix:** perhaps fall back on order 1 where the second-order term is not small, or bound the
   probability by the mean and the ends of the support, as Markov's inequality does.
+- **Resolved:** `_order2_unreliable` in `spapprox/spa/base.py` picks the first-order value, for
+  `cdf`, `partial_expectation` and `_batched_cdf` of the mixtures, where the second-order term
+  exceeds half the probability of the smaller tail (the larger of `Phi(-|w|)` and the first-order
+  value), or where `|kappa| > 1/2`. The bound 1/2 comes from 27 distributions (inverse Gaussian,
+  gamma, Poisson, noncentral chi-square, binomial, negative binomial): between 0.3 and 0.6 it
+  hardly matters, and the largest error of order 2 falls from 0.60 to 0.29, that of order 1. It
+  changes nothing for the milder ones. The repro gives 0.994: still 0.04 off, as the first order
+  is rough there too. The partial expectation is 10, exact 5.3. Regression tests in
+  `tests/test_support_ends.py`. What is left is item 76.
+
+### [ ] 76. Quantiles of very skewed variables are far off
+
+- **Where:** `ppf` and `expected_shortfall` in `spapprox/spa/univariate.py`
+- **What:** they invert the formula itself (`_smooth_cdf`), without the corrections of `cdf`
+  (items 73 and 74), as a root finder cannot handle a jump. Where the formula rises above 1 before
+  the mean, the quantile comes out far too low.
+- **Repro:** `UnivariateSaddlePointApprox(inverse_gaussian(10)).ppf(0.99)` gives 4.97; exact 146.6.
+  After `fit_ppf()`, which uses the Barndorff-Nielsen cdf there, 33.9. `gamma(0.05)` raises "cdf
+  is assumed to be increasing".
+- **Fix:** invert the Barndorff-Nielsen cdf where the Lugannani-Rice one is not increasing within
+  [0, 1], or raise.
 
 ### [x] 75. The normalized pdf of a chi-square(1) is negative
 
@@ -917,8 +944,13 @@ Contract violations and silently wrong results in narrower situations.
 - **Resolved:** beyond 32 / standard deviation the integral runs over `log|t|`, without the
   location, which would cancel in the exponent with a rounding error. Exact up to 1e-6. Test:
   `test_normalized_pdf_infinite_at_end_of_support` in `tests/test_spa.py`.
-- **Open:** for `gamma(a)` with `a` of 0.05 or less, `infer_t_range` still raises a `ValueError`,
-  as the saddle point cdf exceeds 1 at its first bound.
+- **Follow-up, resolved:** for a very skewed variable (`gamma(a)` with `a` of 0.07 or less,
+  `inverse_gaussian(mu)` with `mu` of 4 or more) `infer_t_range` raised a `ValueError`, as the
+  saddle point cdf exceeds 1 at its first bounds. It now uses the Chernoff bound on the tails
+  there. The normalized pdf is exact up to 1e-7 down to `a = 0.05`, and 2e-5 off at 0.03. For
+  `a = 0.01` the range would have to exceed the largest float: a warning, and 3% off. `fit_ppf`
+  adds points equally spaced in `log|t|`: before, the median of `gamma(0.1)` came out as 1e-42.
+  Tests: `test_normalized_pdf_very_skewed`, `test_fit_ppf_wide_t_range` in `tests/test_spa.py`.
 
 ### [x] 64. Univariate cdf is inaccurate near the mean after `fit_saddle_point_eqn`
 
@@ -1175,9 +1207,9 @@ Accuracy and interface:
       only, so an upper-tail p-value is `1 - cdf` and loses relative accuracy below about
       1e-12, against a relative-error theorem (Jing et al. 1994). Add `tail="upper"`, or an
       r\* backend.
-- [ ] Lattice `tail="upper"` means `P(X > x)` in the univariate class (`spa/univariate.py:490`)
+- [x] Lattice `tail="upper"` means `P(X > x)` in the univariate class (`spa/univariate.py:490`)
       but the orthant `P(X >= x)` in the multivariate class, so `P(S >= s)` needs `x=s-1` in
-      one and `x=s` in the other. Document or unify.
+      one and `x=s` in the other. Documented in the univariate `cdf`.
 - [ ] Near the mean the order-2 cdf term is interpolated (`spa/univariate.py:537-553`, "its
       limit needs K^(5)"). Daniels (1987) (4.8) gives the limit in closed form, with `λ₃³`
       where the paper misprints `λ₃²`. The at-mean Lugannani-Rice formula (17) of Lugannani
@@ -1186,25 +1218,25 @@ Accuracy and interface:
 - [ ] Bootstrap `cdf` calls of `UnivariateSaddlePointApproxMean` on an empirical cgf take
       0.2-0.5 s each; a plain implementation of Wang (1990) takes milliseconds.
 
-Docs:
+Docs (all in the docstrings and the README now):
 
-- [ ] `UnivariateSaddlePointApproxMean.pdf(delta=)` needs the span of the mean, `1/n`;
+- [x] `UnivariateSaddlePointApproxMean.pdf(delta=)` needs the span of the mean, `1/n`;
       `delta=1` silently gives n times the pmf.
-- [ ] `order=2` in the univariate cdf is Daniels (1987) (4.5)-(4.6), the LR form with `b₁`,
+- [x] `order=2` in the univariate cdf is Daniels (1987) (4.5)-(4.6), the LR form with `b₁`,
       not his Esscher-type `Q⁽²⁾` (3.11); the docstrings cite "Daniels (1987), B-P (32.15)".
-- [ ] `backend="BN"` is Barndorff-Nielsen's 1986 tail formula, not his p\* density of the
+- [x] `backend="BN"` is Barndorff-Nielsen's 1986 tail formula, not his p\* density of the
       MLE (Reid 1988, (13)).
-- [ ] The default lattice `correction=2` is Daniels' `2 sinh` form; Wang (1990) is
+- [x] The default lattice `correction=2` is Daniels' `2 sinh` form; Wang (1990) is
       `correction=1`.
-- [ ] `cgfs.py:2869`: the `damping` docstring says a numeric damping raises if `K` is not
+- [x] `cgfs.py:2869`: the `damping` docstring says a numeric damping raises if `K` is not
       convex with it, but `cgfs.py:2930` only checks when the undamped cgf is non-convex. For
       Wang (1992) Table 1, `damping=0.5/np.sqrt(33)` is accepted although the damped `K''`
       goes negative far out (results stay correct). `damping="auto"` is not Wang's rule for
       `b`, `max(1/2, inf{a : R''(T; a) >= 0})`.
-- [ ] The README (line 377) and the items near 60 and 990 cite Wang (1990) on bivariate
+- [x] The README (line 377) and the items near 60 and 990 cite Wang (1990) on bivariate
       distributions (J. Appl. Probab. 27). Wang (1990) "Saddlepoint approximations in
       resampling analysis" (Ann. Inst. Statist. Math. 42) is a different paper; disambiguate.
-- [ ] `StudentizedMeanSaddlePointApprox` works with `λ = (X̄* - x̄)/S*`, without the `√n` in
+- [x] `StudentizedMeanSaddlePointApprox` works with `λ = (X̄* - x̄)/S*`, without the `√n` in
       the `a₁` of Jing et al. (1994) and Daniels and Young (1991) Section 6.
 
 Missing features (only if wanted):

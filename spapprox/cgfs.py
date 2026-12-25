@@ -2952,7 +2952,8 @@ def truncated_cgf(k1, k2, k3=0, k4=0, damping="auto"):
     damping :math:`b` makes :math:`K` convex, without changing the four cumulants (Wang, 1992,
     (13)). As :math:`b\to\infty` the approximation tends to the normal one. For a statistic of
     :math:`n` observations Wang's constant is :math:`\sqrt{n}b`, for which the paper takes 1/2, or
-    the smallest value that makes :math:`K` convex if that is larger.
+    the smallest value :math:`a\geq 0` that makes :math:`K` convex if that is larger. So where the
+    plain cgf is convex, he takes 1/2, even if the damped one is not convex far from 0.
 
     The result is as good as four cumulants can be. It is unreliable for strongly skewed
     statistics and far in the tails, less accurate when damped, and not aware of bounds of the
@@ -2971,9 +2972,11 @@ def truncated_cgf(k1, k2, k3=0, k4=0, damping="auto"):
         uses 0 if that keeps :math:`K''\geq 0.4`, and otherwise the smallest :math:`b` from
         which on this holds, with a ``RuntimeWarning``. This needs no sample size, and the
         bound 0.4 did best on a set of test cases (``docs/truncated_cgf_plan.md``): with a
-        :math:`K''` close to 0 the tails are poor. A number is used as is, e.g.,
-        ``0.5 / np.sqrt(n)`` for Wang's choice, and raises a
-        ``ValueError`` if :math:`K` is not convex with it. ``None`` does not damp, but restricts
+        :math:`K''` close to 0 the tails are poor. This is not Wang's rule. A number is used as
+        is, e.g., ``0.5 / np.sqrt(n)`` for Wang's usual choice. It raises a ``ValueError`` if
+        it is too small to make a :math:`K` convex that is not convex without damping. If
+        :math:`K` is convex without damping, nothing is checked: damping can then make
+        :math:`K''` negative far from 0, which does no harm near the mean. ``None`` does not damp, but restricts
         the domain to the interval around 0 where :math:`K` is convex: the approximations are
         NaN for :math:`x` outside the range of :math:`K'` on it.
 

@@ -20,6 +20,7 @@ from .base import (
     _contributions_output,
     _lattice_u,
     _lugannani_rice,
+    _order2_unreliable,
     _saddle_point_offset,
 )
 
@@ -255,7 +256,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             # tail mass is negligible anyway, as the cdf already reached 0 (or 1)
             return np.nan_to_num(integrand(t), nan=0.0)
 
-        a, b, a_converged, b_converged = self._infer_t_range()
+        # The range of t does not depend on the location, but t * loc loses digits for a large t
+        approx = self
+        if self.cgf.loc != 0:
+            approx = UnivariateSaddlePointApprox(self.cgf - self.cgf.loc)
+        a, b, a_converged, b_converged = approx._infer_t_range()
         # The mass lies around t=0 on the scale of 1 / standard deviation, but the range can be
         # many orders of magnitude wider, e.g., for a density that is infinite at the end of its
         # support, as of a chi-square with one degree of freedom. A quadrature over all of it
@@ -441,13 +446,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         .. math::
             F(x) \approx \Phi\left(\frac{K'''(0)}{6 K''(0)^{3/2}}\right).
 
+        This is the tail formula of Barndorff-Nielsen (1986), not his :math:`p^*` formula for the
+        density of the maximum likelihood estimator, see Reid (1988).
+
         Near an end of a bounded support that carries an atom, e.g., the largest value of a
         discrete variable, both approximations diverge. So the tail in the direction of
         :math:`t` is capped at the Chernoff bound :math:`e^{K(t)-tx}`, which holds for every
         variable and tends to the atom. At and beyond the ends of the support, see
         :meth:`support`, the exact probability is returned, e.g., :math:`P(X>x)=0` at the
-        largest value. Where the second-order approximation below is negative or above the
-        bound, the first-order one is used.
+        largest value.
 
         For a very skewed variable the Lugannani-Rice approximation leaves :math:`[0,1]` around
         and above the mean: its limit at :math:`t=0` exceeds 1 for a skewness above 7.52. There
@@ -461,6 +468,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         standardized units :math:`t\sqrt{K''(0)}`.
 
         With ``order=2``, the second-order Lugannani-Rice approximation of Daniels (1987),
+        (4.5)-(4.6), i.e., with his term :math:`b_1`, not his Esscher-type :math:`Q^{(2)}`, (3.11);
         Broda and Paolella (2011), (32.15), Butler (2007), (2.48),
 
         .. math::
@@ -477,6 +485,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`t=0`, and is interpolated there by a cubic, see
         :meth:`partial_expectation`. It uses
         :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`.
+
+        The added term only helps while it is small. For a very skewed variable it is not, also
+        far from the mean, and the result can be a possible but wrong probability. So the
+        first-order approximation is used where the added term exceeds half the probability of
+        the smaller tail, where :math:`|\kappa|>1/2`, and where the second-order value is
+        negative or above the Chernoff bound. The result jumps where the two change over, and
+        the first order is itself rough there: for an inverse Gaussian variable with mean 10 and
+        shape 1 the cdf at 50 is 0.994, exact 0.956. :meth:`ppf` inverts the formula without
+        these corrections, so do not trust its second-order quantiles for such a variable.
 
         For a lattice (``delta``), the second-order term comes from the same expansion of the
         tail inversion integral :math:`\frac{1}{2\pi i}\int G(s)e^{K(s)-sx}\,ds`, with
@@ -516,10 +533,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             correction of Daniels (1987), see Butler (2007), Section 1.2.3, is used:
             :math:`P(X\leq x)` is approximated at :math:`x+\delta/2`, using
             :math:`u = 2\sinh(t\delta/2)\sqrt{K''(t)}/\delta`. If only ``t`` is
-            given, it must solve the saddle point equation at :math:`x+\delta/2`.
+            given, it must solve the saddle point equation at :math:`x+\delta/2`. For a sample
+            mean this is the span of the mean, see :class:`UnivariateSaddlePointApproxMean`.
         correction : int, optional
             Continuity correction for a lattice, only with ``delta``: 2 (default) for the
-            second continuity correction above, or 1 for the first continuity correction of
+            second continuity correction above, the one with :math:`2\sinh`, or 1 for the first
+            continuity correction, which Wang (1990, resampling analysis) uses as well, of
             Daniels (1987), see Butler (2007), (1.27)-(1.29): :math:`P(X\leq x)=1-P(X\geq
             x+\delta)` is approximated with the saddle point at :math:`x+\delta`, without
             offset, using :math:`u=(1-e^{-t\delta})\sqrt{K''(t)}/\delta`. Its limit at
@@ -536,7 +555,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             subtraction: :math:`\Phi(-w)-\phi(w)(1/w-1/u)` (plus the second-order term),
             :math:`\Phi(-w-\log(u/w)/w)` for ``backend="BN"``. So it keeps its relative
             accuracy far in the upper tail, where one minus the cdf is lost to rounding below
-            about 1e-16. For a lattice it is :math:`P(X\geq x+\delta)`.
+            about 1e-16. For a lattice it is :math:`P(X\geq x+\delta)`, so :math:`P(X\geq x)`
+            takes ``x - delta``. The multivariate classes differ: there ``tail="upper"`` is the
+            orthant :math:`P(X\geq x)`, with ``x`` included.
         **solver_kwargs
             Passed on to the solver of the saddle point equation.
 
@@ -554,6 +575,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             standardized signed log likelihood ratio
         [3] Daniels (1987) - Tail probability approximations
         [4] Butler (2007) - Saddlepoint Approximations with Applications, Sections 1.2, 2.4
+        [5] Reid (1988) - Saddlepoint methods and statistical inference
+        [6] Wang (1990) - Saddlepoint approximations in resampling analysis. Annals of the
+            Institute of Statistical Mathematics 42(1)
         """
         if x is None and t is None:
             raise ValueError("either x or t should be specified")
@@ -611,8 +635,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
     def _bound_cdf(self, y, x, t, delta=None, correction=2, order=1, tail="lower"):
         r"""
         Correct the approximation ``y`` of :meth:`_cdf_formula` where it breaks down: near and
-        beyond the ends of the support, and around the mean of a very skewed variable.
+        beyond the ends of the support, and for a very skewed variable.
 
+        A second-order value is replaced by the first-order one where the second-order term is
+        not small, see :func:`_order2_unreliable`.
         Values outside [0, 1] are replaced by those of the Barndorff-Nielsen formula, and the
         tail in the direction of ``t`` is capped, see :func:`_chernoff_cap`. At and beyond
         an end the probability is exact: 0, 1, or determined by the atom there.
@@ -625,7 +651,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
 
         Kt = np.asanyarray(self.cgf.K(t))
-        first = formula("LR") if order == 2 else None
+        first = None
+        if order == 2:
+            first = formula("LR")()
+            kappa = self._second_order_terms(t)[1]
+            y = np.where(_order2_unreliable(y, first, x, t, Kt, kappa), first, y)
         y = _chernoff_cap(y, x, t, Kt, tail, first, formula("BN"))
 
         lo, hi = self._support_ends()
@@ -1236,6 +1266,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         sign = 1 if tail == "lower" else -1
         p, retval = self._tilted_tail_expectation(x, t, self._own_tilted_mean, tail, order)
         retval = retval[..., 0]
+        if order == 2 and bound_prob:
+            # As in _bound_cdf: the first order where the second-order terms are not small
+            p1, first = self._tilted_tail_expectation(x, t, self._own_tilted_mean, tail, 1)
+            kappa = self._second_order_terms(t)[1]
+            bad = _order2_unreliable(p, p1, x, t, self.cgf.K(t), kappa)
+            p, retval = np.where(bad, p1, p), np.where(bad, first[..., 0], retval)
         if backend == "BW":
 
             def w_of(x, t):
@@ -2024,7 +2060,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         """
         return self.cgf._t_domain_bounds()
 
-    def infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=500):
+    def infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=2000):
         """
         Infers a suitable range for :math:`t` so that it covers roughly the entire probability
         mass.
@@ -2033,7 +2069,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         bound). For lattice or bounded-support distributions the saddle point cdf may never
         get there: it can turn around, leave :math:`[0, 1]`, or become ``nan``. Such a step is
         treated as the end of the usable range, and the last valid bound is returned with a
-        warning.
+        warning. If the variable is so skewed that the Lugannani-Rice cdf leaves :math:`[0, 1]`
+        at the initial bounds, the Chernoff bound :math:`e^{K(t)-tK'(t)}` on the tail
+        probabilities is used instead, which gives a wider range.
 
         Parameters
         ----------
@@ -2050,7 +2088,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         lb, ub, _, _ = self._infer_t_range(atol=atol, rtol=rtol, max_iter=max_iter)
         return [lb, ub]
 
-    def _infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=500):
+    def _infer_t_range(self, atol=1e-4, rtol=1e-4, max_iter=2000):
         """
         Implements :meth:`infer_t_range`, but also returns, per bound, whether the cdf reached
         its target.
@@ -2058,9 +2096,22 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         # Determine initial range
         lb = next(-1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(-1 * 0.9**i)))
         ub = next(1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i)))
-        cdf_lb = self._smooth_cdf(lb)
-        cdf_ub = self._smooth_cdf(ub)
-        if not (lb < ub and 0 <= cdf_lb < cdf_ub <= 1):
+
+        def chernoff(t):
+            # Bounds the probability of the tail in the direction of t; decreasing in |t|
+            with np.errstate(all="ignore"):
+                bound = np.exp(float(self.cgf.K(t)) - t * float(self.cgf.dK(t)))
+            return bound if t < 0 else 1 - bound
+
+        cdf = self._smooth_cdf
+        cdf_lb, cdf_ub = cdf(lb), cdf(ub)
+        valid = lb < ub and 0 <= cdf_lb < cdf_ub <= 1
+        if not valid:
+            # The approximation of the cdf of a very skewed variable leaves [0, 1] around the mean
+            cdf = chernoff
+            cdf_lb, cdf_ub = cdf(lb), cdf(ub)
+            valid = lb < ub and 0 <= cdf_lb <= 1 and 0 <= cdf_ub <= 1
+        if not valid:
             raise ValueError(
                 "Could not infer a t range: the cdf is not valid and increasing at the initial "
                 f"bounds t={lb}, t={ub} (cdf {cdf_lb}, {cdf_ub})"
@@ -2077,7 +2128,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 new = bound / scaling
                 x_new = self.cgf.dK(new)
                 if np.isfinite(x_new):
-                    cdf_new = self._smooth_cdf(new)
+                    cdf_new = cdf(new)
                     if 0 <= cdf_new <= 1 and abs(cdf_new - target) < abs(cdf_bound - target):
                         bound, cdf_bound = new, cdf_new
                         continue
@@ -2160,8 +2211,24 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             else:
                 t_range = self.infer_t_range(atol=atol, rtol=rtol)
         x_range = np.linspace(*self.cgf.dK(t_range), num=num)
-        t = self._dK_inv(x_range)
-        self._cdf_cache = self.cdf(x=x_range, t=t)
+        t = np.asarray(self._dK_inv(x_range), dtype=float)
+        # The range of t can be many orders of magnitude wider than that of x, e.g., for a
+        # density that is infinite at the end of its support. Then add points equally spaced in
+        # log|t|, as the t in between are interpolated
+        wide = 1 / np.sqrt(float(self.cgf.d2K0))
+        for end in t_range:
+            if abs(end) > 32 * wide:
+                t = np.append(t, np.sign(end) * np.geomspace(wide, abs(end), num=num))
+        t = np.unique(t[np.isfinite(t)])
+        x_range = np.asarray(self.cgf.dK(t), dtype=float)
+        cdf = np.asarray(self.cdf(x=x_range, t=t))
+        if np.any(np.diff(cdf) < -1e-6):  # more than rounding
+            # For a very skewed variable the cdf jumps down, see :meth:`cdf`, and it cannot be
+            # interpolated
+            cdf = np.asarray(self.cdf(x=x_range, t=t, backend="BN"))
+        t, cdf = t[np.isfinite(cdf)], cdf[np.isfinite(cdf)]
+        cdf = np.maximum.accumulate(cdf)
+        self._cdf_cache = cdf
         self._ppf_t_cache = t
 
     @type_wrapper(xloc=1)
@@ -2212,6 +2279,11 @@ class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
     of :func:`~spapprox.univariate_empirical` this approximates the bootstrap distribution
     of the mean without resampling (Davison and Hinkley, 1988).
 
+    For a lattice variable with span :math:`h`, the mean lies on a lattice with span
+    :math:`h/n`, and that is the ``delta`` to pass to ``pdf``, ``cdf`` and ``ppf``: for counts
+    ``delta=1 / sample_size``. With ``delta=1`` the probability mass function comes out
+    :math:`n` times too large, without a warning.
+
     Parameters
     ----------
     cgf : UnivariateCumulantGeneratingFunction
@@ -2228,6 +2300,12 @@ class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
     >>> approx = spa.UnivariateSaddlePointApproxMean(spa.exponential(), sample_size=10)
     >>> round(approx.cdf(t=0), 4)  # exact: gamma(10, scale=0.1).cdf(1) = 0.5421
     0.5421
+
+    The mean of 10 Poisson(3) variables lies on a lattice with span 1/10:
+
+    >>> approx = spa.UnivariateSaddlePointApproxMean(spa.poisson(3), sample_size=10)
+    >>> round(approx.pdf(x=3.0, delta=1 / 10), 4)  # exact: poisson(30).pmf(30) = 0.0726
+    0.0728
 
     See ``examples/example_parametric_bootstrap.py`` and
     ``examples/example_nonparametric_bootstrap.py``.

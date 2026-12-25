@@ -97,10 +97,11 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   following Martin (2006) or Butler and Wood (2004), and `expected_shortfall(q)` the
   expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`.
 - **Discrete (lattice) variables:** pass the span of the lattice, e.g. `cdf(x, delta=1)` or
-  `pdf(x, delta=1)`, for the continuity-corrected cdf or the probability mass function.
+  `pdf(x, delta=1)`, for the continuity-corrected cdf or the probability mass function. The
+  mean of `n` counts has span `1/n`, so pass `delta=1/n` to `UnivariateSaddlePointApproxMean`.
 - **Multivariate approximations** (`MultivariateSaddlePointApprox`,
   `BivariateSaddlePointApprox`): joint pdf, marginals, and the joint cdf following Kolassa
-  (2003) or Kolassa and Li (2010), in any dimension. The bivariate class adds Wang (1990).
+  (2003) or Kolassa and Li (2010), in any dimension. The bivariate class adds Wang (1990a).
 - **Conditional distributions:** `P(X_i ≤ x | X_J = x_J)` with the double saddle point
   approximation of Skovgaard (1987), or Kolassa (1996) with `backend="Kolassa"`. Two
   variables of interest are supported too (Kolassa and Li, 2010).
@@ -386,8 +387,11 @@ with its index.
   93-95.
 - Skovgaard, I. M. (1987). Saddlepoint expansions for conditional distributions. *Journal of
   Applied Probability*, 24, 875-887.
-- Wang, S. (1990). Saddlepoint approximations for bivariate distributions. *Journal of
-  Applied Probability*, 27, 586-597.
+- Wang, S. (1990a). Saddlepoint approximations for bivariate distributions. *Journal of
+  Applied Probability*, 27, 586-597. This is the source of `backend="Wang"`.
+- Wang, S. (1990b). Saddlepoint approximations in resampling analysis. *Annals of the
+  Institute of Statistical Mathematics*, 42, 115-131. A different paper: the bootstrap
+  distribution of a mean, with the first continuity correction (`correction=1`).
 
 ## Citation
 

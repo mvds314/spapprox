@@ -126,16 +126,16 @@ def test_shapes_and_errors():
         approx.ppf(1.0)
 
 
-def mixture_mean(c, n=10):
+def mixture_mean(c, n=10, p=0.5):
     """
     The cgf of the means of ``X`` and ``X^2`` of a sample of size ``n`` from the mixture of
-    ``N(-c, 1)`` and ``N(c, 1)``, Daniels and Young (1991), (5.1).
+    ``N(-c, 1)``, with weight ``p``, and ``N(c, 1)``, Daniels and Young (1991), (5.1).
     """
     components = [
         spa.multivariate_quadratic_form(A=[[[0.0]], [[1.0]]], mu=[m], b=[[1.0], [0.0]])
         for m in (-c, c)
     ]
-    return spa.multivariate_sample_mean(spa.mixture(components, [0.5, 0.5]), n)
+    return spa.multivariate_sample_mean(spa.mixture(components, [p, 1 - p]), n)
 
 
 def studentized_mean(c):
@@ -147,10 +147,10 @@ def studentized_mean(c):
     )
 
 
-def standard_deviation(c):
+def standard_deviation(c, p=0.5):
     """The marginal of ``sd``, integrating out ``mean / sd``."""
     return spa.MarginalSaddlePointApprox(
-        mixture_mean(c),
+        mixture_mean(c, p=p),
         g=lambda y: np.array([y[0] * y[1], y[0] ** 2 * (1 + y[1] ** 2)]),
         g_inv=lambda x: np.array([np.sqrt(x[1] - x[0] ** 2), x[0] / np.sqrt(x[1] - x[0] ** 2)]),
         support=(0, np.inf),
@@ -224,6 +224,44 @@ def test_two_peaks_normalized():
     np.testing.assert_allclose(1 - approx.cdf(s, backend="integrate"), sf, atol=6e-4)
     with pytest.warns(RuntimeWarning, match="more than one peak"):
         np.testing.assert_allclose(1 - approx.cdf(1.5), 0.9587, atol=6e-4)
+
+
+def brute_force(approx, y1, y2):
+    """The integral over the grid ``y2``, which is wide enough to hold all peaks."""
+    n = y2.size
+    with np.errstate(all="ignore"):
+        log_f, _ = approx._log_joint(
+            np.full(n, y1), y2, np.zeros((n, 2)), np.ones(n), np.full(n, -1e9)
+        )
+    return np.trapezoid(np.exp(log_f), y2)
+
+
+def test_unequal_peaks():
+    """
+    With unequal weights the peaks differ in height, and the Laplace approximation follows the
+    higher one. The other was not noticed: 0.0193 at 0.9 instead of 0.0210.
+    """
+    y2 = np.linspace(-12, 12, 4001)
+    approx = standard_deviation(2.0, p=0.4)
+    s = np.array([0.7, 0.9, 1.1])
+    with pytest.warns(RuntimeWarning, match="more than one peak"):
+        f = approx.pdf(s)
+    np.testing.assert_allclose(f, [brute_force(approx, v, y2) for v in s], rtol=1e-6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        approx.pdf(2.0)  # a single peak
+        standard_deviation(2.0, p=0.1).pdf(0.7)
+
+
+@pytest.mark.parametrize("c,s", [(4.0, 0.6), (8.0, 1.05), (8.0, 1.95)])
+def test_peaks_beyond_a_gap(c, s):
+    """
+    The integrand vanishes between the peaks, so the search from the solution outwards misses
+    one or both: 7.7e-5 instead of 4.5e-3 for the first, and 2% too low for the last.
+    """
+    approx = standard_deviation(c, p=0.4)
+    exact = brute_force(approx, s, np.linspace(-22, 22, 8001))
+    np.testing.assert_allclose(approx.pdf(s, backend="integrate"), exact, rtol=1e-6)
 
 
 def test_invalid_backend():
