@@ -1007,7 +1007,7 @@ Contract violations and silently wrong results in narrower situations.
   `y_2`, about 1-10 s per 32 points. Tests: `test_normalize_unequal_mixture` and the four
   before it in `tests/test_marginal.py`.
 
-### [ ] 81. The bivariate `"KL"` cdf is off just inside the domain boundary
+### [x] 81. The bivariate `"KL"` cdf is off just inside the domain boundary
 
 - **Where:** `spapprox/spa/multivariate.py`, `BivariateSaddlePointApprox._kl_cdf`
 - **What:** it blends the two orders of integration by weight and leaves one out only if it is
@@ -1031,8 +1031,14 @@ Contract violations and silently wrong results in narrower situations.
   (2016) into a skill.
 - **Fix:** perhaps lower the weight of an order as its nested saddle point nears the boundary, or
   leave it out there.
+- **Resolved:** the first. The variance blows up at the boundary, so the weight of an order is
+  multiplied by `min(1, r)^3`, with `r` the variance at the saddlepoint over that at the point
+  `(t_1, 0)` or `(0, t_2)` where the order evaluates `K`, see `_order_reliability` in
+  `spapprox/kl.py`. The general `"KL"` cdf does the same for its nested minimizers. Where only one
+  order exists, nothing changes. Test: `test_kl_cdf_order_near_domain_boundary` in
+  `tests/test_spa.py`.
 
-### [ ] 82. The bivariate `"KL"` cdf raises on the domain boundary
+### [x] 82. The bivariate `"KL"` cdf raises on the domain boundary
 
 - **Where:** `_mvn_logtail` in `spapprox/mvn.py`, called for `_kl_cdf` in
   `spapprox/spa/multivariate.py`
@@ -1043,6 +1049,8 @@ Contract violations and silently wrong results in narrower situations.
   0.3517. At `(0.7, 2.01)` it gives 0.3546, exact 0.3550.
 - **Fix:** perhaps treat the error as NaN, so that `_kl_cdf` leaves the order out. Best done
   together with item 81.
+- **Resolved:** as proposed, in `_kl_tail`; the general `"KL"` cdf already did so. Test:
+  `test_bvar_kl_cdf_on_domain_boundary` in `tests/test_spa.py`.
 
 ### [x] 75. The normalized pdf of a chi-square(1) is negative
 

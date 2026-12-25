@@ -2223,6 +2223,35 @@ def test_bvar_kl_cdf_near_domain_boundary():
         assert np.isclose(kl, spa.cdf(t=t, backend="Kolassa"), atol=0.03)
 
 
+@pytest.mark.parametrize("t1,t2", [(0.5, 1.2), (0.5, 1.3), (0.5, 1.32), (0.7, 1.35)])
+def test_kl_cdf_order_near_domain_boundary(t1, t2):
+    # TODO item 81: one of the two orders evaluates K just inside the boundary of its domain,
+    # where it is up to 45% off, and it got most of the weight. Exact: chi-square times F.
+    A = [np.eye(9) / t1, np.diag([1 - t2] * 8 + [1.0])]
+    cgf = multivariate_quadratic_form(A, c=[-10, 0])
+    exact = sps.chi2.cdf(10 * t1, 9) * sps.f.cdf((t2 - 1) * 8, 1, 8)
+    kl = BivariateSaddlePointApprox(cgf).cdf([0, 0])
+    assert kl == pytest.approx(exact, rel=0.01)
+    # The same weights in the implementation for any dimension, and for the variables swapped
+    general = MultivariateSaddlePointApprox(cgf).cdf(x=[0, 0], backend="KL")
+    assert general == pytest.approx(kl, abs=1e-8)
+    swapped = multivariate_quadratic_form(A[::-1], c=[0, -10])
+    assert BivariateSaddlePointApprox(swapped).cdf([0, 0]) == pytest.approx(kl, abs=1e-8)
+
+
+@pytest.mark.parametrize("t2", [1.99, 2.0, 2.01])
+def test_bvar_kl_cdf_on_domain_boundary(t2):
+    # TODO item 82: at t2 = 2, one of the two orders needs K on the boundary of its domain up to
+    # rounding, and the cdf raised LinAlgError. Exact: chi-square times F.
+    A = [np.eye(9) / 0.7, np.diag([1 - t2] * 8 + [1.0])]
+    cgf = multivariate_quadratic_form(A, c=[-10, 0])
+    exact = sps.chi2.cdf(7, 9) * sps.f.cdf((t2 - 1) * 8, 1, 8)
+    assert BivariateSaddlePointApprox(cgf).cdf([0, 0]) == pytest.approx(exact, rel=0.005)
+    # With the variables swapped, the other order is on the boundary
+    swapped = multivariate_quadratic_form(A[::-1], c=[0, -10])
+    assert BivariateSaddlePointApprox(swapped).cdf([0, 0]) == pytest.approx(exact, rel=0.005)
+
+
 def test_bvar_fit_saddle_point_eqn_polishes_interpolation():
     # TODO item 60: on a coarse grid, the interpolated saddlepoint was far off, so that the
     # Wang cdf raised and the other backends were wrong
