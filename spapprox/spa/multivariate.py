@@ -12,6 +12,7 @@ from scipy.interpolate import RegularGridInterpolator
 from ..cgfs import MultivariateCumulantGeneratingFunction
 from ..domain import Domain
 from ..kl import _kl_cdf as _kl_cdf_general
+from ..kl import _order_reliability
 from ..mvn import _kolassa_orthant, _mvn_logtail, _orthant_expansion
 from ..util import PandasWrapper, type_wrapper, _lagrange_weights
 from .base import (
@@ -1970,7 +1971,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         small :math:`|\hat\tau_j|\sigma_j` first. For :math:`d=2`, the weight of the order
         :math:`(1,2)` is :math:`z_2^2/(z_1^2+z_2^2)`, :math:`z_j=\hat\tau_j\sigma_j`, and for
         general :math:`d` the first variable :math:`j` is picked with probability
-        proportional to :math:`\prod_{k\neq j}z_k^2`, and the remaining ones recursively.
+        proportional to :math:`\prod_{k\neq j}z_k^2`, and the remaining ones recursively. An
+        order with a nested minimizer close to the boundary of the domain is inaccurate, and
+        gets less weight, see :meth:`spapprox.kl._KLOrder.reliability`.
         Near :math:`\hat\tau_j=0`, where the terms have removable singularities, the orthant
         approximation of each order is interpolated, as in the bivariate case. The
         approximation is continuous across the hyperplanes :math:`\hat\tau_j=0`, but where
@@ -2906,17 +2909,27 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         either order:
 
         .. math::
-            F(\mathbf{x}) \approx \frac{z_2^2}{z_1^2+z_2^2}F_{12}(\mathbf{x})
-                + \frac{z_1^2}{z_1^2+z_2^2}F_{21}(\mathbf{x}),
+            F(\mathbf{x}) \approx \frac{z_2^2q_{12}F_{12}(\mathbf{x})
+                + z_1^2q_{21}F_{21}(\mathbf{x})}{z_2^2q_{12}+z_1^2q_{21}},
                 \quad z_j = t_j\sqrt{K''_{jj}(\mathbf{0})},
 
         which is continuous, and does not depend on the order of the variables. The
-        accuracy is the same as for either order.
+        order of the error is the same as for either order.
 
         :math:`F_{12}` evaluates :math:`K` at :math:`(t_1,0)` and :math:`F_{21}` at
         :math:`(0,t_2)`, where :math:`K` can be infinite although it is finite at :math:`t`,
         e.g., for a compound sum with a negative binomial count. Then the other order is used
-        alone; if neither exists the result is NaN.
+        alone; if neither exists the result is NaN. If the point is inside the domain, but
+        close to its boundary, the order has a value, but an inaccurate one. The variance
+        blows up there, so that order gets less weight by the factor
+
+        .. math::
+            q_{12} = \min\left(1, \frac{K_{11}(\hat\tau)}{K_{11}(\hat\tau_1, 0)}\right)^3,\quad
+            q_{21} = \min\left(1, \frac{K_{22}(\hat\tau)}{K_{22}(0, \hat\tau_2)}\right)^3,
+
+        which vanishes at the boundary, and is 1 for the normal distribution and for
+        independent components. The power is empirical, see
+        :func:`spapprox.kl._order_reliability`.
 
         The formulas are singular when a component of :math:`\hat\tau` is zero, and
         :math:`I^{\{2\}}` is singular when :math:`\tilde\tau_2=0`. Close to these
@@ -2938,20 +2951,31 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         """
         z2 = np.square(t) * np.diag(self.cgf.d2K0)
         w = z2[1] / z2.sum() if z2.sum() > 0 else 0.5
-        vals, weights = [], []
+        vals, weights, q = [], [], []
+        H = self.cgf.d2K(t)
+
+        def reliability(i):
+            ti = np.zeros(2)
+            ti[i] = t[i]
+            return _order_reliability(self.cgf.d2K(ti)[i, i], H[i, i])
+
         if w > 0:
             vals.append(self._kl_cdf_ordered(x, t, **solver_kwargs))
             weights.append(w)
+            q.append(reliability(0))
         if w < 1:
             vals.append(self._kl_swapped()._kl_cdf_ordered(x[::-1], t[::-1], **solver_kwargs))
             weights.append(1 - w)
+            q.append(reliability(1))
         # An order that needs K outside its domain is NaN: leave it out
         ok = ~np.isnan(vals)
         if not ok.any():
             return np.nan
-        return sum(v * wt for v, wt, o in zip(vals, weights, ok) if o) / (
-            1.0 if ok.all() else sum(wt for wt, o in zip(weights, ok) if o)
-        )
+        # An order close to the boundary of its domain is inaccurate: less weight
+        vals, weights, q = np.array(vals)[ok], np.array(weights)[ok], np.array(q)[ok]
+        if (weights * q).sum() > 0:
+            weights = weights * q
+        return vals @ weights / weights.sum()
 
     def _kl_swapped(self):
         """The approximation with the two variables in reverse order."""
@@ -3091,7 +3115,12 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         # C T is moderate, but C may overflow while T underflows, so C scales the tail in
         # log-space
         logC = -(w1h**2 + w2h**2) / 2 + u @ A @ u / 2
-        T, T1, T2, T11, T12, T111, T112 = _bvn_tail_derivatives(b, c, logscale=logC)
+        try:
+            T, T1, T2, T11, T12, T111, T112 = _bvn_tail_derivatives(b, c, logscale=logC)
+        except np.linalg.LinAlgError:
+            # (t_1, 0) is on the boundary of the domain up to rounding: c is so large that A is
+            # numerically singular. As outside the domain, the order is left out
+            return np.nan
         D111 = T111 + 3 * u[0] * T11 + 3 * u[0] ** 2 * T1 + u[0] ** 3 * T
         D112 = (
             T112 + 2 * u[0] * T12 + u[0] ** 2 * T2 + u[1] * (T11 + 2 * u[0] * T1 + u[0] ** 2 * T)

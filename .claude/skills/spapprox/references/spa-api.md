@@ -393,7 +393,8 @@ profiles $\min L$ over the later components (nested minimizers), `_KLOrder` eval
 order of the variables (jets of the nested signed roots, the cubic term of $I^\emptyset$ via
 `_kolassa_orthant`, all $2^d$ subset terms with nested divided differences), `_kl_orthant`
 blends the $d!$ orders (first variable $j$ with weight $\propto\prod_{k\ne j}z_k^2$,
-recursively) and `_kl_cdf` reflects and does inclusion-exclusion with LR marginals. Hooks on
+recursively, times `_KLOrder.reliability`, which vanishes where a nested minimizer nears the
+domain boundary; the bivariate class does the same) and `_kl_cdf` reflects and does inclusion-exclusion with LR marginals. Hooks on
 the approximation class: `_kl_weight`, `_rho`, `_kl_marginal_cdf` (shared by the lattice and
 conditional subclasses). About 0.7 s per point for `d = 3`, 1.7-2.6x more accurate than
 `"Kolassa"` (absolute error, 3-D gamma). Default stays `"Kolassa"`. Derivation and caveats:

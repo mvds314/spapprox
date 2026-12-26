@@ -32,6 +32,22 @@ _snap_width = 1e-7
 _nodes = np.array([-2.0, -1.0, 1.0, 2.0])
 
 
+def _order_reliability(var, var_ref):
+    r"""
+    Factor in the weight of an order of the variables that evaluates :math:`K` at a nested
+    minimizer with variance ``var``: :math:`\min(1, r)^3`, with :math:`r` the ratio of the
+    reference ``var_ref``, the variance at the saddlepoint, to ``var``.
+
+    Close to the boundary of the domain, ``var`` blows up and the order becomes inaccurate,
+    well before it is NaN. The error increases gradually as :math:`r` decreases, so the weight
+    decreases gradually too, without a threshold. The power 3 is empirical: on quadratic forms
+    and dependent gammas with an exact cdf, 1 and 2 leave larger errors, and 4 is not better.
+    """
+    if not (np.isfinite(var) and var > 0):
+        return 0.0
+    return float(np.clip(var_ref / var, 0.0, 1.0)) ** 3
+
+
 def _subsets(s):
     s = tuple(s)
     return itertools.chain.from_iterable(itertools.combinations(s, k) for k in range(len(s) + 1))
@@ -430,6 +446,41 @@ class _KLOrder:
         logphi = -bb @ np.linalg.solve(Abb, bb) / 2 - np.linalg.slogdet(2 * np.pi * Abb)[1] / 2
         return np.exp(logC + logphi + _mvn_logtail(Sch @ u_hat[Ps], Sch))
 
+    def reliability(self):
+        r"""
+        Factor in the weight of this order: the product over :math:`j=1,\ldots,m-1` of
+        :func:`_order_reliability` at the nested minimizer with the first :math:`j` components
+        at :math:`\hat\tau^j` and the next one at 0, for the variance of
+        :math:`\hat\tau^j\cdot X^j`. The reference is the variance at the saddlepoint or, for
+        :math:`j<m-1`, that at the nested minimizer with the first :math:`j+1` components at 0
+        if it is larger. 0 if a minimizer does not exist.
+
+        With these choices, for :math:`m>2` the factor for :math:`j=1` tends to 1 as
+        :math:`\hat\tau_1\to0`, and the others tend to those of the problem without the first
+        variable. The blended approximation needs that to be continuous across
+        :math:`\hat\tau_1=0`.
+        """
+
+        def variance(te, v):
+            return v @ self.solver.d2K(te) @ v
+
+        q = 1.0
+        for j in range(1, self.m):
+            v = self.full(self.tau_hat[:j])
+            if not v.any():
+                continue
+            te, ell, _ = self.prof(tuple(self.tau_hat[:j]) + (0.0,))
+            if not np.isfinite(ell):
+                return 0.0
+            var_ref = variance(self.full(self.tau_hat), v)
+            if j < self.m - 1:
+                te0, ell0, _ = self.prof((0.0,) * (j + 1))
+                if not np.isfinite(ell0):
+                    return 0.0
+                var_ref = max(var_ref, variance(te0, v))
+            q *= _order_reliability(variance(te, v), var_ref)
+        return q
+
     def tail(self):
         """The orthant probability, NaN if a nested minimizer does not exist."""
         if not np.isfinite(self.w_hat).all():
@@ -475,11 +526,17 @@ def _kl_orthant(solver, A, sg, tau, weight, rho, h, sd):
     def ordered(perm, tt, slv):
         order = [A[p] for p in perm]
         hw = hA[list(perm)]
-        return _KLOrder(slv, A, order, sg[list(perm)], tt[list(perm)], weight, rho, hw).tail()
+        return _KLOrder(slv, A, order, sg[list(perm)], tt[list(perm)], weight, rho, hw)
+
+    # Less weight for an order close to the boundary of the domain, at tau itself and not at
+    # the interpolation nodes
+    scaled = {perm: w * ordered(perm, tau, solver).reliability() for perm, w in weights.items()}
+    if sum(scaled.values()) > 0:
+        weights = scaled
 
     def blend(tt, slv):
         # Orders for which a nested minimizer is outside the domain are dropped
-        vals = {perm: ordered(perm, tt, slv) for perm in weights}
+        vals = {perm: ordered(perm, tt, slv).tail() for perm in weights}
         ok = [perm for perm in weights if np.isfinite(vals[perm])]
         if not ok:
             return np.nan
