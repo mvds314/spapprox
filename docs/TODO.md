@@ -1476,11 +1476,14 @@ number without a warning come first.
 - **Repro (retested):** `psi = sign(x - tau)`, `weights=poisson(1)`, `given=n`: `pdf(normalize_pdf=False)` is 0.0 for the bootstrapped median.
 - **Fix:** warn when the Jacobian is exactly zero, and say in the docstring that the score must be differentiable or `dpsi` given.
 
-### [ ] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
+### [x] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
 
 - **Where:** `np.einsum` without `optimize=True` in `spapprox/diff.py:54`, `:82` and `spapprox/spa/multivariate.py:321-323`
 - **Repro (retested), equicorrelated normal:** dimension 9 takes 2.2 s; 19 does not finish in 60 s. With `optimize=True` everywhere
   dimension 9 gives the same value at once and 19 takes 0.1 s.
+- **Resolved:** `transform_rank3_tensor` and `transform_rank4_tensor` transform one axis at a time (`_transform_axes`), and
+  `_conditional_invariants` contracts in steps: `optimize=True` plans the order again in every call, about 0.2 ms, which is
+  slower in two or three dimensions. Dimension 19 takes 0.03 s. Regression test: `test_kolassa_conditional_many_dimensions`.
 
 ### [ ] 91. A Vasicek mixture fails from about 400 nodes
 
