@@ -1456,14 +1456,18 @@ number without a warning come first.
 - **Where:** `spapprox/spa/multivariate.py`, `MultivariateSaddlePointApprox.pdf`
 - **What:** finite and far off where the saddle point runs off to infinity in one direction. No warning.
 - **Repro (retested):** the infection data of Kolassa (2003), at `(29, 50, 112)`: 4.24e-7, exact 5.63e-10; at `(30, 50, 112)` it is
-  7.30e-9, exact 6.63e-9. Code: `literature_skills`, `skills/kolassa-conditional-algorithms/references/implementation/examples.md`.
+  7.30e-9, exact 6.63e-9. Since item 88 also at a corner, where the old test on the determinant happened to give NaN: two
+  binomials with 10 trials (probabilities 0.3 and 0.4) at `(0, 0)` give 905, and at `(0, 4)` 22, as before. Code: `literature_skills`, `skills/kolassa-conditional-algorithms/references/implementation/examples.md`.
 
-### [ ] 88. The multivariate pdf is NaN or 0 for small or large determinants
+### [x] 88. The multivariate pdf is NaN or 0 for small or large determinants
 
 - **Where:** `spapprox/spa/multivariate.py:1311`, `np.isclose(detd2Kt, 0)`
 - **What:** any determinant of `K''` below 1e-8 counts as zero, and a large one overflows.
 - **Repro (retested), `normalize_pdf=False`, at the mean:** `N(0, 0.01 I_5)` gives NaN, exact 1010.5; `N(0, 1e4 I_100)` gives 0, exact 1.2e-240.
 - **Fix:** `np.linalg.slogdet`, and test its sign.
+- **Resolved:** `_logdet_covariance` takes the log-determinant, inside the exponential, from the eigenvalues of the correlation
+  matrix, and calls a matrix singular if the smallest is at rounding level. The sign of the determinant is not enough: rounding
+  can make it positive for a singular matrix. Regression tests: `tests/test_mvar_pdf_determinant.py`.
 
 ### [ ] 89. A jump in the score makes a bootstrap density 0
 
