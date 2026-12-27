@@ -335,7 +335,7 @@ at $t=0$ and both special-case it with a $K'''(0)$-based expression -- which is
 why `d3K0` must be obtainable for any CGF you intend to take a cdf of.
 
 `pdf(..., normalize_pdf=True)` is the default and triggers numerical integration
-(`quad`/`nquad`) of the unnormalized approximation, cached in
+(`quad`; a trapezoidal grid over decorrelated `t` in the multivariate case) of the unnormalized approximation, cached in
 `_pdf_normalization_cache`. The saddle point density is not guaranteed to
 integrate to one, hence the correction; it is also the expensive part, so pass a
 precomputed `pdf_normalization=` to the constructor when you have one.

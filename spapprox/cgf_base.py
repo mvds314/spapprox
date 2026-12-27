@@ -3435,6 +3435,7 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             else:
                 return MultivariateCumulantGeneratingFunction(
                     self._K,
+                    dim=self.dim,
                     loc=self.loc + other,
                     scale=self.scale,
                     dK=self._dK,

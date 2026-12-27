@@ -1,12 +1,13 @@
 """Saddle point approximations of the distribution of a random vector, joint and conditional."""
 
 import operator
+import warnings
 from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
 import scipy.stats as sps
-from scipy.integrate import nquad, quad
+from scipy.integrate import quad
 from scipy.interpolate import RegularGridInterpolator
 
 from ..cgfs import MultivariateCumulantGeneratingFunction
@@ -1354,22 +1355,112 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             self._pdf_normalization_order2_cache = self._integrate_pdf(order=2)
         return self._pdf_normalization_order2_cache
 
-    def _integrate_pdf(self, order=1):
+    def _integrate_pdf(self, order=1, tol=1e-7):
         r"""
-        Integral of the unnormalized pdf of the given order, over ``t``, with Jacobian
-        :math:`\det K''(t)`.
+        Integral of the unnormalized pdf of the given order. Over :math:`t`, with Jacobian
+        :math:`\det K''(t)`, the integrand is
+
+        .. math::
+            (2\pi)^{-d/2}\sqrt{\det K''(t)}\exp\big(K(t)-t^\top K'(t)\big).
+
+        With :math:`K''(0)=CC^\top` and :math:`t=C^{-\top}s`, :math:`s` is the argument of the
+        cgf of the uncorrelated variables :math:`C^{-1}X`, so that a box in :math:`s` fits the
+        mass under strong dependence, too. With :math:`s_i=\sinh v_i` the box also reaches far
+        into slowly decaying tails. It grows by slabs until these add less than ``tol``, relative
+        to the integral. The step of the trapezoidal rule in :math:`v` is then halved until the
+        integral changes by less than ``1e-3``, or the grid has too many points. For a smooth
+        function that vanishes at the ends halving the step about squares the error, so that the
+        last value is then much better than that.
+
+        The second-order correction diverges towards the atoms at the ends of a bounded support.
+        Where it exceeds one half, the first-order density is used, as in one dimension.
         """
-        tranges = self.infer_t_ranges()
-        val = nquad(
-            lambda *args: (
-                self.pdf(t=args[: self.dim], normalize_pdf=False, fillna=0, order=order)
-                * np.linalg.det(self.cgf.d2K(args[: self.dim], fillna=0))
-            ),
-            tranges,
-        )[0]
-        assert not np.isnan(val) and np.isfinite(val), (
-            "Failed to compute pdf normalization, value is equals NaN or Infinite"
-        )
+        dim = self.dim
+        # The integral does not depend on the location, but t * loc loses digits for a large t
+        cgf = self.cgf - self.cgf.loc
+        cov = np.asarray(cgf.d2K0, dtype=float)
+        if np.isnan(_logdet_covariance(cov)):
+            raise ValueError(
+                "The density cannot be normalized: the covariance matrix K''(0) is not finite and "
+                "positive definite. Use normalize_pdf=False"
+            )
+        C = np.linalg.cholesky(cov)
+        to_t = np.linalg.inv(C)
+        scale = np.exp(-dim * np.log(2 * np.pi) / 2 + np.linalg.slogdet(to_t)[1])
+        # The fourth cumulants of the second order are slow, about 0.5 ms per point
+        chunk, max_points = (100_000, 1_000_000) if order == 1 else (10_000, 50_000)
+        peak = np.exp(np.linalg.slogdet(C)[1])  # the integrand at zero, without the scale
+
+        def box_sum(axes, order=1):
+            """Sum of the integrand over the tensor grid of ``axes``."""
+            shape = tuple(len(ax) for ax in axes)
+            size, total = int(np.prod(shape)), 0.0
+            for start in range(0, size, chunk):
+                index = np.unravel_index(np.arange(start, min(start + chunk, size)), shape)
+                v = np.stack([ax[k] for ax, k in zip(axes, index)], axis=-1)
+                t = np.sinh(v) @ to_t
+                with np.errstate(all="ignore"):
+                    x = np.asarray(cgf.dK(t), dtype=float)
+                    exponent = np.asarray(cgf.K(t), dtype=float) - np.sum(t * x, axis=-1)
+                    exponent += _logdet_covariance(cgf.d2K(t)) / 2
+                    y = np.exp(exponent) * np.prod(np.cosh(v), axis=-1)
+                    # NaN outside the domain
+                    y = np.where(np.isfinite(y), y, 0.0)
+                    bulk = y > 1e-7 * peak
+                    if order == 2 and np.any(bulk):
+                        correction = self._second_order_correction(t[bulk])
+                        y[bulk] *= np.where(np.abs(correction) <= 0.5, 1 + correction, 1.0)
+                total += float(np.sum(y))
+            return total
+
+        # The box on a coarse grid of step h, by its first and last multiples of h
+        h, limit = 0.5, 300
+        box = np.array([[-3, 3]] * dim)
+
+        def axes(box):
+            return [h * np.arange(lo, hi + 1) for lo, hi in box]
+
+        total, grown = box_sum(axes(box)), True
+        while grown:
+            grown = False
+            for i, side in np.ndindex(dim, 2):
+                while abs(box[i, side]) < limit:
+                    slab = box.copy()
+                    edge = box[i, side]
+                    slab[i] = (edge + 1, edge + 2) if side else (edge - 2, edge - 1)
+                    mass = box_sum(axes(slab))
+                    total += mass
+                    box[i, side] += 2 if side else -2
+                    if not abs(mass) > tol * abs(total):
+                        break
+                    grown = True
+        val, change = (total if order == 1 else box_sum(axes(box), order)) * h**dim, np.inf
+        while change > 1e-3:
+            points = np.prod(2.0 * (box[:, 1] - box[:, 0]) + 1)
+            # Refine at least once if at all possible, to know the error
+            if points > (max_points if np.isfinite(change) else 4_000_000):
+                break
+            box, h, previous = 2 * box, h / 2, val
+            val = box_sum(axes(box), order) * h**dim
+            change = abs(val - previous) / abs(val) if val else 0.0
+        val *= scale
+        if not (np.isfinite(val) and val > 0):
+            raise ValueError(
+                f"The density cannot be normalized: its integral is {val}. Check that K and its "
+                "derivatives are finite on the domain of the cgf, also at t=0, or use "
+                "normalize_pdf=False"
+            )
+        if change > 1e-2:
+            warnings.warn(
+                "The normalization of the density may be inaccurate: "
+                + (
+                    f"the last refinement of the grid changed it by {change:.1e}, relatively"
+                    if np.isfinite(change)
+                    else "the dimension is too high to refine the grid"
+                ),
+                RuntimeWarning,
+                stacklevel=2,
+            )
         return val
 
     def _second_order_correction(self, t):

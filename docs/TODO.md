@@ -1436,12 +1436,19 @@ number without a warning come first.
 - **Resolved:** the window is a thousandth of the standard deviation, `u` at `alpha`, on either side (`_window`), for both
   tails. The repro is now within 1e-7. Regression test: `test_cdf_window_scales_with_spread` in `tests/test_marginal.py`.
 
-### [ ] 85. The normalized multivariate pdf is too high under dependence
+### [x] 85. The normalized multivariate pdf is too high under dependence
 
 - **Where:** `spapprox/spa/multivariate.py:1334` (`_integrate_pdf`), with the box of `infer_t_ranges` (`:1569`)
 - **What:** the box cuts off mass, so the normalizing constant is too small. No warning. `normalize_pdf=False` is fine.
 - **Repro (retested):** a bivariate standard normal at its mean, ratio to the exact density: 1.001 at correlation 0.5, 1.126 at
   0.9, 1.347 at 0.95.
+- **Resolved:** `_integrate_pdf` integrates over the argument of the cgf of the uncorrelated variables, in a box that grows until
+  the rest is negligible, on a vectorized grid instead of with `nquad`. The normal is within 1e-6 at any correlation, in 0.1 s
+  instead of 3 s. An empirical cgf (30 points) gives 1.240 in 10 s, where the box gave 1.149 in 45 s. Tests:
+  `tests/test_mvar_pdf_normalization.py`. Found on the way: `cgf + vector` failed in three or more dimensions, as the new
+  cgf had lost its dimension. Not done:
+  - [ ] strong skewness, e.g. a gamma with shape 0.1, converges slowly, above all with `order=2`, where fourth cumulants take
+        0.5 ms per point; there is a `RuntimeWarning` then. Vectorizing `d4K` of `from_univariate` would help
 
 ### [ ] 86. `backend="Wang"` returns NaN, or picks the undefined order
 
