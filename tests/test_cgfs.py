@@ -1340,3 +1340,30 @@ def test_coupon_collector():
     assert np.allclose(approx.cdf(x=x, delta=1, order=2), cdf[x], atol=1e-3)
     sf = approx.cdf(x=x, delta=1, order=2, tail="upper")
     assert np.allclose(sf, 1 - cdf[x], rtol=2e-2)
+
+
+@pytest.mark.parametrize(
+    "transform", [lambda c: c, lambda c: c + 3, lambda c: -2 * c, lambda c: 3 - c / 2]
+)
+def test_dK_inv_beyond_range_of_data_is_immediate(transform):
+    # Newton's method used to take all its 100 steps before it gave up on these points
+    sample = np.random.default_rng(1).exponential(size=20)
+    cgf = transform(univariate_empirical(sample))
+    lower, upper = cgf._dK_limits()
+    calls = []
+    dK = cgf._dK
+    cgf._dK = lambda t: calls.append(1) or dK(t)
+    assert np.isnan(cgf.dK_inv(upper + 1))
+    assert np.all(np.isnan(cgf.dK_inv([lower - 1, upper + 1e-6])))
+    assert not calls
+    # Points inside the range still have their saddle point, also next to one outside
+    x = np.array([lower - 1, lower + 0.1, cgf.dK0, upper - 0.1, upper + 1])
+    t = cgf.dK_inv(x)
+    assert np.array_equal(np.isnan(t), [True, False, False, False, True])
+    assert np.allclose(cgf.dK(t[1:-1]), x[1:-1])
+
+
+def test_dK_inv_range_not_carried_over_to_sums():
+    # The range of a sum is not that of one of its terms
+    cgf = univariate_empirical([0.0, 1.0, 3.0]) + univariate_empirical([0.0, 2.0, 5.0])
+    assert np.isclose(cgf.dK(cgf.dK_inv(7.0)), 7.0)

@@ -1333,8 +1333,12 @@ Accuracy and interface:
       where the paper misprints `λ₃²`. The at-mean Lugannani-Rice formula (17) of Lugannani
       and Rice (1980) also has a closed second term, where `_interpolate_near_zero_poly`
       (`spa/univariate.py:1254`) interpolates.
-- [ ] Bootstrap `cdf` calls of `UnivariateSaddlePointApproxMean` on an empirical cgf take
-      0.2-0.5 s each; a plain implementation of Wang (1990) takes milliseconds.
+- [x] Bootstrap `cdf` calls of `UnivariateSaddlePointApproxMean` on an empirical cgf were
+      noted here as taking 0.2-0.5 s each. Not reproduced: about 5 ms for samples of 10 to
+      1000, also on the commit that added this item. Slow were points outside the range of the
+      data (50 ms, and 1.2 s for a sample of 100,000), where Newton's method took all its 100
+      steps. `univariate_empirical` and `discrete` now give the cgf the range of `K'`
+      (`_dK_range`), and `dK_inv` returns NaN beyond it at once (2 ms and 10 ms).
 
 Docs (all in the docstrings and the README now):
 
@@ -1480,6 +1484,11 @@ number without a warning come first.
 - [ ] The same at the lower end of a Poisson: `cdf(0, delta=1)` of `poisson(1.8)` is 0.1587, exact 0.1653.
 - [ ] The cdf of a compound Poisson sum can fall below its atom: for `compound_poisson(5, exponential())` `cdf(0)` is 0.00674 but
       `cdf(0.01)` is 0.00640, exact 0.00708. The atom could serve as a floor.
+- [ ] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
+      zero leaves part of the atom in the smooth component. `poisson(2)` with `binomial(1, 0.5)` severities: `cdf(0)` is 0.135,
+      exact 0.368. The multivariate version says that severities should have no atom at zero; this docstring does not. Either
+      say so, or thin the count: severities given that they are positive, with the count's cgf taken at `log(q + (1 - q) e^t)`,
+      `q = P(Y = 0)`; for this example that gives the exact 0.368. Retested on 26.12.89.
 - [ ] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
       `expected_shortfall(0.99)` 143.7, exact 26.9. It warns now, but the warning says to distrust a level next to an atom, not
       that the cdf itself is not monotone there. The cdf is 0.9995 at 2 and 0.9435 at 13. Retested.
@@ -1497,6 +1506,18 @@ Accuracy and documentation:
       "was not available to us".
 - [ ] McCullagh, _Tensor methods in statistics_, is of 1987, not 1985 (`spapprox/cgf_base.py:664`, also "methdos") or 1995 (`:2794`).
       `:2788`: "Tression". `spapprox/diff.py:35` writes `T = A T A^T A^T A^T`, four matrices for three indices.
+- [ ] Low priority: the window in which `conditional_cdf` interpolates near the conditional mean (`_conditional_cdf_at`,
+      `_conditional_singular_width`) ignores the skewness; the univariate `_singular_width` divides by `max(1, |rho3|)`. For
+      `gamma(a)` given its sum with `gamma(b)`, the largest difference from the formula in 40 digits is 3.5e-7 for (a, b) =
+      (2, 5), 5e-6 for (0.1, 0.3) and 9e-5 for (0.05, 0.2). The formula's own error is far larger there (item 83). Instead of the cubic
+      through four points one can use the closed-form limit and slope of Yang and Kolassa (2002), (3.1); for a lattice their slope
+      needs an extra term. Both are in `literature_skills`, `skills/yang-near-mean`. Retested on 26.12.89.
+- [ ] `from_bootstrap_outlier` quotes Kuonen's rule, that the plain approximation fails beyond about 3 interquartile ranges. The
+      threshold moves with `n`. Normal scores plus one outlier at 3, 5, 8 and 12 ranges, largest cdf error against 40,000
+      bootstrap means: 0.003, 0.010, 0.030, 0.068 for `n = 10`; 0.002, 0.003, 0.016, 0.035 for `n = 20`; 0.005, 0.008, 0.004, 0.014
+      for `n = 50` (simulation noise is about 0.003). Retested on 26.12.89.
+- [ ] To check: `spapprox/cgfs.py:1822` and `spapprox/spa/mixture.py:105` cite "Kuonen (2000), Section 5.2"; the thesis of 2001, cited
+      elsewhere, is probably meant.
 - [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
       a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
 - [ ] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
@@ -1510,6 +1531,13 @@ Missing features, only if wanted. Searched for in the code, not found:
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
 - [ ] More than two means in `MarginalSaddlePointApprox` (DiCiccio, Martin and Young); a hazard from the scaled density.
+- [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
+      Wilks and related MANOVA statistics (Butler and Wood).
+- [ ] A random loss given default in `from_gaussian_copula` and `from_vasicek` (Huang and Oosterlee).
+- [ ] Bootstrap: strata or case-control weights in `MultivariateEstimatingEquationSaddlePointApprox` (Wang and Carroll); scores built
+      from GMM moment conditions (Sowell); Kaplan-Meier weights (Jeganathan); control variates (Gigli).
+- [ ] Conditional: enumerating a conditional sample space (Kolassa); a probability of a rectangle, and p-values for the largest or
+      smallest of several variables (Butler and Sutton).
 
 ## Tooling / packaging
 
