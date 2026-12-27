@@ -347,7 +347,9 @@ factories, otherwise a difference of `d3K`; it replaced the private `_d4K_centra
 second order; $\hat u$ carries $1/\delta$ for scale invariance); `x` must lie on the lattice.
 `correction=1` is Butler's `P1` (4.15)-(4.16): numerator saddlepoint at $x_i+\delta$,
 $\tilde u_1=(1-e^{-\hat\tau_i\delta})\sigma/\delta$; Skovgaard backend, one variable of interest.
-Plan: `docs/conditional_cdf_plan.md`.
+`backend="BN"` (Barndorff-Nielsen) stays in
+[0, 1]; the other backends fall back on it where they leave it, with a `RuntimeWarning`
+(`_warn_impossible`), several variables of interest are clipped. Plan: `docs/conditional_cdf_plan.md`.
 
 `ppf(q, loc=None, scale=None, backend=None)` on `MultivariateSaddlePointApprox` is the
 equicoordinate quantile: the point `loc + c * scale` with joint `cdf = q` (as R's
