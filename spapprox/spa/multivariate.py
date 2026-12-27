@@ -445,6 +445,17 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         exact if the cgf supplies it, as all multivariate factories do, otherwise a finite
         difference of ``d3K``.
 
+        With ``backend="BN"`` the form of Barndorff-Nielsen is used,
+
+        .. math::
+            P(X_i\leq x\mid X_J=x_J) \approx
+            \Phi\left(\hat w + \frac{1}{\hat w}\log\frac{\hat u}{\hat w}\right),
+
+        which differs little from Skovgaard's formula where that is accurate, but cannot leave
+        :math:`[0,1]`. The others can, if the variables are very skewed or the conditional
+        distribution is far from unimodal. Such values are replaced by those of ``"BN"``, with a
+        ``RuntimeWarning``: they are probabilities then, but no formula is reliable there.
+
         For several variables of interest, ``i=[a, b, ...]``, the lower orthant probability
         :math:`P(X_I\leq x_I\mid X_J=x_J)` is approximated following Kolassa and Li (2010),
         Section 4, see :class:`_ConditionalProfile`, :class:`_ConditionalMultivariateApprox`
@@ -508,8 +519,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             variables of interest. Default: with a dict ``given``, all variables that are
             not given; otherwise the first.
         backend : str, optional
-            ``"Skovgaard"`` (default, first order) or ``"Kolassa"`` (second order). For two
-            or more variables of interest, only ``"KL"`` is available, which is the default.
+            ``"Skovgaard"`` (default, first order), ``"BN"`` (first order, always a
+            probability) or ``"Kolassa"`` (second order). For two or more variables of interest,
+            only ``"KL"`` is available, which is the default.
         delta : float, optional
             Span of the lattice of :math:`X_i`, for a discrete variable of interest. Default
             is ``None``: continuous. Then ``x`` must lie on the lattice, and the second
@@ -528,7 +540,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             1-P(X_i\geq x+\delta)` is approximated with the numerator saddle point at
             :math:`x+\delta`, without offset, and
             :math:`\hat u=(1-e^{-\hat\tau_i\delta})\hat\sigma/\delta`. Only for one
-            variable of interest and ``backend="Skovgaard"``.
+            variable of interest, and not for ``backend="Kolassa"``.
 
         References
         ----------
@@ -563,10 +575,10 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             )
         correction = _check_correction(correction, delta)
         backend = "Skovgaard" if backend is None else backend
-        if backend not in ("Skovgaard", "Kolassa"):
-            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard' or 'Kolassa'")
+        if backend not in ("Skovgaard", "BN", "Kolassa"):
+            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard', 'BN' or 'Kolassa'")
         if backend == "Kolassa" and correction == 1:
-            raise NotImplementedError("correction=1 requires backend='Skovgaard'")
+            raise NotImplementedError("correction=1 requires backend='Skovgaard' or 'BN'")
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         wrapper = PandasWrapper(x)
@@ -578,9 +590,28 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 )
                 for xi, xJ in zip(x.ravel(), given)
             ]
-        ).reshape(x.shape)
-        y = np.where(np.isnan(y), fillna, y)
+        )
+        outside = (y < 0) | (y > 1)
+        self._warn_impossible(y)
+        for k in np.flatnonzero(outside):
+            bn = self._conditional_cdf_at(
+                x.ravel()[k], given[k], i, J, "BN", delta, correction=correction, **solver_kwargs
+            )
+            y[k] = np.clip(y[k] if np.isnan(bn) else bn, 0, 1)
+        y = np.where(np.isnan(y), fillna, y).reshape(x.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    @staticmethod
+    def _warn_impossible(y, atol=1e-6):
+        """Warn if values of a conditional cdf are outside [0, 1] by more than ``atol``."""
+        if np.any((y < -atol) | (y > 1 + atol)):
+            warnings.warn(
+                "The approximation of the conditional cdf leaves [0, 1] at some points, e.g., "
+                f"{y[np.nanargmax(np.abs(y - 0.5))]:.4g}. A probability is returned there, but "
+                "it is not reliable, nor are values close by",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
     def _conditional_cdf_vector(
         self, x, given, i, backend=None, delta=None, fillna=np.nan, correction=None, **solver_kwargs
@@ -624,6 +655,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 for xI, xJ in zip(xs, given)
             ]
         )
+        self._warn_impossible(y)
+        y = np.clip(y, 0, 1)
         y = np.where(np.isnan(y), fillna, y)
         return y[0].tolist() if x.ndim == 1 else y
 
@@ -678,16 +711,24 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             else:
                 u = 2 * np.sinh(tau_i * delta / 2) / delta * sigma
             with np.errstate(divide="ignore", invalid="ignore"):
+                if backend == "BN":
+                    return sps.norm.cdf(w + np.log(u / w) / w)
                 return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
 
         # Interpolate near the singular point x_i = K_i'(tau_0), where tau_hat_i = 0
         center = float(self.cgf.dK(tau0)[i])
         H0 = np.asarray(self.cgf.d2K(tau0))
         h = self._conditional_singular_width / np.sqrt(np.linalg.inv(H0)[i, i])
-        if abs(xi - center) < h:
-            nodes = center + h * np.array([-4.0, -2.0, 2.0, 4.0])
-            coef = np.polyfit(nodes - center, [point(v) for v in nodes], deg=3)
-            return np.polyval(coef, xi - center)
+        for _ in range(30):
+            if not abs(xi - center) < h:
+                break
+            offsets = h * np.array([-4.0, -2.0, 2.0, 4.0])
+            values = [point(center + v) for v in offsets]
+            if np.isfinite(values).all():
+                return np.polyval(np.polyfit(offsets, values, deg=3), xi - center)
+            # A node is outside the support, which can be narrow compared with the standard
+            # deviation of a very skewed variable
+            h /= 2
         return point(xi)
 
     def conditional_pdf(
@@ -876,13 +917,13 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if isinstance(i, (list, tuple, np.ndarray)):
             raise ValueError("conditional_ppf needs a single variable of interest")
         backend = "Skovgaard" if backend is None else backend
-        if backend not in ("Skovgaard", "Kolassa"):
-            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard' or 'Kolassa'")
+        if backend not in ("Skovgaard", "BN", "Kolassa"):
+            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard', 'BN' or 'Kolassa'")
         correction = _check_correction(correction, delta)
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         if backend == "Kolassa" and correction == 1:
-            raise NotImplementedError("correction=1 requires backend='Skovgaard'")
+            raise NotImplementedError("correction=1 requires backend='Skovgaard' or 'BN'")
         wrapper = PandasWrapper(q)
         q = np.asarray(q, dtype=float)
         given = np.asarray(given, dtype=float)

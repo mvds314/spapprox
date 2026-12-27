@@ -1415,7 +1415,7 @@ From the papers turned into skills after the first eleven. Every item marked "re
 26.12.87; the notes that no longer hold were dropped. Line numbers are those of 26.12.87. Bugs that give a wrong
 number without a warning come first.
 
-### [ ] 83. `conditional_cdf` leaves [0, 1]
+### [x] 83. `conditional_cdf` leaves [0, 1]
 
 - **Where:** `spapprox/spa/multivariate.py:666`, `return point(xi)`
 - **What:** Skovgaard's formula is returned as it is; it can exceed 1 or be negative. No warning. The cause is the
@@ -1425,6 +1425,11 @@ number without a warning come first.
 - **Very skewed variables:** one of two `gamma(0.005)` given that the sum is 0.01: 1.149 at 0.002 (exact 0.497), NaN at 0.005
   (exact 0.5) and -0.149 at 0.008 (exact 0.503).
 - **Fix:** at least a warning; perhaps the bounds of the univariate `_bound_cdf`, or a `"BN"` backend, `Phi(r*)`.
+- **Resolved:** `backend="BN"` in `conditional_cdf` and `conditional_ppf`. The other backends return its value where they leave
+  [0, 1], with a `RuntimeWarning`; for several variables of interest the value is clipped. The NaN is gone too: the window of
+  the interpolation shrinks until it lies inside the support. The replacement is a probability, not an accurate one: 0.997 for
+  the multinomial at 200, 0.938 for the gammas at 0.002. Tests: `tests/test_conditional_bounds.py`.
+  - [ ] `conditional_ppf` still inverts the formulas as they are, without a warning where they leave [0, 1]
 
 ### [x] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
 
