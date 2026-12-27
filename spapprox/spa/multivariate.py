@@ -10,6 +10,7 @@ from scipy.integrate import nquad, quad
 from scipy.interpolate import RegularGridInterpolator
 
 from ..cgfs import MultivariateCumulantGeneratingFunction
+from ..diff import transform_rank3_tensor
 from ..domain import Domain
 from ..kl import _kl_cdf as _kl_cdf_general
 from ..kl import _order_reliability
@@ -339,9 +340,11 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if J is not None:
             H, T3, T4 = H[np.ix_(J, J)], T3[np.ix_(J, J, J)], T4[np.ix_(J, J, J, J)]
         Hi = np.linalg.inv(H)
-        rho4 = np.einsum("ijkl,ij,kl->", T4, Hi, Hi)
-        rho13 = np.einsum("ijk,lmn,ij,kl,mn->", T3, T3, Hi, Hi, Hi)
-        rho23 = np.einsum("ijk,lmn,il,jm,kn->", T3, T3, Hi, Hi, Hi)
+        # In steps: a single sum over all indices takes O(d^6) operations
+        rho4 = np.sum(np.tensordot(T4, Hi, axes=2) * Hi)
+        a = np.tensordot(Hi, T3, axes=2)
+        rho13 = a @ Hi @ a
+        rho23 = np.sum(transform_rank3_tensor(T3, Hi) * T3)
         return rho4, rho13, rho23
 
     def _conditional_density_correction(self, tau, J, tau0):

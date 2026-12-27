@@ -13,6 +13,7 @@ from spapprox.diff import (
     _has_findiff,
     block_diag_3d,
     transform_rank3_tensor,
+    transform_rank4_tensor,
 )
 
 
@@ -720,6 +721,18 @@ def test_transform_rank3_tensor_does_not_mutate_input():
     assert np.array_equal(T, np.ones((2, 2, 2)))
     assert res is not T
     assert np.allclose(res, np.einsum("i,j,k->ijk", *[np.array([0.5, 2.0])] * 3))
+
+
+def test_transform_rank4_tensor_axis_order():
+    # Compare with the defining sum, using a non-symmetric tensor and distinct matrices
+    rng = np.random.default_rng(0)
+    T = rng.normal(size=(2, 3, 4, 2))
+    A = [rng.normal(size=(5, 2)), rng.normal(size=(6, 3)), rng.normal(size=4)]
+    A.append(rng.normal(size=(3, 2)))
+    full = [A[0], A[1], np.diag(A[2]), A[3]]
+    assert np.allclose(
+        transform_rank4_tensor(T, *A), np.einsum("im,jn,ko,lp,mnop->ijkl", *full, T)
+    )
 
 
 def test_transform_rank3_tensor_axis_order():
