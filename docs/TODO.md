@@ -1321,10 +1321,20 @@ digits. Bugs are items 65-70 above; the rest is below. Each skill's
 
 Accuracy and interface:
 
-- [ ] The marginal `cdf` methods (`spa/bootstrap.py:1396`, `spa/ratio.py:758`) are lower tail
+- [x] The marginal `cdf` methods (`spa/bootstrap.py:1396`, `spa/ratio.py:758`) are lower tail
       only, so an upper-tail p-value is `1 - cdf` and loses relative accuracy below about
       1e-12, against a relative-error theorem (Jing et al. 1994). Add `tail="upper"`, or an
-      r\* backend.
+      r\* backend. Done: `tail="upper"` in `marginal_cdf`, the `cdf` of the studentized classes
+      and `MarginalSaddlePointApprox.cdf`, all backends. The integrating backends integrate the
+      density from the point outwards; for Student's t, `backend="integrate"` is within 1e-8 at
+      1e-40. `tests/test_marginal_upper_tail.py`. Not done:
+  - [ ] the lower tail of `backend="laplace"` and `"integrate"` still ends with the grid, at
+        about 1e-10: for a small lower tail, negate the data or use `backend="temme"`
+  - [ ] `marginal_ppf` and the `ppf` of these classes have no `tail`
+- [x] After a large jump in `y_1`, `MarginalSaddlePointApprox._path` could end in the mirror
+      image of the solution (`y_2 < 0` for Student's t) and keep it as a start for later points,
+      so that `backend="integrate"` returned NaN there. Steps that `g_inv(g(y))` does not map
+      back are now refused.
 - [x] Lattice `tail="upper"` means `P(X > x)` in the univariate class (`spa/univariate.py:490`)
       but the orthant `P(X >= x)` in the multivariate class, so `P(S >= s)` needs `x=s-1` in
       one and `x=s` in the other. Documented in the univariate `cdf`.

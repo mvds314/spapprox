@@ -235,7 +235,9 @@ For a vector `τ`, e.g. the coefficients of a regression,
 joint density. Its marginals come from a tabulated grid (`fit_pdf`, `marginal_cdf`,
 `marginal_ppf`), or, much faster, by integrating out the other components with Laplace's
 method (`backend="laplace"`), Temme's tail approximation (`backend="temme"`) or adaptive
-numerical integration (`backend="integrate"`).
+numerical integration (`backend="integrate"`). `marginal_cdf(..., tail="upper")` gives small
+upper-tail p-values directly, without the rounding error of one minus the cdf; so do the `cdf`
+of the studentized classes below and of `MarginalSaddlePointApprox`.
 
 `StudentizedMeanSaddlePointApprox(x)` builds on this for the bootstrap distribution of the
 studentized mean (Daniels and Young, 1991), and gives the bootstrap-t confidence interval for

@@ -556,6 +556,12 @@ $$f(\tau) \approx \Big|\det \textstyle\sum_i K_W'(a_i)\,\partial\psi_i/\partial\
 - Checks (tested): `p=1` equals the scalar class's unnormalized pdf; the vector mean under
   Poisson weights given $n$ equals the multivariate empirical-mean density (the cut).
 
+- `marginal_cdf(j, x, tail="upper")` (also `cdf(z, tail="upper")` of the studentized classes) is
+  `P(> x)` without the cancellation of `1 - cdf`. `"laplace"` and `"integrate"` integrate a spline
+  of the log density from `x` on (`_marginal_tail`), over the marginal grid continued to the right
+  as far as `x` needs (`_upper_nodes`, cached). The lower tail still ends with the grid, at about
+  1e-10. Tests: `tests/test_marginal_upper_tail.py`.
+
 **Marginals without the grid** (`docs/studentized_bootstrap_plan.md`). `_terms(tau)` splits the
 density into `|det J| exp(logP - E)`: the exponent `E >= 0` (zero at `tau_hat`), the log
 prefactor, the tilted Jacobian, and the analytic gradient `grad E = -J^T s_S` (envelope
@@ -699,13 +705,14 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
 (1991), Broda and Paolella (2011) (32.29)-(32.30): marginal pdf/cdf/ppf of `Y_1` where
 `X = g(Y)` has a bivariate cgf. Per `y_1` solves `(t_1, t_2, y_2)` from `K'(t) = g(y)`,
 `t' dg/dy_2 = 0` (`_solve`, damped Newton, fails fast) by continuation from `alpha`
-(`g_inv(K'(0))_1`, `t = 0`), halving failed steps; solved points cached (`_solved_y`). cdf
+(`g_inv(K'(0))_1`, `t = 0`), halving steps that fail or leave the branch where `g_inv(g(y)) == y`; solved points cached (`_solved_y`). cdf
 interpolated across `alpha` (within `1e-3 (1 + |alpha|)`). `pdf(normalize_pdf=True)` divides by
 the masses of doubling panels from `alpha` outwards (`_outward_masses`, halving towards a finite end where the density vanishes, split where
 Laplace and the integral take turns, `regime`; power tails
 extrapolated; cached per backend in `_masses_cache`). `backend="integrate"` (`pdf`, `cdf`,
 `ppf`) integrates the joint density over `y_2`, batched over all points (`_integrate_joint`);
-`g_inv(g(y)) == y` marks the valid `y_2`. The default `"laplace"` falls back on it, with a
+`g_inv(g(y)) == y` marks the valid `y_2`. `cdf(tail="upper")` is direct: Temme's formula with
+the signs turned, or the integral from `y_1` outwards (`_integrated_upper`). The default `"laplace"` falls back on it, with a
 `RuntimeWarning`, where the solution is a trough in `y_2`, or where `_second_peak` finds another
 peak at least `exp(-5)` as high on a grid of plausible `y_2` (`_scan`). Student t exact after normalizing; nct 0.2% / 7e-4.
 `tests/test_marginal.py`, `examples/example_noncentral_t.py`.
