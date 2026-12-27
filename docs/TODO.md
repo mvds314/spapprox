@@ -1426,13 +1426,15 @@ number without a warning come first.
   (exact 0.5) and -0.149 at 0.008 (exact 0.503).
 - **Fix:** at least a warning; perhaps the bounds of the univariate `_bound_cdf`, or a `"BN"` backend, `Phi(r*)`.
 
-### [ ] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
+### [x] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
 
 - **Where:** `spapprox/spa/ratio.py:1354`, `h = 1e-3 * (1 + abs(self.alpha))`
 - **What:** with a mean far from zero or a small spread the window covers much of the distribution. No warning.
 - **Repro (retested):** `multivariate_norm([200, 0], cov=diag(0.01, 1))` with `g` and `g_inv` the identity: at 1.55 standard
   deviations below the mean 0.132, exact 0.061; at 0.5 below 0.381, exact 0.309.
 - **Fix:** scale `h` with the standard deviation of the statistic.
+- **Resolved:** the window is a thousandth of the standard deviation, `u` at `alpha`, on either side (`_window`), for both
+  tails. The repro is now within 1e-7. Regression test: `test_cdf_window_scales_with_spread` in `tests/test_marginal.py`.
 
 ### [ ] 85. The normalized multivariate pdf is too high under dependence
 

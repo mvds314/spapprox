@@ -706,7 +706,7 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
 `X = g(Y)` has a bivariate cgf. Per `y_1` solves `(t_1, t_2, y_2)` from `K'(t) = g(y)`,
 `t' dg/dy_2 = 0` (`_solve`, damped Newton, fails fast) by continuation from `alpha`
 (`g_inv(K'(0))_1`, `t = 0`), halving steps that fail or leave the branch where `g_inv(g(y)) == y`; solved points cached (`_solved_y`). cdf
-interpolated across `alpha` (within `1e-3 (1 + |alpha|)`). `pdf(normalize_pdf=True)` divides by
+interpolated across `alpha` (within a thousandth of the standard deviation, `_window`). `pdf(normalize_pdf=True)` divides by
 the masses of doubling panels from `alpha` outwards (`_outward_masses`, halving towards a finite end where the density vanishes, split where
 Laplace and the integral take turns, `regime`; power tails
 extrapolated; cached per backend in `_masses_cache`). `backend="integrate"` (`pdf`, `cdf`,
