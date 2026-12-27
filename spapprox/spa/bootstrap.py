@@ -1295,18 +1295,89 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             cache[j, backend] = (ax, f, float(total), lambda t: (spline(t) - lower) / total)
         return cache[j, backend]
 
-    def _laplace_temme_cdf(self, j, tau_j):
-        """Temme's approximation of the cdf of :math:`\\tau_j` at a scalar."""
+    def _upper_nodes(self, j, tau_j, backend, rtol=1e-10, max_steps=400):
+        r"""
+        The points of :meth:`_marginal_grid` and the logarithm of the density there, continued
+        to the right until the density falls below ``rtol`` times its value at the first point
+        beyond ``tau_j``. Where the density or the ``bracket`` ends, the last steps are halved
+        towards that end.
+        """
+        ax, f, _, _ = self._marginal_grid(j, backend)
+        cache = self.__dict__.setdefault("_upper_nodes_cache", {})
+        if (j, backend) not in cache:
+            cache[j, backend] = (list(ax), list(np.log(f)), [0])
+        pts, logf, halvings = cache[j, backend]
+        fun = self._integrated_at if backend == "integrate" else self._laplace_density_at
+        hi = np.inf if self.bracket is None else self.bracket[j][1]
+        center, h = self.tau_hat[j], 0.25 * self._tau_scale[j]
+        for _ in range(max_steps):
+            i = np.searchsorted(pts, tau_j)
+            if i < len(pts) and logf[-1] < logf[i] + np.log(rtol):
+                break
+            t = pts[-1] + max(h, 0.05 * abs(pts[-1] - center)) / 2 ** halvings[0]
+            if halvings[0] > 12:
+                break
+            f = fun(j, t) if t < hi else 0.0
+            if np.isfinite(f) and f > 0:
+                pts.append(t)
+                logf.append(np.log(f))
+            else:
+                halvings[0] += 1
+        return np.array(pts), np.array(logf)
+
+    def _laplace_density_at(self, j, tau_j):
+        """Unnormalized Laplace marginal density at a scalar."""
+        return self._laplace_at(j, tau_j)[0]
+
+    def _marginal_tail(self, j, tau_j, backend, tail="lower"):
+        r"""
+        The normalized cdf of :meth:`_marginal_grid` at the array ``tau_j``, or the upper tail.
+
+        Right of the observed estimate, the upper tail is not the complement but the integral
+        of the density from ``tau_j`` on, over the points of :meth:`_upper_nodes`: between them
+        the logarithm of the density is a cubic spline, as the density itself can fall by
+        orders of magnitude from one point to the next. So small tails keep their relative
+        accuracy, also beyond the end of the grid.
+        """
+        ax, _, total, F = self._marginal_grid(j, backend)
+        t = np.asarray(tau_j, dtype=float)
+        y = np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
+        if tail == "lower":
+            return y
+        y = np.array(1 - y)
+        right = np.isfinite(t) & (t > self.tau_hat[j])
+        if right.any():
+            v = t[right]
+            pts, logf = self._upper_nodes(j, v.max(), backend)
+            spline = CubicSpline(pts, logf)
+            nodes, weights = np.polynomial.legendre.leggauss(20)
+
+            def integral(a, b):
+                half = (b - a) / 2
+                x = a[:, None] + half[:, None] * (1 + nodes)
+                return half * (np.exp(spline(x)) @ weights)
+
+            # From the right, so that the small masses are added first
+            above = np.append(np.cumsum(integral(pts[:-1], pts[1:])[::-1])[::-1], 0.0)
+            v = np.minimum(v, pts[-1])
+            i = np.searchsorted(pts, v)
+            y[right] = np.minimum((integral(v, pts[i]) + above[i]) / total, 1.0)
+        return y
+
+    def _laplace_temme_cdf(self, j, tau_j, tail="lower"):
+        """Temme's approximation of the cdf of :math:`\\tau_j`, or of its upper tail, at a
+        scalar."""
         center, scale = self.tau_hat[j], self._tau_scale[j]
         if abs(tau_j - center) < 1e-2 * scale:
             # w and u vanish at the observed estimate: interpolate linearly across it
             a, b = center - 1e-2 * scale, center + 1e-2 * scale
-            Fa, Fb = self._laplace_temme_cdf(j, a), self._laplace_temme_cdf(j, b)
+            Fa, Fb = self._laplace_temme_cdf(j, a, tail), self._laplace_temme_cdf(j, b, tail)
             return Fa + (Fb - Fa) * (tau_j - a) / (b - a)
         _, w, u = self._laplace_at(j, tau_j)
         if not np.isfinite(u) or u == 0:
             return np.nan
-        return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
+        sign = 1 if tail == "lower" else -1
+        return sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - 1 / u)
 
     @staticmethod
     def _check_backend(backend, allowed):
@@ -1433,9 +1504,10 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             y = y / self._marginal_grid(j, backend)[2]
         return float(y) if y.ndim == 0 else y
 
-    def marginal_cdf(self, j, tau_j, backend="grid"):
+    def marginal_cdf(self, j, tau_j, backend="grid", tail="lower"):
         r"""
-        Cumulative distribution function of the component :math:`\hat\tau_j`.
+        Cumulative distribution function of the component :math:`\hat\tau_j`, or its upper
+        tail.
 
         Parameters
         ----------
@@ -1449,26 +1521,38 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             :meth:`marginal_pdf` by the same backend, with a cubic spline on the grid of
             :meth:`_marginal_grid`. ``"temme"`` is Temme's approximation, which needs no grid;
             see the notes of the class.
+        tail : {"lower", "upper"}, optional
+            ``"lower"`` (default) for :math:`P(\hat\tau_j\le\tau_j)`, ``"upper"`` for
+            :math:`P(\hat\tau_j>\tau_j)`, computed directly: ``1 - marginal_cdf`` loses all
+            digits once the tail is of the order of the rounding error, about ``1e-16``.
+            ``"laplace"`` and ``"integrate"`` continue their grid as far as the tail needs.
+            Beyond the ``bracket`` all but ``"temme"``, which does not use it, are zero.
 
         Returns
         -------
         float or array_like
         """
         self._check_backend(backend, ("grid", "laplace", "integrate", "temme"))
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         if backend == "grid":
             ax, f = self._marginal(j)
+            if tail == "upper":
+                masses = (f[1:] + f[:-1]) / 2 * np.diff(ax)
+                F = np.append(np.cumsum(masses[::-1])[::-1], 0.0)
+                return np.interp(tau_j, ax, F / F[0], left=1.0, right=0.0)
             F = np.concatenate([[0.0], np.cumsum((f[1:] + f[:-1]) / 2 * np.diff(ax))])
             return np.interp(tau_j, ax, F / F[-1], left=0.0, right=1.0)
         j = self._component(j)
         t = np.asarray(tau_j, dtype=float)
         if backend != "temme":
-            ax, _, _, F = self._marginal_grid(j, backend)
-            y = np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
+            y = self._marginal_tail(j, t, backend, tail)
         else:
-            y = np.array([self._laplace_temme_cdf(j, float(v)) for v in t.ravel()])
+            y = np.array([self._laplace_temme_cdf(j, float(v), tail) for v in t.ravel()])
             y = y.reshape(t.shape)
             # Outside the support of the approximation
-            y = np.where(np.isnan(y), (t > self.tau_hat[j]).astype(float), y)
+            above = t > self.tau_hat[j]
+            y = np.where(np.isnan(y), (above if tail == "lower" else ~above).astype(float), y)
         return float(y) if y.ndim == 0 else y
 
     def marginal_ppf(self, j, q, backend="grid"):
@@ -1699,9 +1783,9 @@ class _StudentizedSaddlePointApprox:
         y = np.maximum(y, 0.0)
         return float(y) if np.ndim(y) == 0 else y
 
-    def cdf(self, z, backend=None):
+    def cdf(self, z, backend=None, tail="lower"):
         r"""
-        Cumulative distribution function of :math:`Z^*`.
+        Cumulative distribution function of :math:`Z^*`, or its upper tail.
 
         Parameters
         ----------
@@ -1709,17 +1793,21 @@ class _StudentizedSaddlePointApprox:
         backend : {"temme", "laplace", "integrate"}, optional
             See :meth:`MultivariateEstimatingEquationSaddlePointApprox.marginal_cdf`. The
             default depends on the class; with ``outlier`` it is ``"integrate"``, the only one.
+        tail : {"lower", "upper"}, optional
+            ``"lower"`` (default) for :math:`P(Z^*\le z)`, ``"upper"`` for :math:`P(Z^*>z)`,
+            computed directly, so that a small p-value keeps its relative accuracy.
         """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         if self._parts is None:
             backend = self._cdf_backend if backend is None else backend
             self.approx._check_backend(backend, self._backends)
-            return self.approx.marginal_cdf(0, z, backend=backend)
+            return self.approx.marginal_cdf(0, z, backend=backend, tail=tail)
         self._check_parts_backend(backend)
         t = np.asarray(z, dtype=float)
         y = 0.0
         for part, w in self._parts:
-            ax, _, _, F = part._marginal_grid(0, "integrate")
-            y = y + w * np.clip(F(np.clip(t, ax[0], ax[-1])), 0.0, 1.0)
+            y = y + w * part._marginal_tail(0, t, "integrate", tail)
         y = np.clip(y, 0.0, 1.0)
         return float(y) if np.ndim(y) == 0 else y
 

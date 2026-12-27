@@ -884,6 +884,13 @@ class MarginalSaddlePointApprox:
                 z, r, b = z_new, r_new, b_new
         return None
 
+    def _invertible(self, y):
+        """Whether ``g_inv(g(y))`` is ``y``. If not, a large step has ended in a solution outside
+        the range on which ``g`` is a bijection, e.g., with a negative standard deviation."""
+        with np.errstate(all="ignore"):
+            back = np.asarray(self.g_inv(self.g(y)), dtype=float)
+        return not np.any(np.abs(back - y) > 1e-4 * np.abs(y) + 1e-8 * np.array([1.0, abs(y[1])]))
+
     def _path(self, y1, max_failures=200):
         """Saddle points at the 1-d ``y1``, by continuation from alpha outwards; NaN rows where
         the continuation fails, and beyond the point where ``max_failures`` steps have failed."""
@@ -912,7 +919,8 @@ class MarginalSaddlePointApprox:
                     for _ in range(40):
                         znew = self._solve(prev_y + step, z)
                         if znew is not None and np.isfinite(znew).all():
-                            break
+                            if self._invertible(np.array([prev_y + step, znew[2]])):
+                                break
                         failures += 1
                         if failures >= max_failures or prev_y + step / 2 == prev_y:
                             ok = False
@@ -1311,8 +1319,40 @@ class MarginalSaddlePointApprox:
                 )
         return self._masses_cache[backend]
 
-    def _integrated_cdf(self, y1):
-        """The cdf at the 1-d ``y1``: the normalized integral of the integrated density."""
+    def _integrated_upper(self, y):
+        r"""
+        The integral of the integrated density from the scalar ``y`` to the end of the support.
+        The panels start at ``y`` and the density is taken relative to its value there, so that
+        a small tail keeps its relative accuracy.
+        """
+        if y >= self.support[1]:
+            return 0.0
+        top = self._integrated(np.array([y]))[0]
+        if not top > 0:
+            return top
+        # Start with twice the distance over which the density falls by a factor e, which is far
+        # from the standard deviation in a tail
+        step = 1e-2 * min(y - self.alpha, self.support[1] - y)
+        with np.errstate(divide="ignore"):
+            decay = np.log(top / self._integrated(np.array([y + step]))[0])
+        scale = float(self._terms(np.array([self.alpha]), check=False)[1][0])
+        if decay > 0:
+            width = 2 * step / decay if np.isfinite(decay) else step
+            scale = min(width, max(scale, y - self.alpha))
+        _, masses = _outward_masses(
+            lambda v: self._integrated(v) / top, y, scale, (y, self.support[1]), rtol=1e-7
+        )
+        return top * np.sum(masses)
+
+    def _integrated_cdf(self, y1, tail="lower"):
+        """The cdf at the 1-d ``y1``, or the upper tail: the normalized integral of the
+        integrated density. Right of ``alpha`` the upper tail is integrated directly."""
+        if tail == "upper":
+            out = 1 - self._integrated_cdf(np.minimum(y1, self.alpha))
+            total = np.sum(self._masses("integrate")[1])
+            for i in np.flatnonzero(y1 > self.alpha):
+                out[i] = self._integrated_upper(y1[i]) / total
+            return out
         edges, masses = self._masses("integrate")
         below = np.r_[0.0, np.cumsum(masses)]
         out = np.full(y1.size, np.nan)
@@ -1328,10 +1368,11 @@ class MarginalSaddlePointApprox:
             out[i] = (below[j] + part) / below[-1]
         return out
 
-    def cdf(self, y1, fillna=np.nan, backend="laplace"):
+    def cdf(self, y1, fillna=np.nan, backend="laplace", tail="lower"):
         r"""
         The marginal distribution function
-        :math:`\hat F(y_1)=\Phi(w)+\phi(w)(1/w-d/u)`, see the class. Within a small distance
+        :math:`\hat F(y_1)=\Phi(w)+\phi(w)(1/w-d/u)`, see the class, or the upper tail
+        :math:`1-\hat F(y_1)=\Phi(-w)-\phi(w)(1/w-d/u)`. Within a small distance
         of :math:`\alpha` it is interpolated linearly across the removable singularity.
 
         Parameters
@@ -1343,12 +1384,18 @@ class MarginalSaddlePointApprox:
         backend : str, optional
             ``"laplace"`` (default), the formula above, or ``"integrate"``, the integral of the
             normalized density of ``pdf(backend="integrate")`` up to :math:`y_1`.
+        tail : {"lower", "upper"}, optional
+            ``"lower"`` (default) for :math:`P(Y_1\le y_1)`, ``"upper"`` for
+            :math:`P(Y_1>y_1)`, computed directly: ``1 - cdf`` loses all digits once the tail
+            is of the order of the rounding error, about ``1e-16``.
         """
         self._check_backend(backend)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         wrapper = PandasWrapper(y1)
         y = np.atleast_1d(np.asarray(y1, dtype=float)).reshape(-1)
         if backend == "integrate":
-            F = self._integrated_cdf(y)
+            F = self._integrated_cdf(y, tail)
             F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
             return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
         h = 1e-3 * (1 + abs(self.alpha))
@@ -1356,13 +1403,14 @@ class MarginalSaddlePointApprox:
         pts = np.r_[np.where(near, self.alpha + h, y), self.alpha - h, self.alpha + h]
         w, u, d, trough = self._terms(pts)
         with np.errstate(divide="ignore", invalid="ignore"):
-            F = sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - d / u)
+            sign = 1 if tail == "lower" else -1
+            F = sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - d / u)
         lo, hi = F[-2], F[-1]
         F, trough = F[:-2], trough[:-2]
         F[near] = lo + (hi - lo) * (y[near] - (self.alpha - h)) / (2 * h)
         if trough.any():
             self._warn_trough()
-            F[trough] = self._integrated_cdf(y[trough])
+            F[trough] = self._integrated_cdf(y[trough], tail)
         F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
         return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
 
