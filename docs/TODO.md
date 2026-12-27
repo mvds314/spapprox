@@ -1395,6 +1395,117 @@ Corrections to make in the `literature_skills` repository (not in spapprox):
       those fits; no source prints it. Keep 224 for Butler's Table 12.7, which is consistent
       with it.
 
+## Findings from the literature check, second part (2026-12-27)
+
+From the papers turned into skills after the first eleven. Every item marked "retested" was run on
+26.12.87; the notes that no longer hold were dropped. Line numbers are those of 26.12.87. Bugs that give a wrong
+number without a warning come first.
+
+### [ ] 83. `conditional_cdf` leaves [0, 1]
+
+- **Where:** `spapprox/spa/multivariate.py:666`, `return point(xi)`
+- **What:** Skovgaard's formula is returned as it is; it can exceed 1 or be negative. No warning. The cause is the
+  formula, not the code.
+- **Repro (retested):** 30 cells, multinomial with total 60, `Z` the sum of the squared counts, as independent Poisson
+  counts given their total, `delta=2`: `P(Z <= 200)` is 1.045 (200,000 simulations: 0.926), `P(Z <= 220)` 1.008 (0.991).
+- **Fix:** at least a warning; perhaps the bounds of the univariate `_bound_cdf`, or a `"BN"` backend, `Phi(r*)`.
+
+### [ ] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
+
+- **Where:** `spapprox/spa/ratio.py:1354`, `h = 1e-3 * (1 + abs(self.alpha))`
+- **What:** with a mean far from zero or a small spread the window covers much of the distribution. No warning.
+- **Repro (retested):** `multivariate_norm([200, 0], cov=diag(0.01, 1))` with `g` and `g_inv` the identity: at 1.55 standard
+  deviations below the mean 0.132, exact 0.061; at 0.5 below 0.381, exact 0.309.
+- **Fix:** scale `h` with the standard deviation of the statistic.
+
+### [ ] 85. The normalized multivariate pdf is too high under dependence
+
+- **Where:** `spapprox/spa/multivariate.py:1334` (`_integrate_pdf`), with the box of `infer_t_ranges` (`:1569`)
+- **What:** the box cuts off mass, so the normalizing constant is too small. No warning. `normalize_pdf=False` is fine.
+- **Repro (retested):** a bivariate standard normal at its mean, ratio to the exact density: 1.001 at correlation 0.5, 1.126 at
+  0.9, 1.347 at 0.95.
+
+### [ ] 86. `backend="Wang"` returns NaN, or picks the undefined order
+
+- **Where:** `spapprox/spa/multivariate.py:2761`
+- **What:** the order of integration is chosen by comparing two `w_0`. If one is NaN the comparison is false and order 0 is
+  taken, also if that is the undefined one. The result depends on the order of the variables.
+- **Repro (retested):** with `Y0 ~ gamma(6)`, `X1` Poisson with mean `Y0` and `X2 = Y0 + gamma(3)`, `P(X1 <= 12, X2 <= 8)` is 0.304 with
+  `delta=[1, 0]`, NaN with the variables swapped; exact 0.4065. `"KL"` is right there.
+
+### [ ] 87. The multivariate pdf can be wrong at the edge of the support
+
+- **Where:** `spapprox/spa/multivariate.py`, `MultivariateSaddlePointApprox.pdf`
+- **What:** finite and far off where the saddle point runs off to infinity in one direction. No warning.
+- **Repro (retested):** the infection data of Kolassa (2003), at `(29, 50, 112)`: 4.24e-7, exact 5.63e-10; at `(30, 50, 112)` it is
+  7.30e-9, exact 6.63e-9. Code: `literature_skills`, `skills/kolassa-conditional-algorithms/references/implementation/examples.md`.
+
+### [ ] 88. The multivariate pdf is NaN or 0 for small or large determinants
+
+- **Where:** `spapprox/spa/multivariate.py:1311`, `np.isclose(detd2Kt, 0)`
+- **What:** any determinant of `K''` below 1e-8 counts as zero, and a large one overflows.
+- **Repro (retested), `normalize_pdf=False`, at the mean:** `N(0, 0.01 I_5)` gives NaN, exact 1010.5; `N(0, 1e4 I_100)` gives 0, exact 1.2e-240.
+- **Fix:** `np.linalg.slogdet`, and test its sign.
+
+### [ ] 89. A jump in the score makes a bootstrap density 0
+
+- **Where:** `MultivariateEstimatingEquationSaddlePointApprox`, default `dpsi` (`spapprox/spa/bootstrap.py`)
+- **What:** central differences of a score with jumps are zero, so the Jacobian and the density are. No warning.
+- **Repro (retested):** `psi = sign(x - tau)`, `weights=poisson(1)`, `given=n`: `pdf(normalize_pdf=False)` is 0.0 for the bootstrapped median.
+- **Fix:** warn when the Jacobian is exactly zero, and say in the docstring that the score must be differentiable or `dpsi` given.
+
+### [ ] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
+
+- **Where:** `np.einsum` without `optimize=True` in `spapprox/diff.py:54`, `:82` and `spapprox/spa/multivariate.py:321-323`
+- **Repro (retested), equicorrelated normal:** dimension 9 takes 2.2 s; 19 does not finish in 60 s. With `optimize=True` everywhere
+  dimension 9 gives the same value at once and 19 takes 0.1 s.
+
+### [ ] 91. A Vasicek mixture fails from about 400 nodes
+
+- **Where:** `spapprox/spa/mixture.py:385`, `hermegauss`
+- **What:** numpy's weights are NaN there; the error, "A mixture needs at least one component or atom", hides the cause.
+- **Repro (retested):** `from_vasicek(np.ones(20), np.full(20, 0.02), 0.2, nodes=400)`; `nodes=300` works.
+- **Fix:** compute the nodes another way (`scipy.special.roots_hermitenorm`, to be checked), or limit `nodes` with a message.
+
+### [ ] 92. Smaller bugs
+
+- [ ] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
+      singular `cov` raises too, while `scale=` with a square root works. Retested.
+- [ ] `binomial` (`spapprox/cgfs.py:3534`): `K` is inf for `t` above 709, `d2K` is 0 at -400 and NaN at -720. Retested.
+- [ ] `_bound_cdf` (`spapprox/spa/univariate.py:703`) uses the exact end atom of a lattice only at the upper end with `correction=1`.
+      Difference of the means of `binomial(10, 0.5)` and `binomial(15, 0.3)`: lower end 7.2e-12, exact 1.40e-11; upper end with
+      `correction=2` 2.6e-6, exact 4.6e-6. Retested.
+- [ ] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
+      `expected_shortfall(0.99)` 143.7, exact 26.9. It warns now, but the warning says to distrust a level next to an atom, not
+      that the cdf itself is not monotone there. The cdf is 0.9995 at 2 and 0.9435 at 13. Retested.
+
+Accuracy and documentation:
+
+- [ ] `_upper_orthant` (`spapprox/spa/multivariate.py:1739`) says that every backend keeps its relative accuracy far in the upper
+      tail. Not so for `"Wang"`: for `bivariate_gamma([2, 1, 3])` the ratio to the exact upper tail is 1.04 at (6, 9), 1.35 at
+      (10, 14) and 4.55 at (15, 20); `"KL"` stays at 0.97. Retested.
+- [ ] Not a fix for that: our note from Wang (1990) (18) that the inner term should use `phi(w~)` instead of `phi(v0)`. Tried:
+      the three ratios become 0.89, -0.36 and -6.7, and the lower tail gets worse too.
+- [ ] `bivariate_gamma` (`spapprox/cgfs.py`): the density in the docstring lacks `exp(y_0)` in the integral. For shapes (2, 1.5, 2.5) at
+      (3, 4) it gives 0.0115; with the factor 0.0588, as the direct convolution. Retested.
+- [ ] `spapprox/spa/univariate.py:1449`, "presumably the same formula": it is Kwok and Zheng (2018), (5.22b). Drop "presumably" and
+      "was not available to us".
+- [ ] McCullagh, _Tensor methods in statistics_, is of 1987, not 1985 (`spapprox/cgf_base.py:664`, also "methdos") or 1995 (`:2794`).
+      `:2788`: "Tression". `spapprox/diff.py:35` writes `T = A T A^T A^T A^T`, four matrices for three indices.
+- [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
+      a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
+- [ ] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
+- [ ] README, "The pdf is normalized by numerical integration by default": ratios are not (`normalize_pdf=False`).
+
+Missing features, only if wanted. Searched for in the code, not found:
+
+- [ ] Cgfs: beta (`1F1`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
+- [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
+- [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
+- [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
+      conditional tail.
+- [ ] More than two means in `MarginalSaddlePointApprox` (DiCiccio, Martin and Young); a hazard from the scaled density.
+
 ## Tooling / packaging
 
 ### [x] 16. Python version floor conflicts with the syntax in use
