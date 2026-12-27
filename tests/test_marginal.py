@@ -46,6 +46,19 @@ def doubly_noncentral_t(y, k, nu, lam):
     return f[0], F
 
 
+@pytest.mark.parametrize("mean, sd", [(200.0, 0.1), (0.0, 1e-4), (0.0, 1e4)])
+def test_cdf_window_scales_with_spread(mean, sd):
+    """The cdf is interpolated only close to the mean compared with the standard deviation."""
+    approx = spa.MarginalSaddlePointApprox(
+        spa.multivariate_norm([mean, 0.0], cov=np.diag([sd**2, 1.0])),
+        g=lambda y: np.array(y),
+        g_inv=lambda x: np.array(x),
+    )
+    z = np.array([-1.55, -0.5, -2e-3, -5e-4, 0.0, 5e-4, 2e-3, 0.5, 1.55])
+    np.testing.assert_allclose(approx.cdf(mean + sd * z), sps.norm.cdf(z), atol=1e-6)
+    np.testing.assert_allclose(approx.cdf(mean + sd * z, tail="upper"), sps.norm.sf(z), atol=1e-6)
+
+
 def test_student_t_exact_after_normalizing():
     """Example 2: f(y) = (n / (y^2 + n))^((n+1)/2) / sqrt(2 pi), (32.31)."""
     k = 5

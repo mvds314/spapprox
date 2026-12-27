@@ -1368,6 +1368,14 @@ class MarginalSaddlePointApprox:
             out[i] = (below[j] + part) / below[-1]
         return out
 
+    @property
+    def _window(self):
+        """Half the width of the window around ``alpha`` across which :meth:`cdf` interpolates: a
+        thousandth of the standard deviation, which is ``u`` at ``alpha``."""
+        sd = float(self._terms(np.array([self.alpha]), check=False)[1][0])
+        # No standard deviation if the integrand has a trough at alpha
+        return 1e-3 * (sd if np.isfinite(sd) and sd > 0 else 1 + abs(self.alpha))
+
     def cdf(self, y1, fillna=np.nan, backend="laplace", tail="lower"):
         r"""
         The marginal distribution function
@@ -1398,7 +1406,7 @@ class MarginalSaddlePointApprox:
             F = self._integrated_cdf(y, tail)
             F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
             return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
-        h = 1e-3 * (1 + abs(self.alpha))
+        h = self._window
         near = np.abs(y - self.alpha) < h
         pts = np.r_[np.where(near, self.alpha + h, y), self.alpha - h, self.alpha + h]
         w, u, d, trough = self._terms(pts)
