@@ -3256,9 +3256,11 @@ def _weighted_discrete(x, p):
         y = tilted_central_moment(t, 4) - 3 * tilted_central_moment(t, 2) ** 2
         return y.tolist() if t.ndim == 1 else y
 
-    return UnivariateCumulantGeneratingFunction(
+    cgf = UnivariateCumulantGeneratingFunction(
         K, dK=dK, d2K=d2K, d3K=d3K, d4K=d4K, loc=loc, scale=scale
     )
+    cgf._dK_range = (float(x.min()), float(x.max()))  # K' is a weighted mean of the x_j
+    return cgf
 
 
 def multivariate_sample_mean(cgf, sample_size):

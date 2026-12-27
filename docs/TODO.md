@@ -1333,8 +1333,12 @@ Accuracy and interface:
       where the paper misprints `λ₃²`. The at-mean Lugannani-Rice formula (17) of Lugannani
       and Rice (1980) also has a closed second term, where `_interpolate_near_zero_poly`
       (`spa/univariate.py:1254`) interpolates.
-- [ ] Bootstrap `cdf` calls of `UnivariateSaddlePointApproxMean` on an empirical cgf take
-      0.2-0.5 s each; a plain implementation of Wang (1990) takes milliseconds.
+- [x] Bootstrap `cdf` calls of `UnivariateSaddlePointApproxMean` on an empirical cgf were
+      noted here as taking 0.2-0.5 s each. Not reproduced: about 5 ms for samples of 10 to
+      1000, also on the commit that added this item. Slow were points outside the range of the
+      data (50 ms, and 1.2 s for a sample of 100,000), where Newton's method took all its 100
+      steps. `univariate_empirical` and `discrete` now give the cgf the range of `K'`
+      (`_dK_range`), and `dK_inv` returns NaN beyond it at once (2 ms and 10 ms).
 
 Docs (all in the docstrings and the README now):
 

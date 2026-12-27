@@ -204,6 +204,10 @@ This cascade is why supplying an analytic `dK_inv` in a `cgfs.py` factory is
 worth real effort -- it removes per-point root finding from every `pdf(x=...)`
 call.
 
+`_dK_range` (default `None`) holds the bounds of the standardized `K'` where a factory knows
+them; `univariate_empirical` and `discrete` set it to the range of the data. Beyond it `dK_inv`
+gives `fillna` without starting Newton. Shifts and scalings carry it over, sums do not.
+
 ## Algebra
 
 | Method | Operators | Behavior |

@@ -489,6 +489,9 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
     ):
         self._d4K = d4K
         self._d4K0_raw_cache = d4K0
+        # Bounds of K' of the standardized variable, set by factories that know them, such as
+        # the range of the data. Beyond them dK_inv returns without searching for a root
+        self._dK_range = None
         super().__init__(
             K,
             loc=loc,
@@ -675,6 +678,12 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         elif safeguard and "method" not in kwargs and "bracket" not in kwargs:
             # A safeguarded Newton iteration first; what it leaves unsolved goes to the
             # general root finders below
+            if self._dK_range is not None:
+                # Beyond the range of K' Newton's method would take all its steps in vain. The
+                # slack leaves the ends themselves, up to rounding, to the solver
+                lower, upper = self._dK_range
+                slack = 1e-12 * (1 + np.abs(x))
+                x = np.where((x < lower - slack) | (x > upper + slack), np.nan, x)
             y = self._dK_inv_newton(x, t0)
             missing = np.isnan(y) & np.isfinite(x)
             if np.any(missing):
@@ -1264,7 +1273,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     delattr(self, "_dK0_cache")
                 return self
             else:
-                return UnivariateCumulantGeneratingFunction(
+                out = UnivariateCumulantGeneratingFunction(
                     self._K,
                     loc=self.loc + other,
                     scale=self.scale,
@@ -1280,6 +1289,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
+                out._dK_range = self._dK_range
+                return out
         elif isinstance(other, UnivariateCumulantGeneratingFunction):
             assert not inplace, "inplace not supported for UnivariateCumulantGeneratingFunction"
             return UnivariateCumulantGeneratingFunction(
@@ -1373,7 +1384,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                         delattr(self, att)
                 return self
             else:
-                return UnivariateCumulantGeneratingFunction(
+                out = UnivariateCumulantGeneratingFunction(
                     self._K,
                     loc=other * self.loc,
                     scale=other * self.scale,
@@ -1389,6 +1400,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
+                out._dK_range = self._dK_range
+                return out
         else:
             raise ValueError("Can only multiply with a scalar")
 
