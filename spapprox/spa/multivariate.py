@@ -76,6 +76,27 @@ def _bvn_tail_derivatives(b, c, logscale=0.0):
     return T, T1, T2, T11, T12, T111, T112
 
 
+def _logdet_covariance(H):
+    r"""
+    Logarithm of the determinant of the covariance matrices ``H``, of shape ``(..., d, d)``; NaN
+    where one is not finite or not positive definite.
+
+    Whether a matrix is singular is judged by the eigenvalues of its correlation matrix, compared
+    with the rounding error. Its determinant says little: that of :math:`0.01I_5` is
+    :math:`10^{-10}`, and it depends on the units of the variables.
+    """
+    H = np.asarray(H, dtype=float)
+    dim = H.shape[-1]
+    var = np.diagonal(H, axis1=-2, axis2=-1)
+    ok = np.isfinite(H).all(axis=(-2, -1)) & (var > 0).all(axis=-1)
+    sd = np.sqrt(np.where(ok[..., None], var, 1.0))
+    R = np.where(ok[..., None, None], H, np.eye(dim)) / sd[..., :, None] / sd[..., None, :]
+    eig = np.linalg.eigvalsh(R)
+    ok &= eig[..., 0] > 10 * dim * np.finfo(float).eps
+    logdet = np.sum(np.log(np.where(ok[..., None], eig, 1.0)), axis=-1)
+    return np.where(ok, logdet + 2 * np.sum(np.log(sd), axis=-1), np.nan)
+
+
 class MultivariateSaddlePointApprox(SaddlePointApprox):
     r"""
     Given the cumulant generating function of a random vector, this class
@@ -1305,14 +1326,13 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     @type_wrapper(xloc=1)
     def _spapprox_pdf(self, x, t, fillna=np.nan):
         t = np.asanyarray(t)
-        detd2Kt = np.linalg.det(self.cgf.d2K(t, fillna=fillna))
-        with np.errstate(divide="ignore"):
-            retval = np.where(
-                ~np.isclose(detd2Kt, 0) & ~np.isnan(detd2Kt),
-                np.exp(self.cgf.K(t) - np.multiply(t, x).sum(axis=-1))
-                / np.power(2 * np.pi, self.dim / 2)
-                / np.sqrt(detd2Kt),
-                fillna,
+        logdet = _logdet_covariance(self.cgf.d2K(t, fillna=np.nan))
+        with np.errstate(over="ignore", invalid="ignore"):
+            # One exponential, as the determinant alone can over- or underflow
+            retval = np.exp(
+                self.cgf.K(t)
+                - np.multiply(t, x).sum(axis=-1)
+                - (self.dim * np.log(2 * np.pi) + logdet) / 2
             )
         return np.where(np.isnan(retval), fillna, retval)
 
