@@ -1408,6 +1408,8 @@ number without a warning come first.
   formula, not the code.
 - **Repro (retested):** 30 cells, multinomial with total 60, `Z` the sum of the squared counts, as independent Poisson
   counts given their total, `delta=2`: `P(Z <= 200)` is 1.045 (200,000 simulations: 0.926), `P(Z <= 220)` 1.008 (0.991).
+- **Very skewed variables:** one of two `gamma(0.005)` given that the sum is 0.01: 1.149 at 0.002 (exact 0.497), NaN at 0.005
+  (exact 0.5) and -0.149 at 0.008 (exact 0.503).
 - **Fix:** at least a warning; perhaps the bounds of the univariate `_bound_cdf`, or a `"BN"` backend, `Phi(r*)`.
 
 ### [ ] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
@@ -1475,6 +1477,9 @@ number without a warning come first.
 - [ ] `_bound_cdf` (`spapprox/spa/univariate.py:703`) uses the exact end atom of a lattice only at the upper end with `correction=1`.
       Difference of the means of `binomial(10, 0.5)` and `binomial(15, 0.3)`: lower end 7.2e-12, exact 1.40e-11; upper end with
       `correction=2` 2.6e-6, exact 4.6e-6. Retested.
+- [ ] The same at the lower end of a Poisson: `cdf(0, delta=1)` of `poisson(1.8)` is 0.1587, exact 0.1653.
+- [ ] The cdf of a compound Poisson sum can fall below its atom: for `compound_poisson(5, exponential())` `cdf(0)` is 0.00674 but
+      `cdf(0.01)` is 0.00640, exact 0.00708. The atom could serve as a floor.
 - [ ] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
       `expected_shortfall(0.99)` 143.7, exact 26.9. It warns now, but the warning says to distrust a level next to an atom, not
       that the cdf itself is not monotone there. The cdf is 0.9995 at 2 and 0.9435 at 13. Retested.
