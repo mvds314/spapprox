@@ -20,6 +20,20 @@ else:
 _PROBES = np.power(2.0, -np.arange(53))
 
 
+def _transform_axes(T, A):
+    """
+    Apply the matrix ``A[r]`` to axis ``r`` of ``T``, one axis at a time: for rank :math:`r` in
+    :math:`d` dimensions that takes :math:`O(d^{r+1})` operations, a single sum over all indices
+    :math:`O(d^{2r})`.
+    """
+    for Ai in A:
+        # Contracts the first axis and appends the new one, so the axes end in their old order.
+        # A plain matrix product, as np.tensordot is slow for small tensors
+        rest = T.shape[1:]
+        T = (T.reshape(T.shape[0], -1).T @ Ai.T).reshape(*rest, Ai.shape[0])
+    return T
+
+
 def transform_rank3_tensor(T, *A):
     r"""
     Transform a rank 3 tensor T with a transformation matrix A, along each axis.
@@ -51,7 +65,7 @@ def transform_rank3_tensor(T, *A):
         A = [A[0]] * 3
     assert len(A) == 3, "Provide either one or three transformation matrices"
     A = [np.diag(Ai) if np.ndim(Ai) == 1 else np.asanyarray(Ai) for Ai in A]
-    return np.einsum("il,jm,kn,lmn->ijk", *A, T)
+    return _transform_axes(T, A)
 
 
 def transform_rank4_tensor(T, *A):
@@ -79,7 +93,7 @@ def transform_rank4_tensor(T, *A):
         A = [A[0]] * 4
     assert len(A) == 4, "Provide either one or four transformation matrices"
     A = [np.diag(Ai) if np.ndim(Ai) == 1 else np.asanyarray(Ai) for Ai in A]
-    return np.einsum("im,jn,ko,lp,mnop->ijkl", *A, T)
+    return _transform_axes(T, A)
 
 
 def _block_diag_nd(rank, tensors):

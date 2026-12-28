@@ -1415,7 +1415,7 @@ From the papers turned into skills after the first eleven. Every item marked "re
 26.12.87; the notes that no longer hold were dropped. Line numbers are those of 26.12.87. Bugs that give a wrong
 number without a warning come first.
 
-### [ ] 83. `conditional_cdf` leaves [0, 1]
+### [x] 83. `conditional_cdf` leaves [0, 1]
 
 - **Where:** `spapprox/spa/multivariate.py:666`, `return point(xi)`
 - **What:** Skovgaard's formula is returned as it is; it can exceed 1 or be negative. No warning. The cause is the
@@ -1425,6 +1425,11 @@ number without a warning come first.
 - **Very skewed variables:** one of two `gamma(0.005)` given that the sum is 0.01: 1.149 at 0.002 (exact 0.497), NaN at 0.005
   (exact 0.5) and -0.149 at 0.008 (exact 0.503).
 - **Fix:** at least a warning; perhaps the bounds of the univariate `_bound_cdf`, or a `"BN"` backend, `Phi(r*)`.
+- **Resolved:** `backend="BN"` in `conditional_cdf` and `conditional_ppf`. The other backends return its value where they leave
+  [0, 1], with a `RuntimeWarning`; for several variables of interest the value is clipped. The NaN is gone too: the window of
+  the interpolation shrinks until it lies inside the support. The replacement is a probability, not an accurate one: 0.997 for
+  the multinomial at 200, 0.938 for the gammas at 0.002. Tests: `tests/test_conditional_bounds.py`.
+  - [ ] `conditional_ppf` still inverts the formulas as they are, without a warning where they leave [0, 1]
 
 ### [x] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
 
@@ -1436,12 +1441,19 @@ number without a warning come first.
 - **Resolved:** the window is a thousandth of the standard deviation, `u` at `alpha`, on either side (`_window`), for both
   tails. The repro is now within 1e-7. Regression test: `test_cdf_window_scales_with_spread` in `tests/test_marginal.py`.
 
-### [ ] 85. The normalized multivariate pdf is too high under dependence
+### [x] 85. The normalized multivariate pdf is too high under dependence
 
 - **Where:** `spapprox/spa/multivariate.py:1334` (`_integrate_pdf`), with the box of `infer_t_ranges` (`:1569`)
 - **What:** the box cuts off mass, so the normalizing constant is too small. No warning. `normalize_pdf=False` is fine.
 - **Repro (retested):** a bivariate standard normal at its mean, ratio to the exact density: 1.001 at correlation 0.5, 1.126 at
   0.9, 1.347 at 0.95.
+- **Resolved:** `_integrate_pdf` integrates over the argument of the cgf of the uncorrelated variables, in a box that grows until
+  the rest is negligible, on a vectorized grid instead of with `nquad`. The normal is within 1e-6 at any correlation, in 0.1 s
+  instead of 3 s. An empirical cgf (30 points) gives 1.240 in 10 s, where the box gave 1.149 in 45 s. Tests:
+  `tests/test_mvar_pdf_normalization.py`. Found on the way: `cgf + vector` failed in three or more dimensions, as the new
+  cgf had lost its dimension. Not done:
+  - [ ] strong skewness, e.g. a gamma with shape 0.1, converges slowly, above all with `order=2`, where fourth cumulants take
+        0.5 ms per point; there is a `RuntimeWarning` then. Vectorizing `d4K` of `from_univariate` would help
 
 ### [ ] 86. `backend="Wang"` returns NaN, or picks the undefined order
 
@@ -1456,14 +1468,18 @@ number without a warning come first.
 - **Where:** `spapprox/spa/multivariate.py`, `MultivariateSaddlePointApprox.pdf`
 - **What:** finite and far off where the saddle point runs off to infinity in one direction. No warning.
 - **Repro (retested):** the infection data of Kolassa (2003), at `(29, 50, 112)`: 4.24e-7, exact 5.63e-10; at `(30, 50, 112)` it is
-  7.30e-9, exact 6.63e-9. Code: `literature_skills`, `skills/kolassa-conditional-algorithms/references/implementation/examples.md`.
+  7.30e-9, exact 6.63e-9. Since item 88 also at a corner, where the old test on the determinant happened to give NaN: two
+  binomials with 10 trials (probabilities 0.3 and 0.4) at `(0, 0)` give 905, and at `(0, 4)` 22, as before. Code: `literature_skills`, `skills/kolassa-conditional-algorithms/references/implementation/examples.md`.
 
-### [ ] 88. The multivariate pdf is NaN or 0 for small or large determinants
+### [x] 88. The multivariate pdf is NaN or 0 for small or large determinants
 
 - **Where:** `spapprox/spa/multivariate.py:1311`, `np.isclose(detd2Kt, 0)`
 - **What:** any determinant of `K''` below 1e-8 counts as zero, and a large one overflows.
 - **Repro (retested), `normalize_pdf=False`, at the mean:** `N(0, 0.01 I_5)` gives NaN, exact 1010.5; `N(0, 1e4 I_100)` gives 0, exact 1.2e-240.
 - **Fix:** `np.linalg.slogdet`, and test its sign.
+- **Resolved:** `_logdet_covariance` takes the log-determinant, inside the exponential, from the eigenvalues of the correlation
+  matrix, and calls a matrix singular if the smallest is at rounding level. The sign of the determinant is not enough: rounding
+  can make it positive for a singular matrix. Regression tests: `tests/test_mvar_pdf_determinant.py`.
 
 ### [ ] 89. A jump in the score makes a bootstrap density 0
 
@@ -1472,11 +1488,14 @@ number without a warning come first.
 - **Repro (retested):** `psi = sign(x - tau)`, `weights=poisson(1)`, `given=n`: `pdf(normalize_pdf=False)` is 0.0 for the bootstrapped median.
 - **Fix:** warn when the Jacobian is exactly zero, and say in the docstring that the score must be differentiable or `dpsi` given.
 
-### [ ] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
+### [x] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
 
 - **Where:** `np.einsum` without `optimize=True` in `spapprox/diff.py:54`, `:82` and `spapprox/spa/multivariate.py:321-323`
 - **Repro (retested), equicorrelated normal:** dimension 9 takes 2.2 s; 19 does not finish in 60 s. With `optimize=True` everywhere
   dimension 9 gives the same value at once and 19 takes 0.1 s.
+- **Resolved:** `transform_rank3_tensor` and `transform_rank4_tensor` transform one axis at a time (`_transform_axes`), and
+  `_conditional_invariants` contracts in steps: `optimize=True` plans the order again in every call, about 0.2 ms, which is
+  slower in two or three dimensions. Dimension 19 takes 0.03 s. Regression test: `test_kolassa_conditional_many_dimensions`.
 
 ### [ ] 91. A Vasicek mixture fails from about 400 nodes
 

@@ -1,15 +1,17 @@
 """Saddle point approximations of the distribution of a random vector, joint and conditional."""
 
 import operator
+import warnings
 from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
 import scipy.stats as sps
-from scipy.integrate import nquad, quad
+from scipy.integrate import quad
 from scipy.interpolate import RegularGridInterpolator
 
 from ..cgfs import MultivariateCumulantGeneratingFunction
+from ..diff import transform_rank3_tensor
 from ..domain import Domain
 from ..kl import _kl_cdf as _kl_cdf_general
 from ..kl import _order_reliability
@@ -74,6 +76,27 @@ def _bvn_tail_derivatives(b, c, logscale=0.0):
     T111 = -q2 * P - 2 * g * q1 * Q - g**2 * z * Q
     T112 = s1 * q1 * Q + g * s1 * z * Q
     return T, T1, T2, T11, T12, T111, T112
+
+
+def _logdet_covariance(H):
+    r"""
+    Logarithm of the determinant of the covariance matrices ``H``, of shape ``(..., d, d)``; NaN
+    where one is not finite or not positive definite.
+
+    Whether a matrix is singular is judged by the eigenvalues of its correlation matrix, compared
+    with the rounding error. Its determinant says little: that of :math:`0.01I_5` is
+    :math:`10^{-10}`, and it depends on the units of the variables.
+    """
+    H = np.asarray(H, dtype=float)
+    dim = H.shape[-1]
+    var = np.diagonal(H, axis1=-2, axis2=-1)
+    ok = np.isfinite(H).all(axis=(-2, -1)) & (var > 0).all(axis=-1)
+    sd = np.sqrt(np.where(ok[..., None], var, 1.0))
+    R = np.where(ok[..., None, None], H, np.eye(dim)) / sd[..., :, None] / sd[..., None, :]
+    eig = np.linalg.eigvalsh(R)
+    ok &= eig[..., 0] > 10 * dim * np.finfo(float).eps
+    logdet = np.sum(np.log(np.where(ok[..., None], eig, 1.0)), axis=-1)
+    return np.where(ok, logdet + 2 * np.sum(np.log(sd), axis=-1), np.nan)
 
 
 class MultivariateSaddlePointApprox(SaddlePointApprox):
@@ -318,9 +341,11 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if J is not None:
             H, T3, T4 = H[np.ix_(J, J)], T3[np.ix_(J, J, J)], T4[np.ix_(J, J, J, J)]
         Hi = np.linalg.inv(H)
-        rho4 = np.einsum("ijkl,ij,kl->", T4, Hi, Hi)
-        rho13 = np.einsum("ijk,lmn,ij,kl,mn->", T3, T3, Hi, Hi, Hi)
-        rho23 = np.einsum("ijk,lmn,il,jm,kn->", T3, T3, Hi, Hi, Hi)
+        # In steps: a single sum over all indices takes O(d^6) operations
+        rho4 = np.sum(np.tensordot(T4, Hi, axes=2) * Hi)
+        a = np.tensordot(Hi, T3, axes=2)
+        rho13 = a @ Hi @ a
+        rho23 = np.sum(transform_rank3_tensor(T3, Hi) * T3)
         return rho4, rho13, rho23
 
     def _conditional_density_correction(self, tau, J, tau0):
@@ -420,6 +445,17 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         exact if the cgf supplies it, as all multivariate factories do, otherwise a finite
         difference of ``d3K``.
 
+        With ``backend="BN"`` the form of Barndorff-Nielsen is used,
+
+        .. math::
+            P(X_i\leq x\mid X_J=x_J) \approx
+            \Phi\left(\hat w + \frac{1}{\hat w}\log\frac{\hat u}{\hat w}\right),
+
+        which differs little from Skovgaard's formula where that is accurate, but cannot leave
+        :math:`[0,1]`. The others can, if the variables are very skewed or the conditional
+        distribution is far from unimodal. Such values are replaced by those of ``"BN"``, with a
+        ``RuntimeWarning``: they are probabilities then, but no formula is reliable there.
+
         For several variables of interest, ``i=[a, b, ...]``, the lower orthant probability
         :math:`P(X_I\leq x_I\mid X_J=x_J)` is approximated following Kolassa and Li (2010),
         Section 4, see :class:`_ConditionalProfile`, :class:`_ConditionalMultivariateApprox`
@@ -483,8 +519,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             variables of interest. Default: with a dict ``given``, all variables that are
             not given; otherwise the first.
         backend : str, optional
-            ``"Skovgaard"`` (default, first order) or ``"Kolassa"`` (second order). For two
-            or more variables of interest, only ``"KL"`` is available, which is the default.
+            ``"Skovgaard"`` (default, first order), ``"BN"`` (first order, always a
+            probability) or ``"Kolassa"`` (second order). For two or more variables of interest,
+            only ``"KL"`` is available, which is the default.
         delta : float, optional
             Span of the lattice of :math:`X_i`, for a discrete variable of interest. Default
             is ``None``: continuous. Then ``x`` must lie on the lattice, and the second
@@ -503,7 +540,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             1-P(X_i\geq x+\delta)` is approximated with the numerator saddle point at
             :math:`x+\delta`, without offset, and
             :math:`\hat u=(1-e^{-\hat\tau_i\delta})\hat\sigma/\delta`. Only for one
-            variable of interest and ``backend="Skovgaard"``.
+            variable of interest, and not for ``backend="Kolassa"``.
 
         References
         ----------
@@ -538,10 +575,10 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             )
         correction = _check_correction(correction, delta)
         backend = "Skovgaard" if backend is None else backend
-        if backend not in ("Skovgaard", "Kolassa"):
-            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard' or 'Kolassa'")
+        if backend not in ("Skovgaard", "BN", "Kolassa"):
+            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard', 'BN' or 'Kolassa'")
         if backend == "Kolassa" and correction == 1:
-            raise NotImplementedError("correction=1 requires backend='Skovgaard'")
+            raise NotImplementedError("correction=1 requires backend='Skovgaard' or 'BN'")
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         wrapper = PandasWrapper(x)
@@ -553,9 +590,28 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 )
                 for xi, xJ in zip(x.ravel(), given)
             ]
-        ).reshape(x.shape)
-        y = np.where(np.isnan(y), fillna, y)
+        )
+        outside = (y < 0) | (y > 1)
+        self._warn_impossible(y)
+        for k in np.flatnonzero(outside):
+            bn = self._conditional_cdf_at(
+                x.ravel()[k], given[k], i, J, "BN", delta, correction=correction, **solver_kwargs
+            )
+            y[k] = np.clip(y[k] if np.isnan(bn) else bn, 0, 1)
+        y = np.where(np.isnan(y), fillna, y).reshape(x.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    @staticmethod
+    def _warn_impossible(y, atol=1e-6):
+        """Warn if values of a conditional cdf are outside [0, 1] by more than ``atol``."""
+        if np.any((y < -atol) | (y > 1 + atol)):
+            warnings.warn(
+                "The approximation of the conditional cdf leaves [0, 1] at some points, e.g., "
+                f"{y[np.nanargmax(np.abs(y - 0.5))]:.4g}. A probability is returned there, but "
+                "it is not reliable, nor are values close by",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
     def _conditional_cdf_vector(
         self, x, given, i, backend=None, delta=None, fillna=np.nan, correction=None, **solver_kwargs
@@ -599,6 +655,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 for xI, xJ in zip(xs, given)
             ]
         )
+        self._warn_impossible(y)
+        y = np.clip(y, 0, 1)
         y = np.where(np.isnan(y), fillna, y)
         return y[0].tolist() if x.ndim == 1 else y
 
@@ -653,16 +711,24 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             else:
                 u = 2 * np.sinh(tau_i * delta / 2) / delta * sigma
             with np.errstate(divide="ignore", invalid="ignore"):
+                if backend == "BN":
+                    return sps.norm.cdf(w + np.log(u / w) / w)
                 return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
 
         # Interpolate near the singular point x_i = K_i'(tau_0), where tau_hat_i = 0
         center = float(self.cgf.dK(tau0)[i])
         H0 = np.asarray(self.cgf.d2K(tau0))
         h = self._conditional_singular_width / np.sqrt(np.linalg.inv(H0)[i, i])
-        if abs(xi - center) < h:
-            nodes = center + h * np.array([-4.0, -2.0, 2.0, 4.0])
-            coef = np.polyfit(nodes - center, [point(v) for v in nodes], deg=3)
-            return np.polyval(coef, xi - center)
+        for _ in range(30):
+            if not abs(xi - center) < h:
+                break
+            offsets = h * np.array([-4.0, -2.0, 2.0, 4.0])
+            values = [point(center + v) for v in offsets]
+            if np.isfinite(values).all():
+                return np.polyval(np.polyfit(offsets, values, deg=3), xi - center)
+            # A node is outside the support, which can be narrow compared with the standard
+            # deviation of a very skewed variable
+            h /= 2
         return point(xi)
 
     def conditional_pdf(
@@ -851,13 +917,13 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if isinstance(i, (list, tuple, np.ndarray)):
             raise ValueError("conditional_ppf needs a single variable of interest")
         backend = "Skovgaard" if backend is None else backend
-        if backend not in ("Skovgaard", "Kolassa"):
-            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard' or 'Kolassa'")
+        if backend not in ("Skovgaard", "BN", "Kolassa"):
+            raise ValueError(f"Unknown backend {backend!r}, use 'Skovgaard', 'BN' or 'Kolassa'")
         correction = _check_correction(correction, delta)
         if delta is not None and not delta > 0:
             raise ValueError("delta must be positive")
         if backend == "Kolassa" and correction == 1:
-            raise NotImplementedError("correction=1 requires backend='Skovgaard'")
+            raise NotImplementedError("correction=1 requires backend='Skovgaard' or 'BN'")
         wrapper = PandasWrapper(q)
         q = np.asarray(q, dtype=float)
         given = np.asarray(given, dtype=float)
@@ -1305,14 +1371,13 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     @type_wrapper(xloc=1)
     def _spapprox_pdf(self, x, t, fillna=np.nan):
         t = np.asanyarray(t)
-        detd2Kt = np.linalg.det(self.cgf.d2K(t, fillna=fillna))
-        with np.errstate(divide="ignore"):
-            retval = np.where(
-                ~np.isclose(detd2Kt, 0) & ~np.isnan(detd2Kt),
-                np.exp(self.cgf.K(t) - np.multiply(t, x).sum(axis=-1))
-                / np.power(2 * np.pi, self.dim / 2)
-                / np.sqrt(detd2Kt),
-                fillna,
+        logdet = _logdet_covariance(self.cgf.d2K(t, fillna=np.nan))
+        with np.errstate(over="ignore", invalid="ignore"):
+            # One exponential, as the determinant alone can over- or underflow
+            retval = np.exp(
+                self.cgf.K(t)
+                - np.multiply(t, x).sum(axis=-1)
+                - (self.dim * np.log(2 * np.pi) + logdet) / 2
             )
         return np.where(np.isnan(retval), fillna, retval)
 
@@ -1331,22 +1396,112 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             self._pdf_normalization_order2_cache = self._integrate_pdf(order=2)
         return self._pdf_normalization_order2_cache
 
-    def _integrate_pdf(self, order=1):
+    def _integrate_pdf(self, order=1, tol=1e-7):
         r"""
-        Integral of the unnormalized pdf of the given order, over ``t``, with Jacobian
-        :math:`\det K''(t)`.
+        Integral of the unnormalized pdf of the given order. Over :math:`t`, with Jacobian
+        :math:`\det K''(t)`, the integrand is
+
+        .. math::
+            (2\pi)^{-d/2}\sqrt{\det K''(t)}\exp\big(K(t)-t^\top K'(t)\big).
+
+        With :math:`K''(0)=CC^\top` and :math:`t=C^{-\top}s`, :math:`s` is the argument of the
+        cgf of the uncorrelated variables :math:`C^{-1}X`, so that a box in :math:`s` fits the
+        mass under strong dependence, too. With :math:`s_i=\sinh v_i` the box also reaches far
+        into slowly decaying tails. It grows by slabs until these add less than ``tol``, relative
+        to the integral. The step of the trapezoidal rule in :math:`v` is then halved until the
+        integral changes by less than ``1e-3``, or the grid has too many points. For a smooth
+        function that vanishes at the ends halving the step about squares the error, so that the
+        last value is then much better than that.
+
+        The second-order correction diverges towards the atoms at the ends of a bounded support.
+        Where it exceeds one half, the first-order density is used, as in one dimension.
         """
-        tranges = self.infer_t_ranges()
-        val = nquad(
-            lambda *args: (
-                self.pdf(t=args[: self.dim], normalize_pdf=False, fillna=0, order=order)
-                * np.linalg.det(self.cgf.d2K(args[: self.dim], fillna=0))
-            ),
-            tranges,
-        )[0]
-        assert not np.isnan(val) and np.isfinite(val), (
-            "Failed to compute pdf normalization, value is equals NaN or Infinite"
-        )
+        dim = self.dim
+        # The integral does not depend on the location, but t * loc loses digits for a large t
+        cgf = self.cgf - self.cgf.loc
+        cov = np.asarray(cgf.d2K0, dtype=float)
+        if np.isnan(_logdet_covariance(cov)):
+            raise ValueError(
+                "The density cannot be normalized: the covariance matrix K''(0) is not finite and "
+                "positive definite. Use normalize_pdf=False"
+            )
+        C = np.linalg.cholesky(cov)
+        to_t = np.linalg.inv(C)
+        scale = np.exp(-dim * np.log(2 * np.pi) / 2 + np.linalg.slogdet(to_t)[1])
+        # The fourth cumulants of the second order are slow, about 0.5 ms per point
+        chunk, max_points = (100_000, 1_000_000) if order == 1 else (10_000, 50_000)
+        peak = np.exp(np.linalg.slogdet(C)[1])  # the integrand at zero, without the scale
+
+        def box_sum(axes, order=1):
+            """Sum of the integrand over the tensor grid of ``axes``."""
+            shape = tuple(len(ax) for ax in axes)
+            size, total = int(np.prod(shape)), 0.0
+            for start in range(0, size, chunk):
+                index = np.unravel_index(np.arange(start, min(start + chunk, size)), shape)
+                v = np.stack([ax[k] for ax, k in zip(axes, index)], axis=-1)
+                t = np.sinh(v) @ to_t
+                with np.errstate(all="ignore"):
+                    x = np.asarray(cgf.dK(t), dtype=float)
+                    exponent = np.asarray(cgf.K(t), dtype=float) - np.sum(t * x, axis=-1)
+                    exponent += _logdet_covariance(cgf.d2K(t)) / 2
+                    y = np.exp(exponent) * np.prod(np.cosh(v), axis=-1)
+                    # NaN outside the domain
+                    y = np.where(np.isfinite(y), y, 0.0)
+                    bulk = y > 1e-7 * peak
+                    if order == 2 and np.any(bulk):
+                        correction = self._second_order_correction(t[bulk])
+                        y[bulk] *= np.where(np.abs(correction) <= 0.5, 1 + correction, 1.0)
+                total += float(np.sum(y))
+            return total
+
+        # The box on a coarse grid of step h, by its first and last multiples of h
+        h, limit = 0.5, 300
+        box = np.array([[-3, 3]] * dim)
+
+        def axes(box):
+            return [h * np.arange(lo, hi + 1) for lo, hi in box]
+
+        total, grown = box_sum(axes(box)), True
+        while grown:
+            grown = False
+            for i, side in np.ndindex(dim, 2):
+                while abs(box[i, side]) < limit:
+                    slab = box.copy()
+                    edge = box[i, side]
+                    slab[i] = (edge + 1, edge + 2) if side else (edge - 2, edge - 1)
+                    mass = box_sum(axes(slab))
+                    total += mass
+                    box[i, side] += 2 if side else -2
+                    if not abs(mass) > tol * abs(total):
+                        break
+                    grown = True
+        val, change = (total if order == 1 else box_sum(axes(box), order)) * h**dim, np.inf
+        while change > 1e-3:
+            points = np.prod(2.0 * (box[:, 1] - box[:, 0]) + 1)
+            # Refine at least once if at all possible, to know the error
+            if points > (max_points if np.isfinite(change) else 4_000_000):
+                break
+            box, h, previous = 2 * box, h / 2, val
+            val = box_sum(axes(box), order) * h**dim
+            change = abs(val - previous) / abs(val) if val else 0.0
+        val *= scale
+        if not (np.isfinite(val) and val > 0):
+            raise ValueError(
+                f"The density cannot be normalized: its integral is {val}. Check that K and its "
+                "derivatives are finite on the domain of the cgf, also at t=0, or use "
+                "normalize_pdf=False"
+            )
+        if change > 1e-2:
+            warnings.warn(
+                "The normalization of the density may be inaccurate: "
+                + (
+                    f"the last refinement of the grid changed it by {change:.1e}, relatively"
+                    if np.isfinite(change)
+                    else "the dimension is too high to refine the grid"
+                ),
+                RuntimeWarning,
+                stacklevel=2,
+            )
         return val
 
     def _second_order_correction(self, t):
