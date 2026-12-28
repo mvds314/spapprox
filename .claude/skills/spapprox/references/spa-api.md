@@ -108,10 +108,13 @@ masking rather than branching.
 diverge, so the tail in the direction of $t$ is capped at the Chernoff bound $e^{K(t)-tx}$
 (order 2 first falls back to order 1 where it is outside [0, 1] or above the bound, and where
 its extra term is not small: `_order2_unreliable`, also in `partial_expectation` and the
-mixtures' `_batched_cdf`). Values
-outside [0, 1], which LR gives around and above the mean of a very skewed variable ($|\rho_3|>7.52$
-at the mean itself), are first replaced by the BN ones (`fallback` of `_chernoff_cap`); the cdf
-jumps down there by up to ~0.1. At and beyond a
+mixtures' `_batched_cdf`). LR values
+that give the tail in the direction of $t$ less than 0.7 times the BN one, for $|w|>1$, are first replaced by BN (`_lr_too_small`,
+`_replace_too_small`). So are values outside [0, 1], which LR gives around and above the
+mean of a very skewed variable ($|\rho_3|>7.52$ at the mean itself), and the far tail of e.g. an
+inverse Gaussian, where LR has relative error $-u/w^3\to-1/(2\varphi)$, $\varphi$ = shape/mean. The cdf
+jumps down there by up to ~0.1. `ppf` re-solves the affected levels with BN
+(`_correct_quantile_t`, order 1 only), and `expected_shortfall` uses `_mean_beyond` for them. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`). Only where the domain of $t$ is
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these

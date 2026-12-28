@@ -295,6 +295,51 @@ def _order2_unreliable(y, first, x, t, Kt, kappa, max_ratio=0.5):
         return (np.abs(y - first) > max_ratio * tail) | (np.abs(kappa) > max_ratio)
 
 
+def _lr_too_small(y, x, t, Kt, tail="lower", bn=None, max_ratio=0.7, min_w=1.0):
+    r"""
+    Where the first-order Lugannani-Rice value ``y``, a cdf or its upper tail, is outside
+    :math:`[0,1]`, or gives the tail in the direction of ``t`` less than ``max_ratio`` times the
+    Barndorff-Nielsen probability ``bn`` while :math:`|w|` exceeds ``min_w``: a boolean array.
+
+    Lugannani-Rice subtracts :math:`\phi(w)(1/w-1/u)` from :math:`\Phi(-w)`, and far in the tail
+    of a very skewed variable nearly everything cancels: the relative error tends to
+    :math:`-u/w^3`. For an inverse Gaussian variable with ratio :math:`\varphi` of shape to mean,
+    that is :math:`-1/(2\varphi)`, so the tail is far too small just above
+    :math:`\varphi=1/2`, and negative below. Barndorff-Nielsen has no such error.
+
+    That argument holds in the tail only. Around the mean, and in the tail against the direction of
+    ``t``, the formulas can differ as much, but there Lugannani-Rice can be the better one, e.g.,
+    between the bulk of a sample and an outlier. The ratio 0.7 is empirical: of the inverse
+    Gaussian, gamma, negative binomial, Poisson, binomial and noncentral chi-square distributions
+    tried, Barndorff-Nielsen is the better one where this holds, except for a gamma with shape
+    0.02, where both are far off, and 0.05, where they are equally rough.
+
+    Without ``bn``, compare with :math:`\Phi(-|w|)` instead, a necessary condition that needs
+    no other formula: where the Barndorff-Nielsen tail is above :math:`\Phi(-|w|)`, so is the
+    Lugannani-Rice one. NaN gives ``False``. Elementwise, as :func:`_lugannani_rice`.
+    """
+    with np.errstate(all="ignore"):
+        w = np.sqrt(np.maximum(2 * (t * x - Kt), 0))
+        ahead = t < 0 if tail == "lower" else t > 0
+        if bn is None:
+            bn = sps.norm.sf(w)
+        else:
+            bn = np.where(ahead, bn, 1 - bn)
+        too_small = (w > min_w) & (np.where(ahead, y, 1 - y) < max_ratio * bn)
+        return too_small | (y < 0) | (y > 1)
+
+
+def _replace_too_small(y, x, t, Kt, tail, fallback):
+    """
+    The first-order Lugannani-Rice values ``y``, replaced by the Barndorff-Nielsen ones, which the
+    callable ``fallback`` returns, where :func:`_lr_too_small`.
+    """
+    if not np.any(_lr_too_small(y, x, t, Kt, tail)):
+        return y
+    bn = fallback()
+    return np.where(np.isfinite(bn) & _lr_too_small(y, x, t, Kt, tail, bn), bn, y)
+
+
 def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     r"""
     The cdf approximation ``y``, or its upper tail, corrected where it is impossible.

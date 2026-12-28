@@ -1522,7 +1522,7 @@ number without a warning come first.
 - **Also:** `RatioSaddlePointApprox.cdf` has no `tail="upper"`, so a small upper tail is lost in `1 - cdf`.
 - **Source:** `butler-quadratic-ratios` in literature_skills (Butler and Paolella 2008).
 
-### [ ] 94. The default upper tail of a very skewed inverse Gaussian is far too small
+### [x] 94. The default upper tail of a very skewed inverse Gaussian is far too small
 
 - **Where:** `cdf(tail="upper")`, `backend="LR"`, `order=1`; `_bound_cdf` (`spapprox/spa/univariate.py:657`) falls back to
   Barndorff-Nielsen only when the value leaves [0, 1]
@@ -1537,8 +1537,16 @@ number without a warning come first.
   | 1     | 3e-7       | 0.559   | 0.835          | 1.051     |
   | 2     | 3e-7       | 0.800   | 0.904          | 1.019     |
 
-- **Fix:** at least say so in the docstring of `cdf`, which now warns about very skewed variables only under `order=2`; perhaps warn
-  when `"LR"` and `"BN"` differ much.
+- **Resolved:** `_lr_too_small` in `spapprox/spa/base.py` picks Barndorff-Nielsen where Lugannani-Rice gives the tail in the direction
+  of `t` less than 0.7 times as much and `|w| > 1`, for `cdf` (also where `order=2` falls back on order 1) and `_batched_cdf` of the mixtures. Outside [0, 1] is now a
+  special case. The default column above becomes 0.679, 0.748, 0.835 and 0.800. The ratio 0.7 comes from 38 distributions: there
+  Barndorff-Nielsen is the better one, except for a gamma with shape 0.02 or 0.05, where both are rough. `ppf` and the expected
+  shortfall follow: at `phi = 0.51` and level 1 - 3e-7 the shortfall was 8.3 times too large, now 0.98 times the exact one.
+  Around the
+  mean the rule does not apply: for a sample with an outlier Lugannani-Rice is the better one there.
+  Regression tests: `tests/test_skewed_upper_tail.py`. Not done:
+  - [ ] `partial_expectation(backend="BW")` of the upper tail is still too small there, e.g. 0.33 times the exact one at `phi = 0.6`
+    and an upper tail of 0.01. The default `"Martin"` is within 11%.
 - **Source:** `butler-tauberian-errors` in literature_skills (Butler and Wood 2019).
 
 ### [ ] 95. `multivariate_quadratic_form` is slow for a few dozen observations
