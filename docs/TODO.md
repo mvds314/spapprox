@@ -1463,13 +1463,18 @@ number without a warning come first.
 - **Repro (retested):** with `Y0 ~ gamma(6)`, `X1` Poisson with mean `Y0` and `X2 = Y0 + gamma(3)`, `P(X1 <= 12, X2 <= 8)` is 0.304 with
   `delta=[1, 0]`, NaN with the variables swapped; exact 0.4065. `"KL"` is right there.
 
-### [ ] 87. The multivariate pdf can be wrong at the edge of the support
+### [x] 87. The multivariate pdf can be wrong at the edge of the support
 
 - **Where:** `spapprox/spa/multivariate.py`, `MultivariateSaddlePointApprox.pdf`
 - **What:** finite and far off where the saddle point runs off to infinity in one direction. No warning.
 - **Repro (retested):** the infection data of Kolassa (2003), at `(29, 50, 112)`: 4.24e-7, exact 5.63e-10; at `(30, 50, 112)` it is
   7.30e-9, exact 6.63e-9. Since item 88 also at a corner, where the old test on the determinant happened to give NaN: two
   binomials with 10 trials (probabilities 0.3 and 0.4) at `(0, 0)` give 905, and at `(0, 4)` 22, as before. Code: `literature_skills`, `skills/kolassa-conditional-algorithms/references/implementation/examples.md`.
+- **Resolved:** NaN (`fillna`) on the boundary of the convex hull of the support, as in one dimension. The saddle point has no
+  solution there; `_at_support_boundary` finds this by moving it on by a tenth: if `K'` does not move away from `x` as `K''`
+  predicts, it has diverged. A small `K''` is not enough, since a gamma variable at 1e-30 has a genuine solution. Only for `pdf(x=...)`; a
+  given `t` is used as it is. Tests: `tests/test_mvar_pdf_boundary.py`. Not done:
+  - [ ] an approximate lattice probability on a face, from the variables that are not fixed there, as Kolassa (2003) does
 
 ### [x] 88. The multivariate pdf is NaN or 0 for small or large determinants
 
