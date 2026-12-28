@@ -37,10 +37,10 @@ class RuinProbability:
     :math:`\psi(0)=\rho`, and for :math:`u>0`
 
     .. math::
-        \psi(u) = \rho\,\big(1-\hat F_{Z|N>0}(u)\big),
+        \psi(u) = \rho\,\hat P(Z>u\mid N>0),
 
-    with :math:`\hat F_{Z|N>0}` the saddle point approximation of the compound sum given
-    :math:`N>0`, see :func:`~spapprox.compound` with ``given_positive=True``.
+    with :math:`\hat P` the saddle point approximation of the upper tail of the compound sum
+    given :math:`N>0`, see :func:`~spapprox.compound` with ``given_positive=True``.
 
     The cgf of :math:`Z` is finite for :math:`t<R`, the adjustment coefficient, the positive
     root of :math:`\lambda(M_Y(R)-1)=cR`. So the approximation decays as
@@ -231,7 +231,9 @@ class RuinProbability:
         fillna : float, optional
             Replaces NaNs, see :meth:`UnivariateSaddlePointApprox.cdf`.
         **kwargs
-            Passed to :meth:`UnivariateSaddlePointApprox.cdf`, e.g., ``backend`` or ``order``.
+            Passed to :meth:`UnivariateSaddlePointApprox.cdf`, e.g., ``backend`` or ``order``,
+            but not ``tail``: :math:`\psi` is an upper tail, and computed as one, so that it
+            keeps its relative accuracy for large ``u``.
             With ``t``: ``order`` (2 is recommended, about 1.3 times the cost); ``backend``,
             ``"Seal"`` (default) or ``"Skovgaard"``, where ``order=2`` uses the second-order
             conditional approximation of Kolassa (1996); and ``nodes``, the number of
@@ -261,6 +263,8 @@ class RuinProbability:
         [5] Borovkov, Burq (2001) - Kendall's identity for the first crossing time revisited,
             Electron. Commun. Probab. 6
         """
+        if "tail" in kwargs:
+            raise TypeError("psi() does not accept 'tail': a ruin probability is an upper tail")
         if t is not None:
             return self._psi_finite(u, t, fillna=fillna, **kwargs)
         u = np.asarray(u, dtype=float)
@@ -268,9 +272,9 @@ class RuinProbability:
         out = np.where(u < 0, 1.0, at0)
         pos = u > 0
         if np.any(pos):
-            F = np.asarray(self.approx.cdf(x=u[pos], fillna=fillna, **kwargs), dtype=float)
-            out[pos] = (1.0 if self.diffusion > 0 else self.rho) * (1 - F)
-        return out
+            sf = np.asarray(self.approx.cdf(x=u[pos], tail="upper", **kwargs), dtype=float)
+            out[pos] = at0 * sf
+        return np.where(np.isnan(out), fillna, out)
 
     def _psi_finite(self, u, t, fillna=np.nan, order=1, backend="Seal", nodes=20):
         r""":meth:`psi` with a finite horizon ``t``."""

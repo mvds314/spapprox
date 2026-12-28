@@ -490,51 +490,98 @@ class RatioSaddlePointApprox:
             s0 = _increasing_root(lambda s: W.dK(s, fillna=np.nan))
         return W, s0
 
-    def _prob_W_negative(self, W, s0, backend):
-        if np.isfinite(s0):
-            return float(UnivariateSaddlePointApprox(W).cdf(t=s0, backend=backend))
-        # Zero lies outside the support of W, so W has the sign of its mean
-        return 1.0 if W.dK0 < 0 else 0.0
+    @staticmethod
+    def _sign_probs(cgf, t0, backend):
+        r"""
+        :math:`P(V<0)` and :math:`P(V>0)` for a variable :math:`V` with saddle point ``t0`` at
+        zero, each computed as a tail, so that a small one keeps its relative accuracy.
+        """
+        if np.isfinite(t0):
+            approx = UnivariateSaddlePointApprox(cgf)
+            return tuple(
+                float(approx.cdf(t=t0, backend=backend, tail=tail)) for tail in ("lower", "upper")
+            )
+        # Zero lies outside the support of V, so V has the sign of its mean
+        return (1.0, 0.0) if cgf.dK0 < 0 else (0.0, 1.0)
 
-    def _prob_Y_negative(self, backend):
-        key = f"_prob_Y_negative_{backend}_cache"
+    def _probs_Y(self, backend):
+        r""":math:`P(Y<0)` and :math:`P(Y>0)`."""
+        key = f"_probs_Y_{backend}_cache"
         if not hasattr(self, key):
             if self.definite_pair is not None and np.isinf(self.definite_pair[0]):
                 # P(X - beta Y < 0) = delta for beta = +inf means P(Y > 0) = delta
                 beta, delta = self.definite_pair
-                p = 1.0 - delta if beta > 0 else float(delta)
+                positive = delta == 1 if beta > 0 else delta == 0
+                p = (0.0, 1.0) if positive else (1.0, 0.0)
             else:
                 Y = self.cgf.ldot(np.array([0.0, 1.0]))
                 with np.errstate(all="ignore"):
                     t0 = _increasing_root(lambda t: Y.dK(t, fillna=np.nan))
-                if np.isfinite(t0):
-                    p = float(UnivariateSaddlePointApprox(Y).cdf(t=t0, backend=backend))
-                else:
-                    p = 1.0 if Y.dK0 < 0 else 0.0
+                p = self._sign_probs(Y, t0, backend)
             setattr(self, key, p)
         return getattr(self, key)
 
-    def _cdf_at(self, r, backend, univariate_backend, **solver_kwargs):
+    def _prob_Y_negative(self, backend):
+        r""":math:`P(Y<0)`."""
+        return self._probs_Y(backend)[0]
+
+    def _definite_tail(self, r, W, Y, tail):
+        r"""
+        Lemma 1 of [1] for :math:`P(R<r)` or :math:`P(R>r)`, from the pairs ``W`` and ``Y`` of
+        :meth:`_sign_probs`, without subtracting from one.
+
+        For :math:`\delta=1`, i.e., :math:`X<\beta Y`, and :math:`r<\beta`, a negative
+        :math:`Y` implies a negative :math:`W=X-rY`, so :math:`P(R<r)=P(W<0,Y>0)=
+        P(W<0)-P(Y<0)` and :math:`P(R>r)=P(W>0)+P(Y<0)`. For :math:`r>\beta` a positive
+        :math:`Y` implies a negative :math:`W`, and :math:`P(R<r)=P(Y>0)+P(W>0)`. The case
+        :math:`\delta=0` is that of :math:`(-X,-Y)`, with the same ratio.
+        """
+        beta, delta = self.definite_pair
+        if delta == 0:
+            W, Y = W[::-1], Y[::-1]
+        (w_neg, w_pos), (y_neg, y_pos) = W, Y
+
+        def difference(a, b, not_a, not_b):  # a - b = not_b - not_a, from the smaller terms
+            return a - b if b == 0 or a <= not_b else not_b - not_a
+
+        if r == beta:
+            return y_pos if tail == "lower" else y_neg
+        if r < beta:
+            if tail == "lower":
+                return difference(w_neg, y_neg, w_pos, y_pos)
+            return w_pos + y_neg
+        if tail == "lower":
+            return y_pos + w_pos
+        return difference(w_neg, y_pos, w_pos, y_neg)
+
+    def _cdf_at(self, r, backend, univariate_backend, tail="lower", **solver_kwargs):
         if np.isnan(r):
             return np.nan
         if np.isinf(r):
-            return 1.0 if r > 0 else 0.0
+            return 1.0 if (r > 0) == (tail == "lower") else 0.0
         W, s0 = self._inner(r)
-        pW = self._prob_W_negative(W, s0, univariate_backend)
-        pY = self._prob_Y_negative(univariate_backend)
+        probs_W = self._sign_probs(W, s0, univariate_backend)
+        probs_Y = self._probs_Y(univariate_backend)
         if self.definite_pair is not None:
-            beta, delta = self.definite_pair
-            return 2 * delta * np.heaviside(r - beta, 0.5) + (1 - 2 * delta) * (
-                pY + np.sign(r - beta) * pW
-            )
+            return self._definite_tail(r, probs_W, probs_Y, tail)
         sh, th = self._outer
         WY = BivariateSaddlePointApprox(self.cgf.ldot(self._transform(r)))
-        pWY = WY.cdf(t=np.array([sh, th + r * sh]), backend=backend, **solver_kwargs)
-        return pW + pY - 2 * float(pWY)
+        pWY = float(WY.cdf(t=np.array([sh, th + r * sh]), backend=backend, **solver_kwargs))
+        if tail == "lower":
+            return probs_W[0] + probs_Y[0] - 2 * pWY
+        return probs_W[1] - probs_Y[0] + 2 * pWY
 
-    def cdf(self, r, backend="Kolassa", univariate_backend="LR", fillna=np.nan, **solver_kwargs):
+    def cdf(
+        self,
+        r,
+        backend="Kolassa",
+        univariate_backend="LR",
+        fillna=np.nan,
+        tail="lower",
+        **solver_kwargs,
+    ):
         r"""
-        Saddle point approximation of :math:`P(R<r)`.
+        Saddle point approximation of :math:`P(R<r)`, or of :math:`P(R>r)`.
 
         Parameters
         ----------
@@ -552,13 +599,29 @@ class RatioSaddlePointApprox:
             :math:`P(Y<0)`: 'LR' (default) or 'BN'.
         fillna : float, optional
             The value to replace NaNs with.
+        tail : str, optional
+            ``"lower"`` (default) for :math:`P(R<r)`, or ``"upper"`` for :math:`P(R>r)`. For a
+            denominator of one sign, either tail keeps its relative accuracy when it is small,
+            where one minus the other is lost to rounding below about 1e-16. For other pairs
+            it is a sum of terms that can cancel, with a rounding error of about 1e-16.
         **solver_kwargs
-            Passed on to :meth:`BivariateSaddlePointApprox.cdf`.
+            Passed on to :meth:`BivariateSaddlePointApprox.cdf`, e.g., ``order``. Not accepted
+            for a definite pair, which needs no bivariate cdf.
         """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        if self.definite_pair is not None and solver_kwargs:
+            raise TypeError(
+                "cdf() of a definite pair uses no bivariate cdf, and does not accept "
+                + ", ".join(repr(k) for k in solver_kwargs)
+            )
         wrapper = PandasWrapper(r)
         r = np.asarray(r, dtype=float)
         y = np.array(
-            [self._cdf_at(rr, backend, univariate_backend, **solver_kwargs) for rr in r.ravel()],
+            [
+                self._cdf_at(rr, backend, univariate_backend, tail, **solver_kwargs)
+                for rr in r.ravel()
+            ],
             dtype=float,
         ).reshape(r.shape)
         y = np.where(np.isnan(y), fillna, y)
