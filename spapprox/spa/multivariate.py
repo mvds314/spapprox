@@ -1368,6 +1368,68 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         self._conditional_pdf_normalization_cache[key] = val
         return val
 
+    def _at_support_boundary(self, x, t):
+        r"""
+        Whether the solution(s) ``t`` of the saddle point equation at ``x`` have diverged: one
+        boolean for each point.
+
+        On the boundary of the convex hull of the support there is no solution: :math:`K'(t)`
+        tends to :math:`x` as :math:`t` runs off to infinity in some direction, and the solver
+        stops where the difference drops below its tolerance, or below rounding. A small
+        :math:`K''(t)` does not tell this from a genuine solution far in a tail. Moving on by a
+        tenth does: at a genuine solution :math:`K'(t)` then moves away from :math:`x`, about as
+        far as :math:`K''(t)` predicts. On the boundary it comes closer, although the density
+        changes, or it is stuck in rounding. The directions tried are those in which the variance
+        has nearly vanished, separately and together.
+        """
+        x, t = np.asarray(x, dtype=float), np.asarray(t, dtype=float)
+        if t.ndim == 2:
+            x = np.broadcast_to(x, t.shape)
+            return np.array([self._at_support_boundary(xx, tt) for xx, tt in zip(x, t)], bool)
+        if not (np.isfinite(t).all() and np.isfinite(x).all()):
+            return False
+        V = np.asarray(self.cgf.d2K0, dtype=float)
+        H = np.asarray(self.cgf.d2K(t), dtype=float)
+        logdet = _logdet_covariance(H)
+        if np.isnan(logdet) or np.isnan(_logdet_covariance(V)):
+            return False
+        # In the coordinates of uncorrelated variables with unit variance, C^{-1} X
+        C = np.linalg.cholesky(V)
+        eig, U = np.linalg.eigh(np.linalg.solve(C, np.linalg.solve(C, H).T))
+        small = eig < self._vanishing_eigenvalue
+        if not small.any():
+            return False
+        eig, U = eig[small], U[:, small]
+        to_u = np.linalg.solve(C.T, U).T
+        s = U.T @ (C.T @ t) / 10
+        # One row for each direction, and one for all of them together
+        moves = np.vstack([np.diag(s), s])
+
+        def residual(tt):
+            return np.abs(to_u @ (np.asarray(self.cgf.dK(tt), dtype=float) - x))
+
+        # Rounding of K'(t), which is close to x
+        noise = np.abs(to_u) @ (8 * np.finfo(float).eps * np.abs(x))
+        start = np.maximum(2 * residual(t), noise)
+        for move in moves:
+            moved, further = move != 0, t + move @ to_u
+            with np.errstate(all="ignore"):
+                dist = residual(further)[moved]
+                closer = np.all(dist <= start[moved])
+                predicted = np.abs(eig * move)[moved]
+                stuck = np.all((dist <= predicted / 10) & (predicted > 2 * start[moved]))
+                if not moved.any() or not (closer or stuck):
+                    continue
+                change = _logdet_covariance(self.cgf.d2K(further)) - logdet
+            # NaN: the variance has vanished altogether
+            if stuck or not abs(change) <= 0.1:
+                return True
+        return False
+
+    # Only directions in which the variance has dropped below this fraction of that at t=0 are
+    # examined by _at_support_boundary. The solvers stop at about 1e-8.
+    _vanishing_eigenvalue = 1e-4
+
     @type_wrapper(xloc=1)
     def _spapprox_pdf(self, x, t, fillna=np.nan):
         t = np.asanyarray(t)
@@ -1545,7 +1607,9 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             \hat f(x) = \frac{\exp\left(K(t) - t^\top x\right)}{(2\pi)^{d/2}
             \sqrt{\det K''(t)}},
 
-        where :math:`t` solves the saddle point equation :math:`K'(t)=x`.
+        where :math:`t` solves the saddle point equation :math:`K'(t)=x`. On the boundary of the
+        convex hull of the support, e.g., where a binomial component is 0, it has no solution, and
+        ``fillna`` is returned.
 
         With ``order=2``, the second-order approximation of Butler (2007), (3.37)-(3.38),
         McCullagh (1987), Section 6.3,
@@ -1594,16 +1658,15 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             applications to risk management. arXiv:1510.01858, (5).
         """
         _check_order(order)
+        if x is not None and t is None:
+            t = np.array(self._dK_inv(x, **solver_kwargs), dtype=float)
+            t[self._at_support_boundary(x, t)] = np.nan
         if order == 1:
-            return super().pdf(
-                x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, **solver_kwargs
-            )
+            return super().pdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna)
         if x is None and t is None:
             raise ValueError("either x or t should be specified")
         if x is None:
             x = self.cgf.dK(t)
-        elif t is None:
-            t = self._dK_inv(x, **solver_kwargs)
         wrapper = PandasWrapper(x)
         x, t = np.asanyarray(x), np.asanyarray(t)
         with np.errstate(invalid="ignore"):

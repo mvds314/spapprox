@@ -447,6 +447,14 @@ Poissons (3, 4) at (2, 3): KL 0.181, Wang 0.1835 vs exact 0.183. Wang is less ac
 dependence (4% on the Kolassa-Li binomial sums vs 0.1% for KL). All-zero `delta` is the
 continuous cdf.
 
+### Density on the boundary of the support
+
+`pdf(x=...)` returns `fillna` on the boundary of the convex hull of the support, where the saddle
+point diverges but `dK_inv` still returns a large finite `t`. `_at_support_boundary(x, t)` moves `t`
+on by a tenth in the directions whose variance has nearly vanished and checks that `dK` moves away
+from `x` as `d2K` predicts. A tiny `d2K` alone proves nothing: genuine far tails have it too. A given
+`t` is not checked. `tests/test_mvar_pdf_boundary.py`.
+
 ### Second-order density
 
 `pdf(order=2)` multiplies by $1+\rho_4/8-\rho_{13}/8-\rho_{23}/12$
