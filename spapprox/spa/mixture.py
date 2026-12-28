@@ -37,6 +37,7 @@ from .base import (
     _outlier_counts,
     _outlier_indices,
     _parse_delta,
+    _replace_too_small,
     _saddle_point_offset,
 )
 from .multivariate import (
@@ -527,7 +528,8 @@ class MixtureSaddlePointApprox:
         interpolation around
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
-        and the corrections of :func:`_order2_unreliable` and :func:`_chernoff_cap`, but for all components in one go. ``None``
+        and the corrections of :func:`_order2_unreliable`, :func:`_replace_too_small` and
+        :func:`_chernoff_cap`, but for all components in one go. ``None``
         for other options (e.g., ``backend="BN"``) or without ``_batch_derivatives``.
         ``derivatives`` replaces ``_batch_derivatives``, for other cgfs of the same structure, see
         :meth:`_batched_gordy_parts`.
@@ -585,9 +587,18 @@ class MixtureSaddlePointApprox:
                 sign = 1 if tail == "lower" else -1
                 y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
             Kt, X, d2Kt, d3Kt, d4Kt = derivatives(T)
+
+            def fallback():
+                return interpolated(_barndorff_nielsen, sps.norm.cdf(limit))
+
             if order == 2:
                 kappa = _second_order_terms(d2Kt, d3Kt, d4Kt)[1]
-                y = np.where(_order2_unreliable(y, first, X, T, Kt, kappa), first, y)
+                bad = _order2_unreliable(y, first, X, T, Kt, kappa)
+                # interpolated uses its own h, not that of the cubic above
+                first = _replace_too_small(first, X, T, Kt, tail, fallback)
+                y = np.where(bad, first, y)
+            else:
+                y = _replace_too_small(y, X, T, Kt, tail, fallback)
             y = _chernoff_cap(
                 y,
                 X,
@@ -595,7 +606,7 @@ class MixtureSaddlePointApprox:
                 Kt,
                 tail,
                 first=first if order == 2 else None,
-                fallback=lambda: interpolated(_barndorff_nielsen, sps.norm.cdf(limit)),
+                fallback=fallback,
             )
         return y
 
