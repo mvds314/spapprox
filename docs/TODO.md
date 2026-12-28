@@ -1550,6 +1550,62 @@ number without a warning come first.
   Same values, 7 ms for both at `n = 70`. The batch axes (`...`) still have to be added.
 - **Source:** `butler-serial-correlograms` in literature_skills (Butler and Paolella 1998).
 
+### [ ] 96. A zero-truncated lattice sum: `pdf` at the lower end of the support is nonsense
+
+- **Where:** `_at_support_end` (`spapprox/spa/univariate.py:721`), for `compound(..., given_positive=True)`
+- **What:** `pdf` returns a large number without a warning, where `geometric` and other lattice cgfs give `fillna`.
+- **Repro (retested, 26.12.97):** `c = compound(poisson(2), geometric(0.4), given_positive=True)`;
+  `UnivariateSaddlePointApprox(c).pdf(1., delta=1)` is 335.24 (exact 0.1252). At 5 it is fine. `cdf(1., delta=1)` is 0.1186.
+- **Cause (probable):** `c.support()` is `(0.9999999939, inf)`, so 1 is not recognized as the end (tolerance 1e-14). Read from the
+  code; no fix tried.
+- **Fix:** give the truncated cgf its exact lower end, or widen the tolerance for a lattice.
+- **Source:** `davison-birth-death` in literature_skills (Davison, Hautphenne and Kraus 2021).
+
+### [ ] 97. `RuinProbability.psi` loses small probabilities, and accepts `tail`
+
+- **Where:** `spapprox/spa/ruin.py:272`, `out[pos] = ... * (1 - F)`
+- **What:** `1 - F` has no digits left below about 1e-15. With `t` and `backend="Skovgaard"` the result is multiplied by `psi(u)`, so
+  it is lost too; the default `"Seal"` is fine.
+- **Repro (retested, 26.12.97):** `r = RuinProbability(exponential(), intensity=0.7, premium=1)`, exact `0.7 exp(-0.3 u)`:
+
+  | `u` | exact     | `r.psi(u)` | `0.7 * r.approx.cdf(u, tail="upper")` |
+  | --- | --------- | ---------- | ------------------------------------- |
+  | 10  | 0.034851  | 0.035028   | 0.035028                              |
+  | 120 | 1.624e-16 | 1.554e-16  | 1.689e-16                             |
+  | 150 | 2.004e-20 | 0.0        | 2.091e-20                             |
+
+- **Also:** `r.psi(10., tail="upper")` passes `tail` on to `cdf` and returns 0.66497, `rho F`, without a warning.
+- **Fix:** call `cdf(..., tail="upper")` and drop `1 -`; refuse a `tail` from the caller.
+- **Source:** `butler-analytic-continuation` in literature_skills (Butler 2019).
+
+### [ ] 98. `RatioSaddlePointApprox.cdf` ignores unknown keywords for a definite pair
+
+- **Where:** `_cdf_at` (`spapprox/spa/ratio.py:517`): the branch `if self.definite_pair is not None` returns without using
+  `**solver_kwargs`
+- **What:** a caller who asks for the upper tail gets the lower one, without an error.
+- **Repro (retested, 26.12.97):** F(3, 5) as a ratio:
+  `S = RatioSaddlePointApprox.from_quadratic_forms(np.diag([1 / 3] * 3 + [0] * 5), np.diag([0] * 3 + [1 / 5] * 5))`.
+  `S.cdf(2.5)`, `S.cdf(2.5, tail="upper")`, `S.cdf(2.5, order=2)` and `S.cdf(2.5, nonsense=1)` are all 0.8249 (exact lower tail 0.8261,
+  upper 0.1739).
+- **Fix:** raise a `TypeError` for keywords that are not used. Item 93 asks for a real `tail="upper"`.
+
+### [ ] 99. `von_mises_cumulants` of a trimmed mean is far off, without a warning
+
+- **Where:** `spapprox/cgfs.py:2799`
+- **What:** a trimmed mean has kinks in the weights, so the numerical derivatives fail. The docstring rules out quantiles but does not name
+  trimmed means.
+- **Repro (retested, 26.12.97):** 10% trimmed mean, `x = np.random.default_rng(0).exponential(size=n)` with one generator for all `n` in turn, against
+  100,000 bootstrap samples. The first row is a kink exactly at the equal weights, the second is not:
+
+  | `n` | `step` | mean  | bootstrap mean | variance | bootstrap variance |
+  | --- | ------ | ----- | -------------- | -------- | ------------------ |
+  | 10  | 0.01   | 37.28 | 1.17           | 897      | 0.293              |
+  | 11  | 0.01   | 1.026 | 1.067          | 0.0529   | 0.0653             |
+
+- **Fix:** name trimmed means and other L statistics with a kinked weight function in the docstring; perhaps compare two steps and warn. That catches
+  `n = 10` (`step=0.05` gives a mean of 8.27), not `n = 11`, where both steps give the same wrong answer.
+- **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
+
 ### [ ] 92. Smaller bugs
 
 - [ ] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
@@ -1559,6 +1615,8 @@ number without a warning come first.
       Difference of the means of `binomial(10, 0.5)` and `binomial(15, 0.3)`: lower end 7.2e-12, exact 1.40e-11; upper end with
       `correction=2` 2.6e-6, exact 4.6e-6. Retested.
 - [ ] The same at the lower end of a Poisson: `cdf(0, delta=1)` of `poisson(1.8)` is 0.1587, exact 0.1653.
+      And of a binomial: `cdf(0, delta=1)` of `binomial(10, 0.5)` is 0.000925, exact 0.000977; `cdf(0)` without `delta` is exact. The `cdf`
+      docstring (`spapprox/spa/univariate.py:477`) promises the exact value at the ends. Retested on 26.12.97.
 - [ ] The cdf of a compound Poisson sum can fall below its atom: for `compound_poisson(5, exponential())` `cdf(0)` is 0.00674 but
       `cdf(0.01)` is 0.00640, exact 0.00708. The atom could serve as a floor.
 - [ ] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
@@ -1569,6 +1627,13 @@ number without a warning come first.
 - [ ] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
       `expected_shortfall(0.99)` 143.7, exact 26.9. It warns now, but the warning says to distrust a level next to an atom, not
       that the cdf itself is not monotone there. The cdf is 0.9995 at 2 and 0.9435 at 13. Retested.
+- [ ] `conditional_cdf(..., t0=vector)` raises `ValueError: cannot broadcast a non-scalar to a scalar array`, also with `t0=np.zeros(2)`: the
+      one-dimensional denominator gets the same `t0` (`_conditional_denominator_saddle`, `spapprox/spa/multivariate.py:281`). Retested on 26.12.97.
+- [ ] `conditional_cdf` is NaN, without a warning, when the conditioning value is far below its mean. For
+      `(sum g_j log u_j, sum u_j)` with independent `u_j ~ gamma(g_j)`, `g = (2, 3, 4)`, the answer does not depend on the scale: 0.05379 for a
+      sum of 0.1 to 1000. Without a `domain` in the cgf it is NaN from 0.01 down; with one it is right at 0.003 and NaN from 0.001 down.
+      The joint solver starts at zero and the root is near `-9 / sum`. The caller can rescale; say so in the docstring, or warn. Retested on
+      26.12.97.
 
 Accuracy and documentation:
 
@@ -1598,6 +1663,12 @@ Accuracy and documentation:
 - [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
       a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
 - [ ] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
+- [ ] `MixtureSaddlePointApprox.pdf` (`spapprox/spa/mixture.py:607`) normalizes by default, also with `delta=1`; the univariate `pdf(delta=1)` does
+      not. For `poisson(2)` and `geometric(0.4)` at 5: 0.08693 against 0.09011. Use the same default, or say so in the docstring. Retested on
+      26.12.97.
+- [ ] `expected_shortfall(backend="x")` says "backend must be either 'Martin' or 'BW'" (`_check_pe_options`, `spapprox/spa/univariate.py:2719`), but
+      it takes `"Gordy"` too. Retested on 26.12.97.
+- [ ] `docs/expected_shortfall_plan.md` still lists the second-order partial expectation and Gordy's alternative as open; both exist.
 - [ ] README, "The pdf is normalized by numerical integration by default": ratios are not (`normalize_pdf=False`).
 
 Missing features, only if wanted. Searched for in the code, not found:
