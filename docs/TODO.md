@@ -1504,6 +1504,47 @@ number without a warning come first.
 - **Repro (retested):** `from_vasicek(np.ones(20), np.full(20, 0.02), 0.2, nodes=400)`; `nodes=300` works.
 - **Fix:** compute the nodes another way (`scipy.special.roots_hermitenorm`, to be checked), or limit `nodes` with a message.
 
+### [ ] 93. The ratio cdf is exactly 0 far in the lower tail
+
+- **Where:** `support()` (`spapprox/spa/univariate.py:2425`) and `_at_support_end` (`:721`), reached from
+  `RatioSaddlePointApprox.cdf` (`spapprox/spa/ratio.py:535`)
+- **What:** for the variable `X_r = U - rV` at a very negative `r`, `support()` infers `(0, inf)`, though `X_r` takes both signs.
+  `cdf` then treats 0 as an end of the support and returns 0, without a warning.
+- **Repro (retested, 26.12.91):** `e2/e1` with means 2 and 0.2:
+  `S = RatioSaddlePointApprox.from_quadratic_forms(np.array([[0, .5], [.5, 0]]), np.diag([1., 0]), mu=np.array([.2, 2.]))`.
+  `S.cdf(-3e5)` is 3.18e-6 (exact 2.63e-6), but `S.cdf(-5e5)` and `S.cdf(-1e6)` are 0.0 (exact at -1e6: 7.89e-7; the formula itself
+  gives 9.54e-7). `1 - S.cdf(5e5)` is 0 as well.
+- **Also:** `RatioSaddlePointApprox.cdf` has no `tail="upper"`, so a small upper tail is lost in `1 - cdf`.
+- **Source:** `butler-quadratic-ratios` in literature_skills (Butler and Paolella 2008).
+
+### [ ] 94. The default upper tail of a very skewed inverse Gaussian is far too small
+
+- **Where:** `cdf(tail="upper")`, `backend="LR"`, `order=1`; `_bound_cdf` (`spapprox/spa/univariate.py:657`) falls back to
+  Barndorff-Nielsen only when the value leaves [0, 1]
+- **What:** the formula, not the code. With shape/mean `phi`, the Lugannani-Rice error is worst just above `phi = 0.5`, and there is
+  no warning.
+- **Repro (retested, 26.12.91):** `UnivariateSaddlePointApprox(inverse_gaussian(1 / phi, phi))`, approximation over exact:
+
+  | `phi` | exact tail | default | `backend="BN"` | `order=2` |
+  | ----- | ---------- | ------- | -------------- | --------- |
+  | 0.51  | 1e-3       | 0.189   | 0.679          | 1.268     |
+  | 0.51  | 3e-7       | 0.086   | 0.748          | 1.121     |
+  | 1     | 3e-7       | 0.559   | 0.835          | 1.051     |
+  | 2     | 3e-7       | 0.800   | 0.904          | 1.019     |
+
+- **Fix:** at least say so in the docstring of `cdf`, which now warns about very skewed variables only under `order=2`; perhaps warn
+  when `"LR"` and `"BN"` differ much.
+- **Source:** `butler-tauberian-errors` in literature_skills (Butler and Wood 2019).
+
+### [ ] 95. `multivariate_quadratic_form` is slow for a few dozen observations
+
+- **Where:** the two `np.einsum` calls in `fourth` (`spapprox/cgfs.py:1056`, `:1060`), called in the constructor for `d4K0` (`:1084`)
+- **Repro (retested, 26.12.91):** 3 lag matrices, one thread: 0.2 s for `n = 20`, 5 s for `n = 44`.
+- **Fix:** `optimize=True` is not enough (2.2 s for `n = 44`, 14 s for `n = 70`). Form the matrix products first:
+  `P = einsum("iab,jbc->ijac", B, B)`, then `tr4[i,j,k,l] = sum(P[i,j] * P[k,l].T)`; and for `W` first `(y_p A_q) G` and `A_r y_s`.
+  Same values, 7 ms for both at `n = 70`. The batch axes (`...`) still have to be added.
+- **Source:** `butler-serial-correlograms` in literature_skills (Butler and Paolella 1998).
+
 ### [ ] 92. Smaller bugs
 
 - [ ] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
