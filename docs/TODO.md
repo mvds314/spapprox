@@ -1637,6 +1637,29 @@ number without a warning come first.
   - [ ] a kink away from the equal weights, as for `n = 11`, still gives no warning
 - **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
 
+### [ ] 100. `jensen_multivariate_gamma` declares too small a domain: NaN densities
+
+- **Where:** `spapprox/cgfs.py:1484`, `domain=Domain(l=1 / np.diag(sigma), dim=dim)`, and the docstring ("the linear outer bound
+  `t_i < 1/Sigma_ii`")
+- **What:** `t_i < 1/Sigma_ii` bounds the cgf of a marginal, where the other `t` are 0. The joint cgf is finite wherever
+  `Sigma^{-1} - T` is positive definite, and there `t_i` goes up to `(Sigma^{-1})_ii >= 1/Sigma_ii` when another `t_j` is negative
+  enough. So the declared bound cuts off part of the domain. `K` is NaN there, and points with their saddle point in that part get
+  no density, without a warning.
+- **Repro (retested, 26.12.106):** shape 2, `sigma = [[1, r], [r, 1]]`, `r = sqrt(0.5)`; the exact density is Kibble's (Bessel form).
+  `c.K([-5, 1.5])` is NaN, exact 0.575364 (by integration; `multivariate_quadratic_form` gives it too).
+  `MultivariateSaddlePointApprox(c).pdf(x, normalize_pdf=False)`:
+
+  | `x`     | now      | with the fix | exact    |
+  | ------- | -------- | ------------ | -------- |
+  | (2, 3)  | 4.961e-2 | 4.961e-2     | 4.589e-2 |
+  | (1, 6)  | NaN      | 9.087e-4     | 8.404e-4 |
+  | (15, 3) | NaN      | 7.282e-8     | 6.866e-8 |
+
+  Of 300 random points from the law itself, 3% are NaN at correlation 0.5 (shape 2), 28% at 0.8 (shape 2) and 21% at 0.5 (shape 0.5).
+- **Fix:** `Domain(l=np.diag(sigma_inv), dim=dim)`. With that bound none of the 900 points is NaN. `K` already returns NaN where
+  `Sigma^{-1} - T` is not positive definite. Correct the docstring and the line under "Additional distributions" too.
+- **Source:** `kotz-multivariate-continuous` in literature_skills (Kotz, Balakrishnan and Johnson 2000, Chapter 48).
+
 ### [ ] 92. Smaller bugs
 
 - [ ] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
@@ -1872,13 +1895,26 @@ These would go into cgfs.py
       skewed version is not possible: its cgf is infinite on one side of zero
 - [x] faster (asymmetric) generalized normal cgf: fixed double exponential quadrature,
       vectorized over `t`, see `docs/asym_gen_norm_speed.md`
-- add Cheriyan and Ramabhadran's multivariate gamma distribution (Kotz 2000)
+- add Cheriyan and Ramabhadran's multivariate gamma distribution (Kotz 2000, Section 48.3.1). No new cgf needed: for shapes
+      `theta_0, ..., theta_k` it is `MultivariateCumulantGeneratingFunction.from_univariate(*[gamma(s) for s in theta]).ldot(A)` with
+      `A = np.hstack([np.ones((k, 1)), np.eye(k)])`. Checked for `k = 3`: `K`, `dK` and `d2K` are exact. Other 0/1 matrices `A` give McKay's
+      law, running sums (Mathai and Moschopoulos 1992) and Prekopa and Szantai's law, so a factory that takes `A` covers them all.
+      `(0.7, 1.1, 2, 0.4)` at `t = (0.2, -0.3, 0.4)`: `K = 0.174732087774`, `dK = (2.375, 2.5384615385, 1.6666666667)`
+- add Gaver's multivariate gamma (Kotz 2000, Section 48.3.2): shape `a`, one correlation `r` for all pairs,
+      `K = -a log((P - r) / (1 - r))`, `P = prod(u_j)`, `u_j = 1 - (1 - r) t_j`, finite for `u_j > 0` and `P > r`. With `e_j = (1 - r) / u_j`
+      and `D = P - r`: `K_j = a P e_j / D`, `K_ij = a r P e_i e_j / D^2`, `K_jj = a P^2 e_j^2 / D^2`. In two dimensions it is
+      `jensen_multivariate_gamma` with squared correlation `r`. `a = 1.3`, `r = 0.4`, `t = (0.2, -0.3, 0.4)`: `K = 0.562740640434`,
+      `dK = (1.7973606315, 1.3404045387, 2.0811544154)`, `K_12 = 0.9393111592`
+- add the Farlie-Gumbel-Morgenstern bivariate gamma (Kotz 2000, eq. 48.19, misprinted there): shapes `a, b`, `|lam| <= 1`, also
+      negative correlation, at most `1/pi` in size. `K = -a log(1 - t_1) - b log(1 - t_2) + log(1 + lam m_a(t_1) m_b(t_2))` for `t_i < 1`,
+      `m_a(t) = 2 betainc(a, a, 1 / (2 - t)) - 1`, `m_a'(t) = 2 (1 - t)^(a - 1) (2 - t)^(-2a) / B(a, a)`. `a = 1.7`, `b = 2.6`, `lam = -0.8`,
+      `t = (0.3, -0.4)`: `K = -0.215301451739`, `dK = (2.6286781063, 1.7524598092)`, `K_12 = -0.3835299411`
 - [x] add Jensen's multivariate Gamma (See Butler 2007, page 77): `jensen_multivariate_gamma`;
       the domain is declared as the linear outer bound `t_i < 1/sigma_ii`, K is NaN beyond the
       positive definiteness boundary
 - [x] multinomial distribution (see Butler 2007, page 80): `multinomial`, cgf of the first k-1 counts
 - [x] add bivariate poisson distribution (see Butler 2007, page 81): `bivariate_poisson`
-- add multivariate exponential as special case of gamma
+- add multivariate exponential as special case of gamma: shape 1 in `jensen_multivariate_gamma` (Moran-Downton in two dimensions) or in Gaver's law above
 - also see Butler 2007, page 90 for higher order expansions
 - [x] add multinomial bootstrap of the mean: `multivariate_empirical` with
       `multivariate_sample_mean`, the vector analogues of the univariate factories
