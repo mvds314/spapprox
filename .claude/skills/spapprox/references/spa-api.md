@@ -447,7 +447,8 @@ $\mathbf{x}+\delta$ with `_wang_rho` $=(1-e^{-t\delta})/\delta$ in $u,\tilde u$ 
 `_bivariate_formula` (Wang 1990 Thms 2-3; like univariate `correction=1`; the axis limit gets
 $-\delta/(2\sqrt{K_{ii}})$). `"Kolassa"` forwards to the multivariate path. Independent
 Poissons (3, 4) at (2, 3): KL 0.181, Wang 0.1835 vs exact 0.183. Wang is less accurate under
-dependence (4% on the Kolassa-Li binomial sums vs 0.1% for KL). All-zero `delta` is the
+dependence (4% on the Kolassa-Li binomial sums vs 0.1% for KL). `_inner_order` picks its order of
+integration; if only one order exists (cgf infinite at a projection), it takes that one and warns. All-zero `delta` is the
 continuous cdf.
 
 ### Density on the boundary of the support
@@ -555,7 +556,9 @@ bracket=None, tau_hat=None)` approximates the density of the root $\hat\tau\in\m
 $\sum_i \psi(x_i;\tau) W_i = 0$, with `psi(x, tau)` returning shape `(n, p)` and `dpsi`
 shape `(n, p, p)` (central differences by default). Unlike the scalar class it needs the
 weighted structure, since the scalar Jacobian trick $\partial_\tau K/\hat s_S$ has no matrix
-analogue:
+analogue
+(both classes warn if the numerical Jacobian is exactly zero, as for `sign(x - tau)`; jumps
+of a score that also moves are missed):
 
 $$f(\tau) \approx \Big|\det \textstyle\sum_i K_W'(a_i)\,\partial\psi_i/\partial\tau^\top\Big|
 \, f_{T,S}(t, 0) / f_T(t), \qquad a_i = s_T + s_S^\top \psi_i .$$

@@ -2820,6 +2820,11 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         wrong order, the approximation error can be an order of magnitude larger, e.g.,
         under strong dependence.
 
+        The formula above needs :math:`K(\mathbf{s_0})`, the reversed one
+        :math:`K(\mathbf{t_0})`. If only one of them is finite, that order is used, whatever the
+        rule says, with a ``RuntimeWarning``: the result can be far off, e.g., 0.304 for an exact
+        probability of 0.406. The other backends do not have this problem.
+
         There are several cases that lead to singularities.
         First, following [4], if :math:`t=0` and :math:`s\neq0`, then :math:`\tilde n` should be replaced
         by its limiting value
@@ -2961,6 +2966,24 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
             np.sign(t[inner]), 2 * (self.cgf.K(t_outer) - self.cgf.K(t) + t[inner] * x[inner])
         )
 
+    def _inner_order(self, x, t):
+        """
+        The index of the variable to integrate over first: the one with the smaller
+        :math:`\\tilde w_0`, see :meth:`_wang_cdf`. If the cgf is infinite at the projection of
+        ``t`` that one order needs, the other one is used, with a warning.
+        """
+        w0 = [self._inner_w0(x, t, i) for i in (0, 1)]
+        if np.isfinite(w0[0]) != np.isfinite(w0[1]):
+            warnings.warn(
+                'backend="Wang" can integrate in one order only, as the cgf is infinite at a '
+                "projection of the saddle point on an axis. The other order may be the accurate "
+                'one, so the cdf can be far off; use backend="KL" or "Kolassa" instead',
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return 0 if np.isfinite(w0[0]) else 1
+        return 1 if w0[1] <= w0[0] else 0
+
     def _bivariate_formula(self, x, t, inner=None, **solver_kwargs):
         """
         Direct evaluation of the formula documented in :meth:`_spapprox_cdf` for a
@@ -2976,7 +2999,7 @@ class BivariateSaddlePointApprox(MultivariateSaddlePointApprox):
         elif t[1] == 0:
             inner = 1
         elif inner is None:
-            inner = 1 if self._inner_w0(x, t, 1) <= self._inner_w0(x, t, 0) else 0
+            inner = self._inner_order(x, t)
         outer = 1 - inner
         t_outer = t.copy()
         t_outer[inner] = 0
