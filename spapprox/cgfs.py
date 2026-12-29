@@ -45,6 +45,7 @@ import warnings
 import numpy as np
 from scipy.optimize import brentq
 from scipy.special import (
+    betaln,
     digamma,
     expit,
     gammaln,
@@ -454,6 +455,185 @@ def gumbel(loc=0, scale=1):
         d3K=lambda t: -polygamma(2, 1 - t),
         d4K=lambda t: polygamma(3, 1 - t),
         domain=Domain(l=1),
+        loc=loc,
+        scale=scale,
+    )
+
+
+def loggamma(a=1, loc=0, scale=1):
+    r"""
+    Distribution of the logarithm of a gamma variable with shape ``a``, with location ``loc``
+    and scale ``scale``, as ``scipy.stats.loggamma(a, loc, scale)``.
+
+    For :math:`X=\log G` with :math:`G` a gamma variable with unit scale,
+    :math:`E[e^{tX}]=E[G^t]`, so the cgf is exact and in closed form,
+
+    .. math::
+        K(t) = \log\Gamma(a+t)-\log\Gamma(a), \qquad t>-a,
+
+    so :math:`t>-a/\text{scale}` for the scaled variable. Its derivatives are polygamma
+    functions, :math:`K^{(k)}(t)=\psi^{(k-1)}(a+t)`, and the saddle point
+    :math:`t=\psi^{-1}(x)-a` follows from the inverse of the digamma function :math:`\psi`.
+
+    Sums of these variables are logarithms of products and ratios of gamma variables:
+
+    - A gamma variable with scale :math:`b` has logarithm ``loggamma(a, loc=log(b))``.
+    - The product of independent gamma variables has the logarithm
+      ``loggamma(a1) + loggamma(a2)``, their ratio ``loggamma(a1) - loggamma(a2)``.
+    - The generalized gamma variable :math:`Z=bG^{1/c}`, as ``scipy.stats.gengamma(a, c,
+      scale=b)``, has logarithm ``loggamma(a, loc=log(b), scale=1/c)``. For :math:`0<c<1`,
+      :math:`Z` has no cgf to the right of zero itself.
+    - ``loggamma(1)`` is the Gumbel distribution of the minimum, ``-1 * gumbel()``.
+    - ``loggamma(1) - loggamma(1)`` is the standard logistic distribution.
+
+    Some books, among them [1] in its Section 8.3, use the name log-gamma for the distribution
+    of :math:`e^{-G}` instead.
+
+    Parameters
+    ----------
+    a : float, optional
+        Shape parameter of the gamma variable, positive. Default is 1.
+    loc : float, optional
+        Location. Default is 0.
+    scale : float, optional
+        Scale. Default is 1.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    Examples
+    --------
+    The upper tail of the product of two gamma variables with shapes 1.5 and 3 at 100, exact
+    2.51667e-06:
+
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> approx = spa.UnivariateSaddlePointApprox(spa.loggamma(1.5) + spa.loggamma(3))
+    >>> print(f"{approx.cdf(np.log(100), tail='upper'):.3e}")
+    2.523e-06
+
+    See ``examples/example_products.py``.
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1994) - Continuous Univariate Distributions, Volume 1,
+    Chapter 17, (17.28)-(17.29)
+    """
+    if not a > 0:
+        raise ValueError("a should be positive")
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t, a=a: gammaln(a + t) - gammaln(a),
+        dK=lambda t, a=a: digamma(a + t),
+        dK_inv=lambda x, a=a: _digamma_inv(x) - a,
+        d2K=lambda t, a=a: polygamma(1, a + t),
+        d3K=lambda t, a=a: polygamma(2, a + t),
+        d4K=lambda t, a=a: polygamma(3, a + t),
+        domain=Domain(g=-a),
+        loc=loc,
+        scale=scale,
+    )
+
+
+_GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
+
+
+def _polygamma_difference(n, z, b):
+    r"""
+    :math:`\psi^{(n)}(z+b)-\psi^{(n)}(z)` for :math:`z,b>0`, to machine precision. Vectorized in
+    ``z``.
+
+    For ``z`` above ``b`` the two terms cancel, so there the difference is computed as
+    :math:`\int_0^1 b\,\psi^{(n+1)}(z+bu)\,du` with Gauss-Legendre quadrature. The nearest
+    singularity of the integrand is then at :math:`u\leq-1`, so 16 nodes suffice.
+    """
+    z = np.asarray(z, dtype=float)
+    # polygamma(0, .) is the digamma function
+    nodes = z[..., None] + b * (_GL_NODES + 1) / 2
+    integral = b / 2 * (polygamma(n + 1, nodes) @ _GL_WEIGHTS)
+    return np.where(z > b, integral, polygamma(n, z + b) - polygamma(n, z))
+
+
+def _digamma_difference_inv(y, b):
+    r"""
+    The :math:`z>0` that solves :math:`\psi(z+b)-\psi(z)=y` for :math:`y>0`, by Newton's method
+    on the logarithms of both sides. Vectorized; NaN for ``y`` negative and infinity for ``y`` zero.
+
+    The start combines the limit :math:`1/z` for small ``z`` with :math:`\log(1+b/z)` for large
+    ``z``. For ``b`` from 1e-6 to 1e6 and ``z`` from 1e-10 to 1e14, 8 steps reach machine precision.
+    """
+    y = np.asarray(y, dtype=float)
+    with np.errstate(all="ignore"):
+        z = np.where(y > 0, np.maximum(b / np.expm1(y), min(1, b) / y), np.nan)
+        for _ in range(10):
+            g = _polygamma_difference(0, z, b)
+            slope = z * _polygamma_difference(1, z, b) / g
+            step = np.clip(np.log(g / y) / slope, -5, 5)
+            z = np.where(np.isfinite(step), z * np.exp(-step), z)
+    return np.where(y == 0, np.inf, z)
+
+
+def logbeta(a=1, b=1, loc=0, scale=1):
+    r"""
+    Distribution of the logarithm of a beta variable with shapes ``a`` and ``b``, i.e., of
+    :math:`\text{scale}\cdot\log B+\text{loc}` with :math:`B` as ``scipy.stats.beta(a, b)``.
+
+    For :math:`X=\log B`, :math:`E[e^{tX}]=E[B^t]`, so the cgf is exact and in closed form,
+
+    .. math::
+        K(t) = \log\frac{\Gamma(a+t)\,\Gamma(a+b)}{\Gamma(a)\,\Gamma(a+b+t)}, \qquad t>-a,
+
+    so :math:`t>-a/\text{scale}` for the scaled variable. Its derivatives are differences of
+    polygamma functions, :math:`K^{(k)}(t)=\psi^{(k-1)}(a+t)-\psi^{(k-1)}(a+b+t)`. The support is
+    :math:`(-\infty,0)`.
+
+    Sums give the logarithm of a product of independent beta variables, the distribution of
+    many likelihood ratio statistics of normal samples, such as Wilks' lambda of the
+    multivariate analysis of variance.
+
+    Parameters
+    ----------
+    a, b : float, optional
+        Shape parameters of the beta variable, positive. Default is 1, the uniform distribution,
+        whose logarithm is minus an exponential variable.
+    loc : float, optional
+        Location. Default is 0.
+    scale : float, optional
+        Scale. Default is 1.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import spapprox as spa
+    >>> cgf = spa.logbeta(a=2, b=2)
+    >>> round(float(cgf.dK0), 6)  # -1/2 - 1/3
+    -0.833333
+    >>> approx = spa.UnivariateSaddlePointApprox(cgf)
+    >>> round(float(approx.cdf(np.log(0.1))), 4)  # P(B <= 0.1), exact 0.0280
+    0.0277
+
+    See ``examples/example_products.py``.
+
+    References
+    ----------
+    [1] Butler (2007) - Saddlepoint Approximations with Applications
+    """
+    if not (a > 0 and b > 0):
+        raise ValueError("a and b should be positive")
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t, a=a, b=b: betaln(a + t, b) - betaln(a, b),
+        dK=lambda t, a=a, b=b: -_polygamma_difference(0, a + t, b),
+        dK_inv=lambda x, a=a, b=b: _digamma_difference_inv(-x, b) - a,
+        d2K=lambda t, a=a, b=b: -_polygamma_difference(1, a + t, b),
+        d3K=lambda t, a=a, b=b: -_polygamma_difference(2, a + t, b),
+        d4K=lambda t, a=a, b=b: -_polygamma_difference(3, a + t, b),
+        domain=Domain(g=-a),
         loc=loc,
         scale=scale,
     )

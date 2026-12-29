@@ -35,6 +35,8 @@ _ANALYTIC = {
     "gamma": (lambda: spa.gamma(3, 2), np.linspace(-1, 0.45, 7)),
     "inverse_gaussian": (lambda: spa.inverse_gaussian(2, 3), np.linspace(-0.5, 0.04, 7)),
     "gumbel": (lambda: spa.gumbel(1, 2), np.linspace(-2, 0.45, 7)),
+    "loggamma": (lambda: spa.loggamma(2, 1, 2), np.linspace(-0.8, 3, 7)),
+    "logbeta": (lambda: spa.logbeta(2, 3, 1, 2), np.linspace(-0.8, 3, 7)),
     "noncentral_chi2": (lambda: spa.noncentral_chi2(3, 2), np.linspace(-1, 0.45, 7)),
     "laplace": (lambda: spa.laplace(0, 2), np.linspace(-0.45, 0.45, 7)),
     "asymmetric_laplace": (

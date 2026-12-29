@@ -1704,14 +1704,21 @@ Accuracy and documentation:
 
 Missing features, only if wanted. Searched for in the code, not found:
 
-- [ ] Cgfs: beta (`1F1`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
+- [x] Logarithms of gamma and beta variables, from the `johnson-continuous-vol1` skill (chapter 17): `loggamma`, `logbeta`; products and
+      ratios of gammas, the generalized gamma, the logistic and Wilks' lambda follow, see `examples/example_products.py`. Not done:
+  - [ ] the exact law of `R = log(arithmetic mean / geometric mean)` of a gamma sample, whose cgf is
+        `n log Gamma(a - t/n) - n log Gamma(a) + log Gamma(n a) - log Gamma(n a - t) - t log n`, for tests and confidence intervals of
+        the shape. Checked in a prototype against 1e6 simulated samples
+  - [ ] a truncated gamma: a prototype with `hyp1f1` hung in the cdf, cause not known
+- [ ] Cgfs: beta (`1F1`; its logarithm is `logbeta`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
 - [ ] More than two means in `MarginalSaddlePointApprox` (DiCiccio, Martin and Young); a hazard from the scaled density.
 - [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
-      Wilks and related MANOVA statistics (Butler and Wood).
+      Wilks and related MANOVA statistics (Butler and Wood); the null distribution of Wilks' lambda is a sum of `logbeta`s. The
+      logarithm of a Weibull variable is `-1 * gumbel(...)` or `loggamma(1, loc, scale)`.
 - [ ] A random loss given default in `from_gaussian_copula` and `from_vasicek` (Huang and Oosterlee).
 - [ ] Bootstrap: strata or case-control weights in `MultivariateEstimatingEquationSaddlePointApprox` (Wang and Carroll); scores built
       from GMM moment conditions (Sowell); Kaplan-Meier weights (Jeganathan); control variates (Gigli).
