@@ -40,6 +40,8 @@ Classes
     can be exactly zero.
 :class:`ExtendedEmpiricalSaddlePointApprox`
     a density estimate from a sample, also outside its range (Fasiolo et al., 2018).
+:class:`GammaShapeInference`
+    tests and confidence intervals for the shape of a gamma distribution with unknown scale.
 
 Modules
 -------
@@ -59,6 +61,8 @@ Modules
     the extended empirical density estimate.
 :mod:`spapprox.spa.ruin`
     ruin probabilities.
+:mod:`spapprox.spa.gamma_shape`
+    inference on the shape of a gamma distribution.
 
 Every ``pdf`` and ``cdf`` accepts either ``x`` or the saddle point ``t``. Given ``t``,
 ``x=K'(t)`` is computed directly; given ``x``, the saddle point equation must be solved
@@ -95,6 +99,7 @@ from .bootstrap import (
     StudentizedMeanSaddlePointApprox,
 )
 from .empirical import ExtendedEmpiricalSaddlePointApprox
+from .gamma_shape import GammaShapeInference
 from .mixture import MixtureSaddlePointApprox, MultivariateMixtureSaddlePointApprox
 from .multivariate import BivariateSaddlePointApprox, MultivariateSaddlePointApprox
 from .ratio import MarginalSaddlePointApprox, RatioSaddlePointApprox
@@ -105,6 +110,7 @@ __all__ = [
     "BivariateSaddlePointApprox",
     "EstimatingEquationSaddlePointApprox",
     "ExtendedEmpiricalSaddlePointApprox",
+    "GammaShapeInference",
     "MarginalSaddlePointApprox",
     "MixtureSaddlePointApprox",
     "MultivariateEstimatingEquationSaddlePointApprox",

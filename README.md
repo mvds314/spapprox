@@ -173,6 +173,10 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   approximation or, where that fails, by numerical integration (`backend="integrate"`).
 - **Quadratic forms in normal variables:** `quadratic_form` and `weighted_chi2`, with
   `imhof_sf`, Imhof's (1961) exact tail, as a reference.
+- **Shape of a gamma distribution** (`GammaShapeInference`): tests, confidence intervals and a
+  median unbiased estimate of the shape when the scale is unknown, from the distribution of the
+  log ratio of the arithmetic to the geometric mean (`gamma_log_ratio`). They hold their level
+  in small samples; with shape 1 as the null hypothesis it is a test for exponential data.
 - **Ruin probabilities:** `RuinProbability(claims, intensity, premium)` gives the
   infinite-horizon ruin probability `psi(u)` in the Cramér-Lundberg model, from the compound
   geometric (Pollaczek-Khinchine) representation with `equilibrium(claims)`, the cgf of the
@@ -186,7 +190,7 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 
 | Univariate | Multivariate | Transformations |
 |---|---|---|
-| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `truncated_cgf` (from the first four cumulants of a statistic), `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
+| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `truncated_cgf` (from the first four cumulants of a statistic), `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
 
 Any other cgf can be supplied directly with `UnivariateCumulantGeneratingFunction` or
 `MultivariateCumulantGeneratingFunction`. Derivatives you do not supply are computed
@@ -297,6 +301,7 @@ needs `statsmodels`.
 | [`example_lines_of_business_atoms.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_lines_of_business_atoms.py) | the same with few claims, where a line can lose exactly zero: joint cdf, quantiles and expected shortfall with these atoms split off |
 | [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
 | [`example_ruin_finite_horizon.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_finite_horizon.py) | ruin before a time horizon, with and without diffusion, against exact values and Monte Carlo |
+| [`example_gamma_shape.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_gamma_shape.py) | tests and confidence intervals for the shape of a gamma distribution, and their coverage against the large-sample interval |
 | [`example_mixture.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_mixture.py) | a two-regime mixture: one day by mixing component approximations, the mean of 20 days with the mixture cgf |
 | [`example_test_no_effect.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_no_effect.py) | p-values of a test for no effect in nonparametric regression, the significance trace (Kuonen, 2001) |
 | [`example_test_linearity.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_test_linearity.py) | p-values of a test for a straight line against a smooth curve, compared with exact values (Kuonen, 2001) |
