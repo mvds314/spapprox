@@ -212,7 +212,7 @@ gives `fillna` without starting Newton. Shifts and scalings carry it over, sums 
 
 | Method | Operators | Behavior |
 |---|---|---|
-| `add(other, inplace=False)` | `+`, `-`, `radd`, `rsub` | scalar -> shifts `loc`; CGF -> sum of independent variables, building lazily-composed `K`/`dK`/`d2K`/`d3K` lambdas and intersecting domains |
+| `add(other, inplace=False)` | `+`, `-`, `radd`, `rsub` | scalar -> shifts `loc`; CGF -> sum of independent variables, intersecting domains. The sum keeps a flat list of its terms (`_terms`, see `_sum_terms`) and `K`/`dK`/... loop over it, so long sums do not hit the recursion limit. Not flat: multivariate + univariate, and a sum scaled by a matrix |
 | `mul(other, inplace=False)` | `*`, `/`, `rmul` | scalar only; scales both `loc` and `scale` |
 
 `__sub__` is `add(-other)`; `__rsub__` is `mul(-1).add(other)`.
