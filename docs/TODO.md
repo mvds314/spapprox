@@ -1509,7 +1509,7 @@ number without a warning come first.
 - **Repro (retested):** `from_vasicek(np.ones(20), np.full(20, 0.02), 0.2, nodes=400)`; `nodes=300` works.
 - **Fix:** compute the nodes another way (`scipy.special.roots_hermitenorm`, to be checked), or limit `nodes` with a message.
 
-### [ ] 93. The ratio cdf is exactly 0 far in the lower tail
+### [x] 93. The ratio cdf is exactly 0 far in the lower tail
 
 - **Where:** `support()` (`spapprox/spa/univariate.py:2425`) and `_at_support_end` (`:721`), reached from
   `RatioSaddlePointApprox.cdf` (`spapprox/spa/ratio.py:535`)
@@ -1521,6 +1521,11 @@ number without a warning come first.
   gives 9.54e-7). `1 - S.cdf(5e5)` is 0 as well.
 - **Also:** `RatioSaddlePointApprox.cdf` has no `tail="upper"`, so a small upper tail is lost in `1 - cdf`.
 - **Source:** `butler-quadratic-ratios` in literature_skills (Butler and Paolella 2008).
+- **Fixed (26.12.100):** the cgf of `X_r` ends at a finite `t` that its domain does not declare. `K'` is almost constant for long
+  before it diverges there, and `_dK_limit` (`spapprox/cgf_base.py`) took that for the end of the support. It now follows `K'` up to
+  the first NaN (`_dK_moves_before_nan`). `RatioSaddlePointApprox.cdf` has a `tail="upper"`.
+- **Left:** in this example, from about `|r| = 1e8` rounding in `K'` of `multivariate_quadratic_form` spoils the saddle point: at
+  -1e9 the cdf is 1.15e-9, where the formula gives 9.5e-10 and the exact value is 7.9e-10.
 
 ### [x] 94. The default upper tail of a very skewed inverse Gaussian is far too small
 
@@ -1569,7 +1574,7 @@ number without a warning come first.
 - **Fix:** give the truncated cgf its exact lower end, or widen the tolerance for a lattice.
 - **Source:** `davison-birth-death` in literature_skills (Davison, Hautphenne and Kraus 2021).
 
-### [ ] 97. `RuinProbability.psi` loses small probabilities, and accepts `tail`
+### [x] 97. `RuinProbability.psi` loses small probabilities, and accepts `tail`
 
 - **Where:** `spapprox/spa/ruin.py:272`, `out[pos] = ... * (1 - F)`
 - **What:** `1 - F` has no digits left below about 1e-15. With `t` and `backend="Skovgaard"` the result is multiplied by `psi(u)`, so
@@ -1585,8 +1590,9 @@ number without a warning come first.
 - **Also:** `r.psi(10., tail="upper")` passes `tail` on to `cdf` and returns 0.66497, `rho F`, without a warning.
 - **Fix:** call `cdf(..., tail="upper")` and drop `1 -`; refuse a `tail` from the caller.
 - **Source:** `butler-analytic-continuation` in literature_skills (Butler 2019).
+- **Fixed (26.12.100):** as proposed. `psi(150)` is 2.09e-20. `tail` raises a `TypeError`.
 
-### [ ] 98. `RatioSaddlePointApprox.cdf` ignores unknown keywords for a definite pair
+### [x] 98. `RatioSaddlePointApprox.cdf` ignores unknown keywords for a definite pair
 
 - **Where:** `_cdf_at` (`spapprox/spa/ratio.py:517`): the branch `if self.definite_pair is not None` returns without using
   `**solver_kwargs`
@@ -1596,6 +1602,8 @@ number without a warning come first.
   `S.cdf(2.5)`, `S.cdf(2.5, tail="upper")`, `S.cdf(2.5, order=2)` and `S.cdf(2.5, nonsense=1)` are all 0.8249 (exact lower tail 0.8261,
   upper 0.1739).
 - **Fix:** raise a `TypeError` for keywords that are not used. Item 93 asks for a real `tail="upper"`.
+- **Fixed (26.12.100):** keywords that a definite pair does not use raise a `TypeError`; `tail="upper"` is real, see item 93. A pair
+  that is not definite had the same trouble: `tail="upper"` went to the bivariate cdf only, which gave a negative probability.
 
 ### [ ] 99. `von_mises_cumulants` of a trimmed mean is far off, without a warning
 

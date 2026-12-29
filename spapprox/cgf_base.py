@@ -860,7 +860,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         with np.errstate(all="ignore"):
             xs = np.asarray(self.dK(ts, loc=loc, scale=scale), dtype=float)
             sd = float(np.sqrt(self.d2K0)) * abs(scale / self.scale)
-        xs = xs[: np.argmax(np.isnan(xs))] if np.any(np.isnan(xs)) else xs
+        nan_from = int(np.argmax(np.isnan(xs))) if np.any(np.isnan(xs)) else None
+        xs = xs[:nan_from]
         # K' increases, so from the first value that falls back on, they are no longer K': a
         # numerical derivative rounds to exactly 0 at a huge t, which would look converged
         with np.errstate(invalid="ignore"):
@@ -869,8 +870,13 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         if len(xs) < 3 or np.isinf(xs[-1]):
             return sign * np.inf
         d1, d2 = xs[-1] - xs[-2], xs[-2] - xs[-3]
-        if np.abs(d1) > rtol * max(sd, np.abs(xs[-1])):
+        tol = rtol * max(sd, np.abs(xs[-1]))
+        if np.abs(d1) > tol:
             return sign * np.inf
+        if nan_from is not None and len(xs) == nan_from:
+            # K' settled, and then the cgf ended between two of the points
+            if self._dK_moves_before_nan(ts[nan_from - 1], ts[nan_from], sign, tol, loc, scale):
+                return sign * np.inf
         # Aitken extrapolation of the (typically geometric) convergence
         limit = xs[-1] - d1**2 / (d1 - d2) if d1 != d2 else xs[-1]
         # K' increases, so a limit on the wrong side of the mean comes from beyond a pole that
@@ -878,6 +884,30 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         if sign * (limit - float(self.dK(0, loc=loc, scale=scale))) < -rtol * sd:
             return sign * np.inf
         return 0.0 if np.abs(limit) <= rtol * sd else float(limit)
+
+    def _dK_moves_before_nan(self, a, b, sign, tol, loc, scale, num=16, max_iter=14):
+        r"""
+        Whether :math:`K'` moves more than ``tol`` in the direction ``sign`` between ``a``, where
+        it is finite, and the point before ``b`` where it becomes NaN.
+
+        A cgf can end at a finite :math:`t` that its domain does not declare, such as that of a
+        quadratic form. :math:`K'` can be almost constant for long before it diverges there, which
+        looks like convergence to an end of the support. If the NaN is an overflow instead,
+        :math:`K'` stays constant up to it. The search narrows the interval around the first NaN by
+        a factor ``num`` at a time.
+        """
+        with np.errstate(all="ignore"):
+            start = float(self.dK(a, loc=loc, scale=scale))
+            for _ in range(max_iter):
+                ts = np.linspace(a, b, num + 1)
+                xs = np.asarray(self.dK(ts, loc=loc, scale=scale), dtype=float)
+                end = int(np.argmax(np.isnan(xs))) if np.any(np.isnan(xs)) else num
+                if np.any(sign * (xs[:end] - start) > tol):
+                    return True
+                if end == 0 or not abs(ts[end] - ts[end - 1]) < abs(b - a):
+                    return False
+                a, b = ts[end - 1], ts[end]
+        return False
 
     def _dK_inv_newton(self, x, t0=None, max_iter=100):
         r"""

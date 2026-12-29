@@ -680,7 +680,10 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
   `BivariateSaddlePointApprox(cgf.ldot([[1, -r], [0, 1]])).cdf(t=(s^, t^ + r s^))`
   (`backend`, Kolassa by default, as in the paper's Theorem 5). The outer saddle point
   `(s^, t^)`, `K'(s^, t^) = 0`, does not depend on `r` and is cached (`_outer`), so no
-  2-d root finding happens per `r`.
+  2-d root finding happens per `r`. `tail="upper"` gives `P(R>r)`; for a definite pair both
+  tails come from `_definite_tail` without `1 - p`, so small ones keep their relative accuracy.
+  Extra keywords (`order`, ...) go to the bivariate cdf; a definite pair has none and raises
+  `TypeError`.
 - **pdf**: Theorem 3, eq. (17): Daniels' density times a correction for `P(Y<0) > 0`, with
   the limit (18) at the removable singularity `r0 = -t^/s^` (switch at
   `|w^| < _singularity_tol`) and (19) for zero means. Not normalized by default.
@@ -848,9 +851,9 @@ is meant for further algebra (sums, means, compound sums).
 `RuinProbability(claims, intensity, premium)`: Pollaczek-Khinchine, `psi(u) = P(Z > u)`, `Z` a
 geometric sum (`negative_binomial(1, 1 - rho)`) of `equilibrium(claims)`. Holds
 `approx = UnivariateSaddlePointApprox(compound(count, eq, given_positive=True, p0=1 - rho))`;
-`psi(u)` is `rho (1 - approx.cdf(u))`, `rho` at `u = 0`, 1 below; `**kwargs` go to `cdf`
-(`order=2` helps). `adjustment_coefficient` reads the upper bound of the compound domain and
-checks `lam (M(R) - 1) = c R`, else `nan`. `lundberg_constant` is
+`psi(u)` is `rho approx.cdf(u, tail="upper")`, `rho` at `u = 0`, 1 below; `**kwargs` go to `cdf`
+(`order=2` helps), except `tail`, which raises `TypeError`. `adjustment_coefficient` reads the
+upper bound of the compound domain and checks `lam (M(R) - 1) = c R`, else `nan`. `lundberg_constant` is
 `(c - lam mu) / (lam M'(R) - c)`. Accuracy (`tests/test_ruin.py`, exact phase-type
 references): ~1-2% relative error up to `psi` ~ 1e-5; the first-order error grows slowly with
 `u`, the second-order one stays below 1%. `rho >= 1` raises. Plan:
