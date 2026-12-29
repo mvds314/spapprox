@@ -84,6 +84,44 @@ def _unwrap_scalar(x):
     return x
 
 
+def _sum_terms(cgf):
+    """
+    The independent terms of a cgf as a tuple of ``(cgf, loc, scale)``. A sum gives the terms it
+    was built from, with its own ``loc`` and ``scale`` worked into theirs. Any other cgf, and a
+    sum with a matrix for a scale, gives itself. So a sum of many cgfs stays flat, instead of
+    nesting one call per addition, which exceeds the recursion limit of Python from a few
+    hundred terms.
+
+    The ``loc`` and ``scale`` are bound here, so later changes to the operands don't leak in.
+    """
+    loc, scale = cgf.loc, cgf.scale
+    if cgf._terms is None or np.ndim(scale) == 2:
+        return ((cgf, loc, scale),)
+    if np.ndim(scale) == 0 and scale == 1 and np.all(np.asarray(loc) == 0):
+        return cgf._terms
+
+    def scaled(st):
+        # A vector scales the rows of a matrix
+        return (scale * st.T).T if np.ndim(st) == 2 else scale * st
+
+    terms = [(term, scale * lt, scaled(st)) for term, lt, st in cgf._terms]
+    first, lt, st = terms[0]
+    return ((first, lt + loc, st), *terms[1:])
+
+
+def _add_terms(terms, name):
+    """The function that sums the method ``name`` (``K``, ``dK``, ...) over ``terms``."""
+
+    def total(t):
+        first, loc, scale = terms[0]
+        out = getattr(first, name)(t, loc=loc, scale=scale)
+        for cgf, loc, scale in terms[1:]:
+            out = out + getattr(cgf, name)(t, loc=loc, scale=scale)
+        return out
+
+    return total
+
+
 class CumulantGeneratingFunction(ABC):
     r"""
     Base class for the cumulant generating function of a random variable (or vector) :math:`X`
@@ -171,6 +209,8 @@ class CumulantGeneratingFunction(ABC):
         self._dK0_raw_cache = dK0
         self._d2K0_raw_cache = d2K0
         self._d3K0_raw_cache = d3K0
+        # The terms of a sum of independent variables, see _sum_terms, set by add
+        self._terms = None
         if domain is None:
             domain = Domain()
         if not isinstance(domain, Domain):
@@ -1320,26 +1360,17 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     numdiff_backend=self._numdiff_backend,
                 )
                 out._dK_range = self._dK_range
+                out._terms = self._terms
                 return out
         elif isinstance(other, UnivariateCumulantGeneratingFunction):
             assert not inplace, "inplace not supported for UnivariateCumulantGeneratingFunction"
-            return UnivariateCumulantGeneratingFunction(
-                # Pass cumulant generating function and its derivatives
-                lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.K(t, scale=ss, loc=ls) + other.K(t, scale=so, loc=lo)
-                ),
-                dK=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.dK(t, loc=ls, scale=ss) + other.dK(t, loc=lo, scale=so)
-                ),
-                d2K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.d2K(t, scale=ss, loc=ls) + other.d2K(t, scale=so, loc=lo)
-                ),
-                d3K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.d3K(t, scale=ss, loc=ls) + other.d3K(t, scale=so, loc=lo)
-                ),
-                d4K=lambda t, ss=self.scale, so=other.scale: (
-                    self.d4K(t, scale=ss) + other.d4K(t, scale=so)
-                ),
+            terms = _sum_terms(self) + _sum_terms(other)
+            out = UnivariateCumulantGeneratingFunction(
+                _add_terms(terms, "K"),
+                dK=_add_terms(terms, "dK"),
+                d2K=_add_terms(terms, "d2K"),
+                d3K=_add_terms(terms, "d3K"),
+                d4K=_add_terms(terms, "d4K"),
                 # Extract scaled derivatives and pass them if unscaled derivatives are already computed
                 dK0=(
                     self.dK0 + other.dK0
@@ -1371,6 +1402,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 ),
                 numdiff_backend=self._numdiff_backend,
             )
+            out._terms = terms
+            return out
         else:
             raise ValueError(
                 "Can only add a scalar or another UnivariateCumulantGeneratingFunction"
@@ -1431,6 +1464,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     numdiff_backend=self._numdiff_backend,
                 )
                 out._dK_range = self._dK_range
+                out._terms = self._terms
                 return out
         else:
             raise ValueError("Can only multiply with a scalar")
@@ -3470,7 +3504,7 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 self.loc = self.loc + other
                 return self
             else:
-                return MultivariateCumulantGeneratingFunction(
+                out = MultivariateCumulantGeneratingFunction(
                     self._K,
                     dim=self.dim,
                     loc=self.loc + other,
@@ -3487,6 +3521,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     domain=self.domain,
                     numdiff_backend=self._numdiff_backend,
                 )
+                out._terms = self._terms
+                return out
         elif isinstance(other, UnivariateCumulantGeneratingFunction):
             assert not inplace, "inplace not supported for UnivariateCumulantGeneratingFunction"
             # Bind loc and scale at construction, so later changes to the operands don't leak in
@@ -3549,22 +3585,13 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         elif isinstance(other, MultivariateCumulantGeneratingFunction):
             assert not inplace, "inplace not supported for MultivariateCumulantGeneratingFunction"
             assert self.dim == other.dim, "Dimensions must be equal"
-            return MultivariateCumulantGeneratingFunction(
-                lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.K(t, scale=ss, loc=ls) + other.K(t, scale=so, loc=lo)
-                ),
-                dK=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.dK(t, loc=ls, scale=ss) + other.dK(t, loc=lo, scale=so)
-                ),
-                d2K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.d2K(t, scale=ss, loc=ls) + other.d2K(t, scale=so, loc=lo)
-                ),
-                d3K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.d3K(t, scale=ss, loc=ls) + other.d3K(t, scale=so, loc=lo)
-                ),
-                d4K=lambda t, ss=self.scale, so=other.scale, ls=self.loc, lo=other.loc: (
-                    self.d4K(t, scale=ss, loc=ls) + other.d4K(t, scale=so, loc=lo)
-                ),
+            terms = _sum_terms(self) + _sum_terms(other)
+            out = MultivariateCumulantGeneratingFunction(
+                _add_terms(terms, "K"),
+                dK=_add_terms(terms, "dK"),
+                d2K=_add_terms(terms, "d2K"),
+                d3K=_add_terms(terms, "d3K"),
+                d4K=_add_terms(terms, "d4K"),
                 # Extract scaled derivatives and pass them if unscaled derivatives are already computed
                 dK0=(
                     self.dK0 + other.dK0
@@ -3596,6 +3623,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 ),
                 numdiff_backend=self._numdiff_backend,
             )
+            out._terms = terms
+            return out
         else:
             raise ValueError("Can only add a scalar or another CumulantGeneratingFunction")
 
@@ -3621,7 +3650,7 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 self.scale = self.scale * other
                 return self
             else:
-                return MultivariateCumulantGeneratingFunction(
+                out = MultivariateCumulantGeneratingFunction(
                     self._K,
                     loc=self.loc * other,
                     scale=self.scale * other,
@@ -3638,6 +3667,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dim=self.dim,
                     numdiff_backend=self._numdiff_backend,
                 )
+                out._terms = self._terms
+                return out
         elif isinstance(other, list):
             return self.mul(np.asanyarray(other), inplace=inplace)
         elif isinstance(other, np.ndarray) and other.ndim == 1:
@@ -3649,7 +3680,7 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 self.scale = (other * np.asanyarray(self.scale).T).T
                 return self
             else:
-                return MultivariateCumulantGeneratingFunction(
+                out = MultivariateCumulantGeneratingFunction(
                     self._K,
                     loc=other * self.loc,
                     scale=(other * np.asanyarray(self.scale).T).T,
@@ -3666,6 +3697,8 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     dim=self.dim,
                     numdiff_backend=self._numdiff_backend,
                 )
+                out._terms = self._terms
+                return out
         else:
             raise ValueError("Can only multiply with a scalar or vector")
 
