@@ -849,6 +849,17 @@ is meant for further algebra (sums, means, compound sums).
   draws share their pdf normalization (`_ShiftedSaddlePointApprox`). Plan
   `docs/several_outliers_plan.md`.
 
+## GammaShapeInference
+
+`GammaShapeInference(x, order=2)`: `R = log(mean) - mean(log)` of a gamma sample is free of the
+scale and decreases stochastically in the shape `a`, so `P_a(R <= r)` increases in `a`:
+`"greater"` uses the lower tail, `"less"` the upper. `_solve` inverts a tail in `a` by `brentq` on
+the log probability, bracketed by chi-square quantiles (`2 n a R` has `n - 1` degrees of freedom
+for large `a`, `2 (n - 1)` for small `a`). The cgf `gamma_log_ratio(a, n)` is computed from Binet's
+function (`_binet`), as the log gammas cancel for large `a`. Worst relative error with `order=2`:
+6% for `n = 2`, 1.4% for 3, 0.05% for 10. References in `tests/test_gamma_shape.py`: `n = 2` is
+a beta variable, `n = 3` a product of two, larger `n` by inversion of the cgf.
+
 ## RuinProbability
 
 `RuinProbability(claims, intensity, premium)`: Pollaczek-Khinchine, `psi(u) = P(Z > u)`, `Z` a

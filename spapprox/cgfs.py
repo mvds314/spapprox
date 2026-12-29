@@ -41,10 +41,12 @@ References
 
 import itertools
 import warnings
+from math import factorial
 
 import numpy as np
 from scipy.optimize import brentq
 from scipy.special import (
+    bernoulli as bernoulli_numbers,
     betaln,
     digamma,
     expit,
@@ -52,6 +54,7 @@ from scipy.special import (
     log_expit,
     log_ndtr,
     logsumexp,
+    poch,
     polygamma,
     softmax,
 )
@@ -636,6 +639,145 @@ def logbeta(a=1, b=1, loc=0, scale=1):
         domain=Domain(g=-a),
         loc=loc,
         scale=scale,
+    )
+
+
+# Coefficients B_2j / (2j (2j - 1)) of the Stirling series, j = 1, ..., 10
+_STIRLING_J = np.arange(1, 11)
+_STIRLING_COEF = bernoulli_numbers(20)[2::2] / (2 * _STIRLING_J * (2 * _STIRLING_J - 1))
+
+
+def _binet(k, z):
+    r"""
+    The ``k``-th derivative of Binet's function
+    :math:`\mu(z)=\log\Gamma(z)-(z-\tfrac12)\log z+z-\tfrac12\log(2\pi)`, the remainder of
+    Stirling's formula, for :math:`z>0`. Vectorized in ``z``.
+
+    From ``z = 15`` on by the Stirling series, where the terms of the definition cancel.
+    """
+    z = np.asarray(z, dtype=float)
+    large = np.maximum(z, 15.0)
+    coef = _STIRLING_COEF * poch(2 * _STIRLING_J - 1, k)
+    series = (-1) ** k * np.polyval(coef[::-1], large**-2.0) / large ** (k + 1.0)
+    small = np.minimum(z, 15.0)
+    if k == 0:
+        direct = gammaln(small) - (small - 0.5) * np.log(small) + small - np.log(2 * np.pi) / 2
+    elif k == 1:
+        direct = digamma(small) - np.log(small) + 0.5 / small
+    else:
+        stirling = factorial(k - 2) / small ** (k - 1) + factorial(k - 1) / (2 * small**k)
+        direct = polygamma(k - 1, small) - (-1) ** k * stirling
+    return np.where(z >= 15, series, direct)
+
+
+def _gamma_log_ratio_derivative(k, z, n):
+    r"""
+    The ``k``-th derivative, :math:`k\geq1`, of
+    :math:`n\log\Gamma(z)-\log\Gamma(nz)+nz\log n`, without the cancellation for large ``z``.
+    """
+    log_term = (n - 1) / 2 * (-1) ** k * factorial(k - 1) / z**k
+    return n * _binet(k, z) - float(n) ** k * _binet(k, n * z) + log_term
+
+
+def _gamma_log_ratio_inv(x, n):
+    r"""
+    The :math:`z>0` that solves :math:`\psi(nz)-\log n-\psi(z)=x`, by Newton's method on the
+    logarithms of both sides. Vectorized; infinity for ``x`` zero and NaN for ``x`` negative.
+
+    The left-hand side is :math:`(1-1/n)/z` for small ``z``, the starting point, and half of
+    that for large ``z``.
+    """
+    x = np.asarray(x, dtype=float)
+    with np.errstate(all="ignore"):
+        z = np.where(x > 0, (1 - 1 / n) / x, np.nan)
+        for _ in range(10):
+            value = -_gamma_log_ratio_derivative(1, z, n) / n
+            slope = -z * _gamma_log_ratio_derivative(2, z, n) / n / value
+            step = np.log(value / x) / slope
+            z = np.where(np.isfinite(step), z * np.exp(-step), z)
+    return np.where(x == 0, np.inf, z)
+
+
+def gamma_log_ratio(a=1, n=2):
+    r"""
+    Distribution of the logarithm of the ratio of the arithmetic to the geometric mean of a
+    sample of ``n`` independent gamma variables with shape ``a`` and any common scale,
+
+    .. math::
+        R = \log\bar X-\frac1n\sum_{i=1}^n\log X_i \geq 0.
+
+    The scale drops out of :math:`R`, which is therefore independent of :math:`\bar X` (Basu's
+    theorem). So :math:`E[e^{-t\overline{\log X}}]=E[e^{tR}]\,E[\bar X^{-t}]`, and the cgf is
+    exact and in closed form,
+
+    .. math::
+        K(t) = n\log\frac{\Gamma(a-t/n)}{\Gamma(a)}+\log\frac{\Gamma(na)}{\Gamma(na-t)}
+        -t\log n, \qquad t<na.
+
+    By the multiplication formula of the gamma function, :math:`-nR` is a sum of :math:`n-1`
+    independent logarithms of beta variables with shapes :math:`a` and :math:`k/n`,
+    :math:`k=1,\ldots,n-1`, see :func:`logbeta`. So :math:`R` decreases stochastically in
+    :math:`a`. For large :math:`a`, :math:`2naR` is close to a chi-square variable with
+    :math:`n-1` degrees of freedom.
+
+    :math:`R` is the statistic for tests on the shape when the scale is unknown, see
+    :class:`~spapprox.GammaShapeInference`. For exponential variables, ``a=1``, it is Moran's
+    statistic, and for ``a=df/2`` it is Bartlett's statistic for equal variances in ``n``
+    groups with ``df`` degrees of freedom each, up to a factor.
+
+    Parameters
+    ----------
+    a : float, optional
+        Shape parameter of the gamma variables, positive. Default is 1.
+    n : int, optional
+        Sample size, at least 2. Default is 2.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    Notes
+    -----
+    The gamma functions cancel for large shapes. The cgf is therefore computed from the
+    remainder of Stirling's formula, accurate for every ``a``.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.gamma_log_ratio(a=1, n=2)
+    >>> round(float(cgf.dK0), 6)  # 1 - log(2)
+    0.306853
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1994) - Continuous Univariate Distributions, Volume 1,
+    Chapter 17
+    """
+    if not (a > 0 and np.isfinite(a)):
+        raise ValueError("a should be positive and finite")
+    if not (n >= 2 and n == int(n)):
+        raise ValueError("n should be an integer of at least 2")
+    n = int(n)
+
+    def K(t):
+        return (
+            n * (_binet(0, a - t / n) - _binet(0, a))
+            - (_binet(0, n * a - t) - _binet(0, n * a))
+            - (n - 1) / 2 * np.log1p(-t / (n * a))
+        )
+
+    def derivative(k):
+        return lambda t: _gamma_log_ratio_derivative(k, a - t / n, n) / (-float(n)) ** k
+
+    return UnivariateCumulantGeneratingFunction(
+        K=K,
+        dK=derivative(1),
+        dK_inv=lambda x: n * (a - _gamma_log_ratio_inv(x, n)),
+        d2K=derivative(2),
+        d3K=derivative(3),
+        d4K=derivative(4),
+        domain=Domain(l=n * a),
     )
 
 

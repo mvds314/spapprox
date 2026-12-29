@@ -52,7 +52,8 @@ spapprox/
 |   +-- ratio.py         (815 loc)   ratios, marginal after a nonlinear transformation
 |   +-- mixture.py      (1981 loc)   mixtures with atoms, univariate and multivariate
 |   +-- empirical.py     (660 loc)   extended empirical density estimate
-|   `-- ruin.py          (541 loc)   ruin probabilities
+|   +-- ruin.py          (541 loc)   ruin probabilities
+|   `-- gamma_shape.py   (200 loc)   inference on a gamma's shape
 +-- bootstrap.py  (487 loc)   Monte Carlo conditional bootstrap, Booth, Hall & Wood (1992)
 `-- __init__.py               public API re-exports
 tests/            test_cgfs, test_mvar_cgfs, test_diff, test_domain, test_spa
@@ -66,7 +67,7 @@ Dependencies run strictly one way:
 Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
-`multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `bivariate_gamma`,
+`multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
@@ -313,6 +314,9 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   `pdf`, `logpdf`, `weight`, `select_gamma` (cross-validation, the default for `gamma`), and
   `cdf` / `ppf` in one dimension. Tails are normal. Holds no cgf, takes only `x`, no `t`; not a
   `SaddlePointApprox` subclass.
+- `GammaShapeInference(x, order=2)` -- `pvalue(a0, alternative)`, `interval(confidence,
+  alternative)`, `median_unbiased()`, `mle` for a gamma's shape with unknown scale, from the cgf
+  `gamma_log_ratio(a, n)` of log(arithmetic / geometric mean). Not a `SaddlePointApprox` subclass.
 - `RuinProbability(claims, intensity, premium)` -- infinite-horizon ruin probability
   `psi(u)` (Cramér-Lundberg model) as `rho (1 - F(u))`, `F` the approximation of the compound
   geometric sum of `equilibrium(claims)` given `N > 0`. `adjustment_coefficient` is the upper

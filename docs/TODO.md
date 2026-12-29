@@ -1706,9 +1706,9 @@ Missing features, only if wanted. Searched for in the code, not found:
 
 - [x] Logarithms of gamma and beta variables, from the `johnson-continuous-vol1` skill (chapter 17): `loggamma`, `logbeta`; products and
       ratios of gammas, the generalized gamma, the logistic and Wilks' lambda follow, see `examples/example_products.py`. Not done:
-  - [ ] the exact law of `R = log(arithmetic mean / geometric mean)` of a gamma sample, whose cgf is
+  - [x] the exact law of `R = log(arithmetic mean / geometric mean)` of a gamma sample, whose cgf is
         `n log Gamma(a - t/n) - n log Gamma(a) + log Gamma(n a) - log Gamma(n a - t) - t log n`, for tests and confidence intervals of
-        the shape. Checked in a prototype against 1e6 simulated samples
+        the shape: `gamma_log_ratio` and `GammaShapeInference`, see `examples/example_gamma_shape.py`
   - [ ] a truncated gamma: a prototype with `hyp1f1` hung in the cdf, cause not known
 - [ ] Cgfs: beta (`1F1`; its logarithm is `logbeta`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
