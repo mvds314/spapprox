@@ -1455,13 +1455,16 @@ number without a warning come first.
   - [ ] strong skewness, e.g. a gamma with shape 0.1, converges slowly, above all with `order=2`, where fourth cumulants take
         0.5 ms per point; there is a `RuntimeWarning` then. Vectorizing `d4K` of `from_univariate` would help
 
-### [ ] 86. `backend="Wang"` returns NaN, or picks the undefined order
+### [x] 86. `backend="Wang"` returns NaN, or picks the undefined order
 
 - **Where:** `spapprox/spa/multivariate.py:2761`
 - **What:** the order of integration is chosen by comparing two `w_0`. If one is NaN the comparison is false and order 0 is
   taken, also if that is the undefined one. The result depends on the order of the variables.
 - **Repro (retested):** with `Y0 ~ gamma(6)`, `X1` Poisson with mean `Y0` and `X2 = Y0 + gamma(3)`, `P(X1 <= 12, X2 <= 8)` is 0.304 with
   `delta=[1, 0]`, NaN with the variables swapped; exact 0.4065. `"KL"` is right there.
+- **Fixed (26.12.101):** `_inner_order` takes the order that exists if the cgf is infinite at the projection the other one needs. Both
+  orders of the variables now give 0.304, with a `RuntimeWarning` that points to `"KL"` and `"Kolassa"`: the value is still 25% off,
+  as the order that exists is not the one the rule would want. Tests: `tests/test_silent_wrong_answers.py`, also for 89, 96 and 99.
 
 ### [x] 87. The multivariate pdf can be wrong at the edge of the support
 
@@ -1486,12 +1489,15 @@ number without a warning come first.
   matrix, and calls a matrix singular if the smallest is at rounding level. The sign of the determinant is not enough: rounding
   can make it positive for a singular matrix. Regression tests: `tests/test_mvar_pdf_determinant.py`.
 
-### [ ] 89. A jump in the score makes a bootstrap density 0
+### [x] 89. A jump in the score makes a bootstrap density 0
 
 - **Where:** `MultivariateEstimatingEquationSaddlePointApprox`, default `dpsi` (`spapprox/spa/bootstrap.py`)
 - **What:** central differences of a score with jumps are zero, so the Jacobian and the density are. No warning.
 - **Repro (retested):** `psi = sign(x - tau)`, `weights=poisson(1)`, `given=n`: `pdf(normalize_pdf=False)` is 0.0 for the bootstrapped median.
 - **Fix:** warn when the Jacobian is exactly zero, and say in the docstring that the score must be differentiable or `dpsi` given.
+- **Fixed (26.12.101):** a `RuntimeWarning` where a row of the numerical Jacobian is exactly zero, and the docstring. The
+  one-dimensional `EstimatingEquationSaddlePointApprox.pdf` had the same problem and warns too; its `cdf` is fine. Not done:
+  - [ ] a score that jumps and also moves between its jumps is still wrong without a warning; only the docstrings say so
 
 ### [x] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
 
@@ -1563,7 +1569,7 @@ number without a warning come first.
   Same values, 7 ms for both at `n = 70`. The batch axes (`...`) still have to be added.
 - **Source:** `butler-serial-correlograms` in literature_skills (Butler and Paolella 1998).
 
-### [ ] 96. A zero-truncated lattice sum: `pdf` at the lower end of the support is nonsense
+### [x] 96. A zero-truncated lattice sum: `pdf` at the lower end of the support is nonsense
 
 - **Where:** `_at_support_end` (`spapprox/spa/univariate.py:721`), for `compound(..., given_positive=True)`
 - **What:** `pdf` returns a large number without a warning, where `geometric` and other lattice cgfs give `fillna`.
@@ -1572,6 +1578,9 @@ number without a warning come first.
 - **Cause (probable):** `c.support()` is `(0.9999999939, inf)`, so 1 is not recognized as the end (tolerance 1e-14). Read from the
   code; no fix tried.
 - **Fix:** give the truncated cgf its exact lower end, or widen the tolerance for a lattice.
+- **Fixed (26.12.101):** the first way. `_zero_truncated` extends the cgf linearly below a floor, but kept the derivatives at the floor,
+  with their rounding error of 1e-8. They are now the smallest value of the count and zeros. `support()` is `(1.0, inf)` and `pdf(1.)`
+  is `fillna`, as for the other lattice cgfs.
 - **Source:** `davison-birth-death` in literature_skills (Davison, Hautphenne and Kraus 2021).
 
 ### [x] 97. `RuinProbability.psi` loses small probabilities, and accepts `tail`
@@ -1605,7 +1614,7 @@ number without a warning come first.
 - **Fixed (26.12.100):** keywords that a definite pair does not use raise a `TypeError`; `tail="upper"` is real, see item 93. A pair
   that is not definite had the same trouble: `tail="upper"` went to the bivariate cdf only, which gave a negative probability.
 
-### [ ] 99. `von_mises_cumulants` of a trimmed mean is far off, without a warning
+### [x] 99. `von_mises_cumulants` of a trimmed mean is far off, without a warning
 
 - **Where:** `spapprox/cgfs.py:2799`
 - **What:** a trimmed mean has kinks in the weights, so the numerical derivatives fail. The docstring rules out quantiles but does not name
@@ -1620,6 +1629,9 @@ number without a warning come first.
 
 - **Fix:** name trimmed means and other L statistics with a kinked weight function in the docstring; perhaps compare two steps and warn. That catches
   `n = 10` (`step=0.05` gives a mean of 8.27), not `n = 11`, where both steps give the same wrong answer.
+- **Fixed (26.12.101):** the docstring names trimmed means and L statistics, and a `RuntimeWarning` compares the second derivatives at
+  `step` and `step / 2`. At a kink they double; for smooth statistics they moved by less than 0.1%. Not done:
+  - [ ] a kink away from the equal weights, as for `n = 11`, still gives no warning
 - **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
 
 ### [ ] 92. Smaller bugs

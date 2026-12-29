@@ -2828,7 +2828,11 @@ def von_mises_cumulants(statistic, x, step=0.01):
         an array of length :math:`n`, positive and summing to 1, with ``1 / n`` everywhere for the
         statistic of the sample itself. It should be a smooth function of the weights, like means,
         variances, correlations, regression coefficients, and M-estimates with a smooth
-        :math:`\psi`. Quantiles are not.
+        :math:`\psi`. Quantiles are not, nor are trimmed and Winsorized means and other L
+        statistics whose weight function has jumps or kinks: they have kinks in the weights, and
+        the cumulants can be far off. There is a warning for a kink at the equal weights only,
+        e.g., a 10% trimmed mean of 10 observations. For 11 observations the kink lies a little
+        further, and the result is wrong without a warning.
     x : array-like
         The sample, with the observations along the first axis. Pandas objects reach
         ``statistic`` as they are, anything else as a numpy array.
@@ -2845,7 +2849,11 @@ def von_mises_cumulants(statistic, x, step=0.01):
 
     Notes
     -----
-    The statistic is evaluated about :math:`n^2+5n` times.
+    The statistic is evaluated about :math:`n^2+7n` times.
+
+    There is a ``RuntimeWarning`` if the second derivatives change much when ``step`` is halved. Then
+    the statistic has a kink at the equal weights, or its own numerical error is too large for this
+    ``step``.
 
     Examples
     --------
@@ -2900,6 +2908,18 @@ def von_mises_cumulants(statistic, x, step=0.01):
 
     # Second derivatives, from the second difference along e_i + e_j
     second = fp + fm - 2 * f0
+    # At a kink the second difference shrinks like eps instead of eps^2, so that halving eps
+    # doubles the derivative. Compared with g1 as well, to ignore the rounding of a zero
+    halved = 4 * (np.array([f(row / 2) + f(-row / 2) for row in e]) - 2 * f0)
+    moved = np.max(np.abs(halved - second))
+    if moved > 0.25 * np.max(np.abs(second)) and moved > 0.01 * n * g1_max * eps**2:
+        warnings.warn(
+            "The second derivatives of statistic in the weights depend on step, so the cumulants "
+            "are unreliable. Probably statistic is not smooth in the weights, like a trimmed mean "
+            "or a quantile; or it is computed with a limited accuracy, and a larger step may help",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     g2 = np.diag(second)
     for i in range(n):
         for j in range(i):

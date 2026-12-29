@@ -257,7 +257,8 @@ derivatives are analytic, so nothing is differentiated numerically.
 - `_count_cells(count, prune)` splits a vector count by the set `A` of positive components:
   `P(N = 0)` and `(A, p_A, cgf of N_A | N_A > 0, N_rest = 0)`, by inclusion-exclusion over
   `u_j = -700` on the moment tensors (`_count_cell_terms`). It and `_zero_truncated` extend the
-  cgf linearly in `u_j` below a floor (`_count_floor`), as the terms cancel for `u -> -inf`.
+  cgf linearly in `u_j` below a floor (`_count_floor`), as the terms cancel for `u -> -inf`;
+  the first derivative is a whole number there and the higher ones zero, so `support()` is exact.
   See `docs/multivariate_mixture_atoms_plan.md`.
 - `truncated_cgf(k1, k2, k3=0, k4=0, damping="auto")`: `t^2/2 + (r3 t^3/6 + r4 t^4/24)
   exp(-b^2 t^2/2)`, standardized. `"auto"` takes the smallest `b` with `K'' >= 0.4`
@@ -267,8 +268,9 @@ derivatives are analytic, so nothing is differentiated numerically.
 - `von_mises_cumulants(statistic, x, step=0.01)`: not a cgf but the tuple `(k1, k2, k3, k4)` for
   `truncated_cgf`, the cumulants of the *bootstrap* distribution of `statistic(x, w)` with errors
   `O(n^-2, n^-3, n^-3, n^-4)`. Numerical derivatives in the weights (kept positive, summing to
-  1): the full second-derivative matrix, so about `n^2 + 5n` evaluations, and third derivatives
-  only along the first one. Tests check the orders against the exactly enumerated bootstrap of a
+  1): the full second-derivative matrix, so about `n^2 + 7n` evaluations, and third derivatives
+  only along the first one. Warns if halving `step` changes the second derivatives (a kink at the
+  equal weights, e.g. a trimmed mean); a kink a little further away goes unnoticed. Tests check the orders against the exactly enumerated bootstrap of a
   sample of three distinct values.
 - `size_biased(cgf)` (`_size_biased`, `_size_biased_terms`): `K + log K' - log mu`, analytic
   `dK`..`d3K` from `K`..`d4K`, `d4K` numerical; the domain of `K`; raises for `dK0 <= 0`.

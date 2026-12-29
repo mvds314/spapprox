@@ -25,6 +25,17 @@ from .multivariate import BivariateSaddlePointApprox
 from .univariate import UnivariateSaddlePointApprox
 
 
+def _warn_flat_score(stacklevel):
+    """Warn that a numerical derivative of the score, and so the density, is exactly zero."""
+    warnings.warn(
+        "The numerical derivative of the estimating equation in tau is exactly zero, and so is the "
+        "density. Probably psi has jumps, such as sign(x - tau) for the median: then the density "
+        "is wrong, as it needs a psi that is continuous in tau",
+        RuntimeWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
 class EstimatingEquationSaddlePointApprox:
     r"""
     Saddle point approximation of the distribution of the root :math:`\hat\tau` of an
@@ -68,6 +79,12 @@ class EstimatingEquationSaddlePointApprox:
     =========================  =====================  ======================
 
     The sample mean is the special case :math:`\psi(x;\tau)=x-\tau`.
+
+    The density needs an :math:`S(\tau)` that is continuous in :math:`\tau`, as its derivative
+    does not see jumps. For a score with jumps, such as :math:`\text{sign}(x-\tau)` for the median,
+    :meth:`pdf` is wrong: zero where the score is constant between the jumps, with a
+    ``RuntimeWarning``. If the score also moves between its jumps, there is no warning.
+    :meth:`cdf` uses no derivative in :math:`\tau`.
 
     Parameters
     ----------
@@ -282,7 +299,10 @@ class EstimatingEquationSaddlePointApprox:
             density = spa.conditional_pdf(
                 0.0, given=[self.given], i=1, normalize_pdf=False, **solver_kwargs
             )
-        retval = abs(self._tilted_jacobian(tau, c, s)) * density
+        jacobian = self._tilted_jacobian(tau, c, s)
+        if jacobian == 0 and density > 0:
+            _warn_flat_score(stacklevel=3)
+        retval = abs(jacobian) * density
         return retval if np.isfinite(retval) else np.nan
 
     def pdf(self, tau, normalize_pdf=True, fillna=np.nan, **solver_kwargs):
@@ -466,7 +486,12 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         The value of :math:`\sum_i W_i` to condition on.
     dpsi : callable, optional
         ``dpsi(x, tau)`` returns the derivatives :math:`\partial\psi(x_i;\tau)/\partial\tau^T`
-        as an array of shape ``(n, p, p)``. By default, central differences of ``psi``.
+        as an array of shape ``(n, p, p)``. By default, central differences of ``psi``, which
+        must then be continuous in ``tau``: the differences do not see its jumps. For a score
+        with jumps, such as ``sign(x - tau)`` for the median, the density is zero or wrong. There
+        is a ``RuntimeWarning`` where the derivative of a component of the estimating equation is
+        exactly zero, but not if the score also moves between its jumps. Kinks, as in Huber's
+        score, are fine.
     bracket : sequence of pairs, optional
         For each component of :math:`\tau`, an interval containing (almost all of) the
         distribution. Needed for the normalization and :meth:`fit_pdf`.
@@ -595,6 +620,14 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             e[j] = h
             d[:, :, j] = (self._psi(tau + e) - self._psi(tau - e)) / (2 * h)
         return d
+
+    def _check_jacobian(self, J):
+        """
+        Warn if a row of the Jacobian, or of one in a stack, is exactly zero: the equation does
+        not react to ``tau``. Only for a numerical derivative; a given ``dpsi`` is trusted.
+        """
+        if self.dpsi is None and np.any(np.all(J == 0, axis=-1)):
+            _warn_flat_score(stacklevel=3)
 
     def _psi_batch(self, taus):
         """``psi`` and ``dpsi`` at each row of ``taus``, shapes ``(m, n, p)``, ``(m, n, p, p)``."""
@@ -841,7 +874,9 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             logP = logP_T - (s.shape[1] * np.log(2 * np.pi) + logdet) / 2
             J = np.einsum("mi,mijk->mjk", dK(a), d)
             f = np.abs(np.linalg.det(J)) * np.exp(logP - exponent)
-        return np.where((sign > 0) & np.isfinite(f), f, 0.0), exponent, s
+        ok = (sign > 0) & np.isfinite(f)
+        self._check_jacobian(J[ok])
+        return np.where(ok, f, 0.0), exponent, s
 
     def _terms(self, tau):
         r"""
@@ -884,6 +919,7 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 exponent += exponent_T
                 logP += logP_T
             J = np.einsum("i,ijk->jk", dK(a), self._dpsi(tau))
+        self._check_jacobian(J)
         s_S = s if self.given is None else s[1:]
         # Roundoff can make the exponent slightly negative at the observed estimate
         return max(float(exponent), 0.0), float(logP), J, -J.T @ s_S

@@ -1811,13 +1811,18 @@ def _zero_truncated(count, p0):
 
     For :math:`u\to-\infty` the difference is lost to rounding, but there :math:`N\mid N>0` is
     its smallest positive value and the cgf is linear. So it is extended linearly below the
-    point where the difference is ``1e-8`` relative to :math:`p_0`.
+    point where the difference is ``1e-8`` relative to :math:`p_0`. The first derivative is
+    exactly that smallest value there, and the higher ones are zero: the values at that point
+    itself have a rounding error of about ``1e-8``, which would move the end of the support.
     """
     logp0 = np.log(p0)
 
     def terms(u, order):
         u = np.asarray(u, dtype=float)
         K, *derivatives = exact(np.maximum(u, floor), order)
+        if whole:
+            limits = [slope, 0.0, 0.0, 0.0]
+            derivatives = [np.where(u < floor, a, d) for a, d in zip(limits, derivatives)]
         return [K + slope * np.minimum(u - floor, 0.0), *derivatives]
 
     def exact(u, order):
@@ -1844,6 +1849,8 @@ def _zero_truncated(count, p0):
 
     floor = _count_floor(lambda u: float(count.K(u)) - logp0, 1e-8)
     slope = _whole(exact(floor, 1)[1])
+    # Not so if the floor is still too high for one value of the count to dominate
+    whole = slope == np.rint(slope)
 
     return UnivariateCumulantGeneratingFunction(
         lambda u: terms(u, 0)[0],
