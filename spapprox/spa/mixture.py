@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
+from scipy.special import roots_hermitenorm
 
 from ..cgf_base import _compound, _count_cells, _count_p0
 from ..cgfs import (
@@ -383,7 +384,8 @@ class MixtureSaddlePointApprox:
                 raise ValueError("Pass nodes for more than three factors")
             nodes = {1: 64, 2: 24, 3: 12}[M]
         if isinstance(nodes, (int, np.integer)):
-            z, wz = np.polynomial.hermite_e.hermegauss(int(nodes))
+            # Not numpy's hermegauss: its weights are NaN from about 384 nodes
+            z, wz = roots_hermitenorm(int(nodes))
             points = np.array(list(itertools.product(z, repeat=M)))
             weights = np.prod(list(itertools.product(wz, repeat=M)), axis=1)
         else:

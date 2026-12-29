@@ -155,6 +155,18 @@ def test_vasicek_is_hand_built_mixture():
     np.testing.assert_allclose(mix.cdf(np.array([2.0, 8.0])), mix.cdf(np.array([2.0, 8.0])))
 
 
+@pytest.mark.parametrize("nodes", [400, 1000])
+def test_vasicek_many_nodes(nodes):
+    """numpy's Gauss-Hermite weights are NaN here, which left the mixture without components."""
+    v, p = np.ones(20), np.full(20, 0.02)
+    mix = MSA.from_vasicek(v, p, 0.2, nodes=nodes)
+    ref = MSA.from_vasicek(v, p, 0.2, nodes=200)
+    assert mix.mean == pytest.approx(0.4, rel=1e-10)
+    assert mix.variance == pytest.approx(ref.variance, rel=1e-10)
+    x = np.array([1.0, 3.0, 6.0])
+    np.testing.assert_allclose(mix.cdf(x, delta=1), ref.cdf(x, delta=1), rtol=1e-6)
+
+
 def test_vasicek_coherent_contributions_q_limits():
     """At q = P(L < v) the atom drops out: the coherent contributions are E[X_i | L >= v]."""
     v = np.repeat([1.0, 4.0, 9.0], 10)
