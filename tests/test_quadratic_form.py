@@ -270,6 +270,25 @@ def test_multivariate_quadratic_form_cumulants():
     assert cgf.d2K0[0, 1] == pytest.approx(np.cov(Q.T)[0, 1], rel=0.03)
 
 
+def test_multivariate_quadratic_form_many_observations():
+    # The fourth cumulants took O(n^4) operations: 5 s for n = 44, many minutes for this n
+    kw = random_forms(d=3, n=150)
+    kw["A"] /= 150
+    cgf = multivariate_quadratic_form(**kw)
+    t = np.array([[0.0, 0.0, 0.0], [0.02, -0.01, 0.03]])
+    d3K, d4K = cgf.d3K(t), cgf.d4K(t)
+    assert np.all(np.isfinite(d4K))
+    assert cgf.d4K0 == pytest.approx(d4K[0], rel=1e-10)
+    # Along a line t = s w, the joint cgf is that of a single quadratic form
+    w = t[1]
+    ref = quadratic_form(np.einsum("k,kij", w, kw["A"]), kw["mu"], kw["cov"], w @ kw["b"])
+    for i, s in enumerate([0.0, 1.0]):
+        assert np.einsum("ijk,i,j,k", d3K[i], w, w, w) == pytest.approx(ref.d3K(s), rel=1e-8)
+        assert np.einsum("ijkl,i,j,k,l", d4K[i], w, w, w, w) == pytest.approx(
+            ref.d4K(s), rel=1e-8
+        )
+
+
 def test_multivariate_quadratic_form_reduces_to_quadratic_form():
     kw = random_forms()
     cgf = multivariate_quadratic_form(**kw)

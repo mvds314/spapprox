@@ -1508,12 +1508,13 @@ number without a warning come first.
   `_conditional_invariants` contracts in steps: `optimize=True` plans the order again in every call, about 0.2 ms, which is
   slower in two or three dimensions. Dimension 19 takes 0.03 s. Regression test: `test_kolassa_conditional_many_dimensions`.
 
-### [ ] 91. A Vasicek mixture fails from about 400 nodes
+### [x] 91. A Vasicek mixture fails from about 400 nodes
 
 - **Where:** `spapprox/spa/mixture.py:385`, `hermegauss`
 - **What:** numpy's weights are NaN there; the error, "A mixture needs at least one component or atom", hides the cause.
 - **Repro (retested):** `from_vasicek(np.ones(20), np.full(20, 0.02), 0.2, nodes=400)`; `nodes=300` works.
-- **Fix:** compute the nodes another way (`scipy.special.roots_hermitenorm`, to be checked), or limit `nodes` with a message.
+- **Fixed (26.12.102):** the first way. `roots_hermitenorm` agrees with `hermegauss` to rounding up to 300 nodes, and its weights are
+  finite and give the normal moments up to 5000 nodes. Regression test: `test_vasicek_many_nodes`.
 
 ### [x] 93. The ratio cdf is exactly 0 far in the lower tail
 
@@ -1560,13 +1561,15 @@ number without a warning come first.
     and an upper tail of 0.01. The default `"Martin"` is within 11%.
 - **Source:** `butler-tauberian-errors` in literature_skills (Butler and Wood 2019).
 
-### [ ] 95. `multivariate_quadratic_form` is slow for a few dozen observations
+### [x] 95. `multivariate_quadratic_form` is slow for a few dozen observations
 
 - **Where:** the two `np.einsum` calls in `fourth` (`spapprox/cgfs.py:1056`, `:1060`), called in the constructor for `d4K0` (`:1084`)
 - **Repro (retested, 26.12.91):** 3 lag matrices, one thread: 0.2 s for `n = 20`, 5 s for `n = 44`.
 - **Fix:** `optimize=True` is not enough (2.2 s for `n = 44`, 14 s for `n = 70`). Form the matrix products first:
   `P = einsum("iab,jbc->ijac", B, B)`, then `tr4[i,j,k,l] = sum(P[i,j] * P[k,l].T)`; and for `W` first `(y_p A_q) G` and `A_r y_s`.
-  Same values, 7 ms for both at `n = 70`. The batch axes (`...`) still have to be added.
+  Same values, 7 ms for both at `n = 70`.
+- **Fixed (26.12.102):** as proposed, with the batch axes, and the same for the triple trace in `third` and for `At` in
+  `_rotate_quadratic_forms`. Regression test: `test_multivariate_quadratic_form_many_observations`.
 - **Source:** `butler-serial-correlograms` in literature_skills (Butler and Paolella 1998).
 
 ### [x] 96. A zero-truncated lattice sum: `pdf` at the lower end of the support is nonsense

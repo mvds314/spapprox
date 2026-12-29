@@ -913,7 +913,7 @@ def _rotate_quadratic_forms(A, mu, cov, b, c):
         if s.min() < -1e-10 * max(s.max(), 1):
             raise ValueError("cov should be positive semidefinite")
         L = V * np.sqrt(np.clip(s, 0, None))
-    At = np.einsum("ji,kjl,lm->kim", L, A, L)
+    At = L.T @ A @ L
     a = (2 * np.einsum("kij,j->ki", A, mu) + b) @ L
     gamma = np.einsum("i,kij,j->k", mu, A, mu) + b @ mu + c
     return At, a, gamma
@@ -1039,7 +1039,8 @@ def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
         return np.where(ok[..., None, None], val, np.nan)
 
     def third(B, y):
-        tr3 = np.einsum("...iab,...jbc,...kca->...ijk", B, B, B)
+        P = B[..., :, None, :, :] @ B[..., None, :, :, :]  # B_i B_j
+        tr3 = np.einsum("...ijac,...kca->...ijk", P, B)
         yAy = np.einsum("...ja,iab,...kb->...ijk", y, At, y)  # y_j^T A_i y_k
         return 4 * (tr3 + np.swapaxes(tr3, -1, -2)) + 2 * (
             yAy + np.einsum("...ijk->...kji", yAy) + np.einsum("...ijk->...jik", yAy)
@@ -1053,11 +1054,14 @@ def multivariate_quadratic_form(A, mu=None, cov=None, b=None, c=None):
         # 8 times the sum over the six cyclic orders of tr(B_i B_j B_k B_l), from
         # dB_i/dt_l = 2 B_l B_i, plus the derivative of the linear-term part of third, from
         # dy_j/dt_l = 2 (B_l y_j + B_j y_l)
-        tr4 = np.einsum("...iab,...jbc,...kcd,...lda->...ijkl", B, B, B, B)
+        P = B[..., :, None, :, :] @ B[..., None, :, :, :]  # B_i B_j
+        tr4 = np.einsum("...ijac,...klca->...ijkl", P, P)
         cyc = sum(
             np.einsum("...ijkl->...i" + "".join(q), tr4) for q in itertools.permutations("jkl")
         )
-        W = np.einsum("...pa,qab,...bc,rcd,...sd->...pqrs", y, At, G, At, y)  # y_p A_q G A_r y_s
+        yA = np.einsum("...pa,qab->...pqb", y, At)
+        yAG = yA @ G[..., None, :, :]
+        W = np.einsum("...pqc,...src->...pqrs", yAG, yA)  # y_p A_q G A_r y_s
         D = 2 * (
             np.einsum("...jlik->...ijkl", W)
             + np.einsum("...ljik->...ijkl", W)
