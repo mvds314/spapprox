@@ -940,6 +940,9 @@ class MixtureSaddlePointApprox:
         means = np.array([float(c.cgf.dK0) for c in self.components])
         if not mu > 0 or np.any(means < 0) or any(a < 0 for a in self.atoms):
             raise ValueError("backend='Gordy' requires a nonnegative loss with a positive mean")
+        for c in self.components:
+            if not self._support(c)[0] >= 0:
+                c._check_nonnegative()
         keep = np.flatnonzero(means > 0)
         sb = MixtureSaddlePointApprox(
             [self.components[k]._size_biased_approx for k in keep],
