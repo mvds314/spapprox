@@ -59,6 +59,8 @@ Modules
     finite mixtures with atoms, univariate and multivariate.
 :mod:`spapprox.spa.empirical`
     the extended empirical density estimate.
+:mod:`spapprox.spa.compound`
+    the sensitivity of the tail of a compound sum to the distribution of its terms.
 :mod:`spapprox.spa.ruin`
     ruin probabilities.
 :mod:`spapprox.spa.gamma_shape`
@@ -103,6 +105,7 @@ from .gamma_shape import GammaShapeInference
 from .mixture import MixtureSaddlePointApprox, MultivariateMixtureSaddlePointApprox
 from .multivariate import BivariateSaddlePointApprox, MultivariateSaddlePointApprox
 from .ratio import MarginalSaddlePointApprox, RatioSaddlePointApprox
+from .compound import compound_sensitivity
 from .ruin import RuinProbability
 from .univariate import UnivariateSaddlePointApprox, UnivariateSaddlePointApproxMean
 
@@ -118,6 +121,7 @@ __all__ = [
     "MultivariateSaddlePointApprox",
     "RatioSaddlePointApprox",
     "RuinProbability",
+    "compound_sensitivity",
     "SaddlePointApprox",
     "StudentizedHuberSaddlePointApprox",
     "StudentizedMeanSaddlePointApprox",

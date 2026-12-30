@@ -71,6 +71,7 @@ from .spa import (
     StudentizedMeanSaddlePointApprox,
     UnivariateSaddlePointApprox,
     UnivariateSaddlePointApproxMean,
+    compound_sensitivity,
 )
 from .bootstrap import ConditionalBootstrap, conditional_bootstrap_bandwidth, optimal_tilt
 from .util import Timer
@@ -93,6 +94,7 @@ __all__ = [
     "chi2",
     "compound",
     "compound_poisson",
+    "compound_sensitivity",
     "creditrisk_plus",
     "creditrisk_plus_tilted_mean",
     "discrete",

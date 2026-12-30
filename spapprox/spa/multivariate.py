@@ -150,7 +150,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     [2] DasGupta (2008) - Asymptotic theory of statistics and probability, Chapter 14.9
     [3] Reid (1988) - Saddlepoint methods and statistical inference
     [4] Gatto (2000) - Symbolic computation for approximating distributions of some families of one and two-sample nonparametric test statistics
-    [5] Gatto (2019) - Saddlepoint approximations for data in simplices
+    [5] Gatto (2019) - Saddlepoint approximation for data in simplices: a review with new
+        applications
     [6] Kolassa (2003) - Multivariate saddlepoint tail probability approximations
     [7] Kolassa, Li (2010) - Multivariate saddlepoint approximations in tail probability and
         conditional inference
