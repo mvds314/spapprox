@@ -1151,7 +1151,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         :math:`\sum_iw_i\mathbb{E}[X_i\mid L\geq x]=\mathbb{E}[L\mid L\geq x]`, since the
         formulas are linear in :math:`g_i` and :math:`\sum_iw_ig_i=K_L'`. At
         :math:`x=\text{VaR}_q` the sum is
-        :meth:`UnivariateSaddlePointApprox.expected_shortfall` of :math:`L` at the same order.
+        :meth:`UnivariateSaddlePointApprox.expected_shortfall` of :math:`L` with
+        ``backend="Martin"`` at the same order (the default there is ``"BW"`` at order 1).
         Both are exact for a normal vector, where
         :math:`\mathbb{E}[X_i\mid L\geq x]=\mu_i+\mathrm{Cov}(X_i,L)\phi(w)/(\mathrm{sd}(L)
         (1-\Phi(w)))`. For a gamma plus a normal variable the relative error falls from

@@ -46,7 +46,12 @@ from .multivariate import (
     MultivariateSaddlePointApprox,
     _smallest_index_reaching,
 )
-from .univariate import UnivariateSaddlePointApprox, _cdf_order2_term, _second_order_terms
+from .univariate import (
+    UnivariateSaddlePointApprox,
+    _cdf_order2_term,
+    _default_es_backend,
+    _second_order_terms,
+)
 
 
 class MixtureSaddlePointApprox:
@@ -812,7 +817,7 @@ class MixtureSaddlePointApprox:
         self,
         q,
         tail="upper",
-        backend="Martin",
+        backend=None,
         order=1,
         fillna=np.nan,
         delta=None,
@@ -852,8 +857,10 @@ class MixtureSaddlePointApprox:
         tail : str, optional
             ``"upper"`` (default, :math:`X` a loss) or ``"lower"``.
         backend : str, optional
-            ``"Martin"`` (default) or ``"BW"``, for the partial expectation, see
+            ``"Martin"`` or ``"BW"``, for the partial expectation, see
             :meth:`UnivariateSaddlePointApprox.partial_expectation`, or ``"Gordy"``, see above.
+            Default is ``"BW"`` for ``order=1`` and ``"Martin"`` for ``order=2``, see
+            :meth:`UnivariateSaddlePointApprox.expected_shortfall`.
         order : int, optional
             1 (default) or 2, for the quantile and the partial expectation. The second order
             is often much more accurate in the tail: for compound Poisson-gamma losses with
@@ -888,6 +895,7 @@ class MixtureSaddlePointApprox:
                 raise ValueError("backend='Gordy' requires tail='upper'")
             y = self._expected_shortfall_gordy(qa, order, delta, correction, **kwargs)
             return self._out(np.asarray(y), wrapper, fillna)
+        backend = _default_es_backend(backend, order)
         v = np.asarray(self.ppf(qa, order=order, **kwargs), dtype=float)
         F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
         pe = self.partial_expectation(v, tail=tail, backend=backend, order=order)
@@ -1251,7 +1259,7 @@ class MixtureSaddlePointApprox:
             :math:`(\mathbb{E}[Y_j1_{X\geq v}]-\mathbb{E}[Y_j\mid X=v](q-P(X<v)))/(1-q)`, with
             the mixture VaR contributions of :meth:`var_contributions`. The same holds for a
             continuous :math:`X` whose value at risk is an atom; then the contributions add up
-            to :meth:`expected_shortfall`.
+            to :meth:`expected_shortfall` with the same ``backend`` and ``order``.
         fillna : float, optional
             The value to replace NaNs with.
         atom_means : dict, optional
@@ -2078,7 +2086,7 @@ class MultivariateMixtureSaddlePointApprox:
         mass beyond level :math:`q` counts, as in
         :meth:`MixtureSaddlePointApprox.expected_shortfall`. With the Martin backend the
         contributions add up to :math:`\mathbb{E}[L\mid L\geq x]`, and with ``q`` to the
-        expected shortfall of :math:`L` at the same order.
+        expected shortfall of :math:`L` with ``backend="Martin"`` at the same order.
 
         Parameters
         ----------

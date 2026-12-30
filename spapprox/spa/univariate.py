@@ -1949,7 +1949,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         self,
         q,
         tail="upper",
-        backend="Martin",
+        backend=None,
         fillna=np.nan,
         t0=None,
         ttol=1e-4,
@@ -2013,8 +2013,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         tail : str, optional
             ``"upper"`` (default) or ``"lower"``, see above.
         backend : str, optional
-            ``"Martin"`` (default) or ``"BW"``, see :meth:`partial_expectation`, or
-            ``"Gordy"``, see above.
+            ``"Martin"`` or ``"BW"``, see :meth:`partial_expectation`, or ``"Gordy"``, see
+            above. Default is ``"BW"`` for ``order=1`` and ``"Martin"`` for ``order=2``. At
+            order 1 ``"Martin"`` can be much less accurate: for an exponential variable at
+            :math:`q=0.99` it is 6% too high, against 0.04% too low for ``"BW"``.
         fillna : float, optional
             The value to replace NaNs with.
         order : int, optional
@@ -2063,6 +2065,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
         if delta is not None or correction is not None:
             raise ValueError("delta and correction require backend='Gordy'")
+        backend = _default_es_backend(backend, order)
         _check_pe_options(backend, order)
         if self._ppf_backend(order) == "bounded":
             return self._expected_shortfall_bounded(q, tail, backend, order, fillna)
@@ -2823,6 +2826,13 @@ class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
         self.sample_size = sample_size
         cgf = univariate_sample_mean(cgf, sample_size)
         super().__init__(cgf, pdf_normalization=pdf_normalization)
+
+
+def _default_es_backend(backend, order):
+    """The backend of the expected shortfall: the most accurate one of the given order."""
+    if backend is not None:
+        return backend
+    return "Martin" if order == 2 else "BW"
 
 
 def _check_pe_options(backend, order):

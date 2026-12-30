@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 import scipy.optimize as spo
 import scipy.stats as sps
+from scipy.integrate import quad
 
 import spapprox as spa
 
@@ -138,7 +139,35 @@ def test_expected_shortfall_risk_factor(q):
     var = spo.brentq(lambda x: _bp_cdf(x) - q, -0.25, 100)
     exact = (1 - _bp_partial_expectation(var)) / (1 - q)
     assert np.isclose(approx.expected_shortfall(q, backend="BW"), exact, rtol=0.01)
-    assert np.isclose(approx.expected_shortfall(q), exact, rtol=0.12)
+    assert np.isclose(approx.expected_shortfall(q, backend="Martin"), exact, rtol=0.12)
+
+
+@pytest.mark.parametrize(
+    "cgf, dist",
+    [
+        (spa.exponential(), sps.expon()),
+        (spa.gamma(a=0.5), sps.gamma(0.5)),
+        (spa.gamma(a=3), sps.gamma(3)),
+        (spa.gumbel(), sps.gumbel_r()),
+        (spa.laplace(), sps.laplace()),
+    ],
+    ids=["exponential", "gamma0.5", "gamma3", "gumbel", "laplace"],
+)
+def test_expected_shortfall_default(cgf, dist):
+    """
+    The default was Martin's first order, 2% to 13% too high for these. It is the Butler-Wood
+    version now, within 0.5% in the far tail.
+    """
+    approx = spa.UnivariateSaddlePointApprox(cgf)
+    for q, rtol in [(0.9, 0.012), (0.99, 0.004), (0.999, 0.002)]:
+        var = dist.ppf(q)
+        exact = var + quad(dist.sf, var, np.inf, epsabs=0)[0] / (1 - q)
+        es = approx.expected_shortfall(q)
+        assert es == pytest.approx(exact, rel=rtol)
+        assert es == approx.expected_shortfall(q, backend="BW")
+        assert abs(approx.expected_shortfall(q, backend="Martin") - exact) > 3 * abs(es - exact)
+        second = approx.expected_shortfall(q, order=2)
+        assert second == approx.expected_shortfall(q, order=2, backend="Martin")
 
 
 def test_scalar_ppf_is_quiet():

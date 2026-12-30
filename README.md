@@ -96,7 +96,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   distribution of a sample mean.
 - **Risk measures:** `partial_expectation` approximates `E[X 1{X <= x}]` (or the upper tail)
   following Martin (2006) or Butler and Wood (2004), and `expected_shortfall(q)` the
-  expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`.
+  expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`, by default
+  with the more accurate Butler and Wood version.
 - **Discrete (lattice) variables:** pass the span of the lattice, e.g. `cdf(x, delta=1)` or
   `pdf(x, delta=1)`, for the continuity-corrected cdf or the probability mass function. The
   mean of `n` counts has span `1/n`, so pass `delta=1/n` to `UnivariateSaddlePointApproxMean`.
