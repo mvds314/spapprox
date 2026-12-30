@@ -1709,7 +1709,9 @@ Missing features, only if wanted. Searched for in the code, not found:
   - [x] the exact law of `R = log(arithmetic mean / geometric mean)` of a gamma sample, whose cgf is
         `n log Gamma(a - t/n) - n log Gamma(a) + log Gamma(n a) - log Gamma(n a - t) - t log n`, for tests and confidence intervals of
         the shape: `gamma_log_ratio` and `GammaShapeInference`, see `examples/example_gamma_shape.py`
-  - [ ] a truncated gamma: a prototype with `hyp1f1` hung in the cdf, cause not known
+  - [x] a truncated gamma: `truncated_gamma(a, lower, upper, scale)`, by quadrature. The prototype with `hyp1f1` hung in the cdf because
+        `_dK_limit`, which finds the support, evaluated `K'` at `t` up to 2^119, and the run time of scipy's `hyp1f1` is proportional
+        to a positive argument (3.5 s at 2^40). `_dK_limit` now steps in blocks and stops at the first NaN
 - [ ] Cgfs: beta (`1F1`; its logarithm is `logbeta`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
