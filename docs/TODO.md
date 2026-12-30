@@ -1639,7 +1639,7 @@ number without a warning come first.
 
 ### [ ] 100. `jensen_multivariate_gamma` declares too small a domain: NaN densities
 
-- **Where:** `spapprox/cgfs.py:1484`, `domain=Domain(l=1 / np.diag(sigma), dim=dim)`, and the docstring ("the linear outer bound
+- **Where:** `spapprox/cgfs.py:1634`, `domain=Domain(l=1 / np.diag(sigma), dim=dim)`, and the docstring ("the linear outer bound
   `t_i < 1/Sigma_ii`")
 - **What:** `t_i < 1/Sigma_ii` bounds the cgf of a marginal, where the other `t` are 0. The joint cgf is finite wherever
   `Sigma^{-1} - T` is positive definite, and there `t_i` goes up to `(Sigma^{-1})_ii >= 1/Sigma_ii` when another `t_j` is negative
@@ -1732,7 +1732,9 @@ Missing features, only if wanted. Searched for in the code, not found:
   - [x] the exact law of `R = log(arithmetic mean / geometric mean)` of a gamma sample, whose cgf is
         `n log Gamma(a - t/n) - n log Gamma(a) + log Gamma(n a) - log Gamma(n a - t) - t log n`, for tests and confidence intervals of
         the shape: `gamma_log_ratio` and `GammaShapeInference`, see `examples/example_gamma_shape.py`
-  - [ ] a truncated gamma: a prototype with `hyp1f1` hung in the cdf, cause not known
+  - [x] a truncated gamma: `truncated_gamma(a, lower, upper, scale)`, by quadrature. The prototype with `hyp1f1` hung in the cdf because
+        `_dK_limit`, which finds the support, evaluated `K'` at `t` up to 2^119, and the run time of scipy's `hyp1f1` is proportional
+        to a positive argument (3.5 s at 2^40). `_dK_limit` now steps in blocks and stops at the first NaN
 - [ ] Cgfs: multivariate normal inverse Gaussian, sampling without replacement.
 - [ ] A beta factory, from the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 25); `beta(1, 1)` is the
       uniform. `K(t) = log 1F1(a; a + b; t)`, finite for every real `t`, so `Domain()`. With `s = a + b` and
