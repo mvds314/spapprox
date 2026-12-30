@@ -1583,8 +1583,10 @@ def jensen_multivariate_gamma(a=1, sigma=None, dim=None):
     .. math::
         K'_i = aS_{ii}, \qquad K''_{ij} = aS_{ij}^2, \qquad K'''_{ijk} = 2aS_{ij}S_{jk}S_{ki}.
 
-    The domain declared to the cgf is the linear outer bound :math:`t_i < 1/\Sigma_{ii}`, the
-    cgf evaluates to NaN where :math:`\Sigma^{-1}-T` is not positive definite.
+    The domain declared to the cgf is the linear outer bound :math:`t_i < (\Sigma^{-1})_{ii}`, the
+    cgf evaluates to NaN where :math:`\Sigma^{-1}-T` is not positive definite. The bound
+    :math:`t_i < 1/\Sigma_{ii}` of the marginals is smaller, and :math:`t_i` can exceed it when
+    another :math:`t_j` is negative.
 
     Parameters
     ----------
@@ -1631,7 +1633,7 @@ def jensen_multivariate_gamma(a=1, sigma=None, dim=None):
         d3K=lambda t: 2 * a * np.einsum("...ij,...jk,...ki->...ijk", *[S(t)[0]] * 3),
         d4K=lambda t: 2 * a * _jensen_fourth(S(t)[0]),
         dim=dim,
-        domain=Domain(l=1 / np.diag(sigma), dim=dim),
+        domain=Domain(l=np.diag(sigma_inv), dim=dim),
     )
 
 

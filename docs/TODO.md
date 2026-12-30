@@ -1638,7 +1638,7 @@ number without a warning come first.
   - [ ] a kink away from the equal weights, as for `n = 11`, still gives no warning
 - **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
 
-### [ ] 100. `jensen_multivariate_gamma` declares too small a domain: NaN densities
+### [x] 100. `jensen_multivariate_gamma` declares too small a domain: NaN densities
 
 - **Where:** `spapprox/cgfs.py:1634`, `domain=Domain(l=1 / np.diag(sigma), dim=dim)`, and the docstring ("the linear outer bound
   `t_i < 1/Sigma_ii`")
@@ -1659,6 +1659,7 @@ number without a warning come first.
   Of 300 random points from the law itself, 3% are NaN at correlation 0.5 (shape 2), 28% at 0.8 (shape 2) and 21% at 0.5 (shape 0.5).
 - **Fix:** `Domain(l=np.diag(sigma_inv), dim=dim)`. With that bound none of the 900 points is NaN. `K` already returns NaN where
   `Sigma^{-1} - T` is not positive definite. Correct the docstring and the line under "Additional distributions" too.
+- **Fixed (26.12.116):** as above. The marginals `c[i]` are unchanged: `K` is NaN beyond their own bound `1/Sigma_ii`.
 - **Source:** `kotz-multivariate-continuous` in literature_skills (Kotz, Balakrishnan and Johnson 2000, Chapter 48).
 
 ### [ ] 101. Quantiles depend on the unit of measurement, and a scale of 1e8 raises
@@ -1966,7 +1967,7 @@ These would go into cgfs.py
       `m_a(t) = 2 betainc(a, a, 1 / (2 - t)) - 1`, `m_a'(t) = 2 (1 - t)^(a - 1) (2 - t)^(-2a) / B(a, a)`. `a = 1.7`, `b = 2.6`, `lam = -0.8`,
       `t = (0.3, -0.4)`: `K = -0.215301451739`, `dK = (2.6286781063, 1.7524598092)`, `K_12 = -0.3835299411`
 - [x] add Jensen's multivariate Gamma (See Butler 2007, page 77): `jensen_multivariate_gamma`;
-      the domain is declared as the linear outer bound `t_i < 1/sigma_ii`, K is NaN beyond the
+      the domain is declared as the linear outer bound `t_i < (sigma^{-1})_ii`, K is NaN beyond the
       positive definiteness boundary
 - [x] multinomial distribution (see Butler 2007, page 80): `multinomial`, cgf of the first k-1 counts
 - [x] add bivariate poisson distribution (see Butler 2007, page 81): `bivariate_poisson`

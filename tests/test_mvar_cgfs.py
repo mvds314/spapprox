@@ -8,6 +8,7 @@ import pytest
 import scipy as sp
 import scipy.stats as sps
 from scipy.integrate import quad  # , dblquad
+from scipy.special import gammaln, ive
 
 from spapprox import (
     Domain,
@@ -1359,6 +1360,38 @@ def test_jensen_multivariate_gamma_domain():
     assert np.isnan(mcgf.K([0.45, 0.9]))
     with pytest.raises(ValueError):
         jensen_multivariate_gamma(1, [[1, 2], [2, 1]])
+
+
+def test_jensen_multivariate_gamma_beyond_marginal_bound():
+    # With a negative t_j, t_i can exceed the marginal bound 1 / sigma_ii, up to
+    # (sigma^{-1})_ii. Saddle points there gave NaN densities (TODO item 100)
+    a, rho = 2, 0.8  # rho is the correlation between the components
+    sigma = np.array([[1, np.sqrt(rho)], [np.sqrt(rho), 1]])
+    mcgf = jensen_multivariate_gamma(a, sigma)
+    t = np.array([-5, 1.5])
+    assert np.isclose(mcgf.K(t), -a * np.log(np.linalg.det(np.eye(2) - sigma * t)))
+    assert np.allclose(mcgf.dK_inv(mcgf.dK(t)), t)
+    # Beyond (sigma^{-1})_ii the cgf is infinite whatever the other t_j
+    assert np.isnan(mcgf.K([-1e6, 1.001 / (1 - rho)]))
+
+    def kibble(x):
+        # Exact density, with ive the exponentially scaled Bessel function
+        z = 2 * np.sqrt(rho * x[:, 0] * x[:, 1]) / (1 - rho)
+        logpdf = (
+            (a - 1) / 2 * np.log(x[:, 0] * x[:, 1] / rho)
+            - x.sum(axis=1) / (1 - rho)
+            + np.log(ive(a - 1, z))
+            + z
+            - gammaln(a)
+            - np.log(1 - rho)
+        )
+        return np.exp(logpdf)
+
+    # Half the diagonal of a Wishart matrix with 2a degrees of freedom
+    z = np.random.default_rng(1).multivariate_normal([0, 0], sigma, size=(100, 2 * a))
+    x = np.vstack([(z**2).sum(axis=1) / 2, [[1, 6], [15, 3]]])
+    pdf = MultivariateSaddlePointApprox(mcgf).pdf(x=x, normalize_pdf=False)
+    assert np.allclose(pdf / kibble(x), 1, atol=0.15)
 
 
 @pytest.mark.parametrize(
