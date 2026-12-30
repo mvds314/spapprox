@@ -1870,7 +1870,8 @@ These would go into cgfs.py
 - [x] add generalized normal distribution: `generalized_normal`, the cgf by quadrature, `beta >= 1`;
       exact for `beta` 1 (Laplace) and 2 (normal, split normal in the asymmetric version)
 - [x] add asymmetric generalized normal distribution: `asymmetric_generalized_normal`, the
-      asymmetric exponential power version (shape and scale per side). Hosking's log-normal-type
+      asymmetric exponential power version (shape and scale per side, or a skewness `kappa` as in
+      `asymmetric_laplace`). Hosking's log-normal-type
       skewed version is not possible: its cgf is infinite on one side of zero
 - [x] skewed version of any symmetric distribution: `two_piece`, from the cgf of its absolute
       value, `folded` (quadrature of the density) or `half_normal`, see `docs/two_piece_plan.md`

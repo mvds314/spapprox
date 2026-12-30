@@ -1904,7 +1904,7 @@ def generalized_normal(beta=2, loc=0, scale=1):
     return asymmetric_generalized_normal(beta=beta, sigma=1, loc=loc, scale=scale)
 
 
-def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
+def asymmetric_generalized_normal(beta=2, sigma=None, loc=0, scale=1, kappa=None):
     r"""
     Asymmetric generalized normal (asymmetric exponential power) distribution, with shapes
     :math:`\beta=(\beta_L,\beta_R)` and scales :math:`\sigma=(\sigma_L,\sigma_R)` to the left
@@ -1918,7 +1918,22 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
     density is continuous at zero, and the raw moments are
     :math:`\text{E}X^k=c\left(\sigma_R^{k+1}\Gamma((k+1)/\beta_R)/\beta_R
     +(-1)^k\sigma_L^{k+1}\Gamma((k+1)/\beta_L)/\beta_L\right)`. Scalar `beta` or `sigma`
-    apply to both sides; equal sides give :func:`generalized_normal`.
+    apply to both sides; equal sides give :func:`generalized_normal`, and so does the default,
+    :math:`\sigma=1`.
+
+    Instead of `sigma`, a skewness :math:`\kappa>0` can be given, which skews the density by
+    inverse scale factors as in [2], [3] and in :func:`asymmetric_laplace`. This is
+    :math:`\sigma=(\kappa,1/\kappa)`, so with a single shape :math:`\beta`
+
+    .. math::
+        f(x) = c\exp\left(-(|x|/\kappa)^\beta\right) \text{ for } x<0, \qquad
+        f(x) = c\exp\left(-(\kappa x)^\beta\right) \text{ for } x\geq 0, \qquad
+        c = \frac{\beta}{\Gamma(1/\beta)(\kappa+1/\kappa)}.
+
+    Then :math:`P(X<0)=\kappa^2/(1+\kappa^2)`, so :math:`\kappa>1` makes the left side the wider
+    one; the skewness :math:`\gamma` of [2] is :math:`1/\kappa`. Conversely, `sigma` with scale
+    one is :math:`\kappa=\sqrt{\sigma_L/\sigma_R}` with scale :math:`\sqrt{\sigma_L\sigma_R}`.
+    Two shapes can be combined with `kappa`, but then :math:`P(X<0)` depends on them as well.
 
     In general, the cgf has no closed form and is evaluated by quadrature of the exponentially
     tilted density; its derivatives are the mean, variance, third central moment and fourth
@@ -1943,7 +1958,17 @@ def asymmetric_generalized_normal(beta=2, sigma=1, loc=0, scale=1):
     ----------
     [1] Zhu, Zinde-Walsh (2009) - Properties and estimation of asymmetric exponential power
         distribution
+    [2] Fernandez, Steel (1998) - On Bayesian modeling of fat tails and skewness
+    [3] Ayebo, Kozubowski (2003) - An asymmetric generalization of Gaussian and Laplace laws
     """
+    if kappa is not None:
+        if sigma is not None:
+            raise ValueError("Specify either sigma or kappa, not both")
+        if not (np.ndim(kappa) == 0 and 0 < kappa < np.inf):
+            raise ValueError("kappa must be a positive number")
+        sigma = (kappa, 1 / kappa)
+    elif sigma is None:
+        sigma = 1
     bl, br = np.broadcast_to(np.asanyarray(beta, float), 2)
     sl, sr = np.broadcast_to(np.asanyarray(sigma, float), 2)
     if not (bl >= 1 and br >= 1):
