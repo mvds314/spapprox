@@ -2014,7 +2014,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             ``"upper"`` (default) or ``"lower"``, see above.
         backend : str, optional
             ``"Martin"`` or ``"BW"``, see :meth:`partial_expectation`, or ``"Gordy"``, see
-            above. Default is ``"BW"`` for ``order=1`` and ``"Martin"`` for ``order=2``. At
+            above, which raises an error for a loss that can be negative. Default is ``"BW"`` for ``order=1`` and ``"Martin"`` for ``order=2``. At
             order 1 ``"Martin"`` can be much less accurate: for an exponential variable at
             :math:`q=0.99` it is 6% too high, against 0.04% too low for ``"BW"``.
         fillna : float, optional
@@ -2170,6 +2170,28 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             self._size_biased_approx_cache = UnivariateSaddlePointApprox(_size_biased(self.cgf))
         return self._size_biased_approx_cache
 
+    def _check_nonnegative(self):
+        r"""
+        Raise if the variable can be negative: the size-biased version, and with it Gordy's
+        expected shortfall, does not exist then, but its formulas still give numbers.
+
+        The lower end of the support decides. An infinite one is a negative variable if the
+        domain of :math:`t` is bounded below, or if :math:`K'` is seen to be negative; else the
+        search for the end just did not converge.
+        """
+        lo, bound = self.support()[0], self._t_domain_bounds()[0]
+        sd = float(np.sqrt(self.cgf.d2K0))
+        slack = 1e-8 * (sd + abs(float(self.cgf.dK0)))
+        negative = lo < -slack
+        if np.isneginf(lo) and np.isinf(bound):
+            with np.errstate(all="ignore"):
+                mean = np.asarray(self.cgf.dK(-np.geomspace(1e-2, 1e2, 30) / sd), dtype=float)
+            negative = np.any(mean < -slack)
+        if negative:
+            raise ValueError(
+                f"backend='Gordy' requires a nonnegative loss, but its support starts at {lo:g}"
+            )
+
     def _expected_shortfall_gordy(self, q, fillna, t0, ttol, order, delta, correction, **kwargs):
         r"""
         Expected shortfall of a nonnegative loss from the tail probability of its size-biased
@@ -2180,6 +2202,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         correction = _check_correction(correction, delta)
         mu = float(self.cgf.dK0)
         sb = self._size_biased_approx  # raises for a nonpositive mean
+        self._check_nonnegative()
         q = np.asanyarray(q, dtype=float)
         with np.errstate(all="ignore"):
             if delta is None:
