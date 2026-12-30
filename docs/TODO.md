@@ -1733,7 +1733,20 @@ Missing features, only if wanted. Searched for in the code, not found:
         `n log Gamma(a - t/n) - n log Gamma(a) + log Gamma(n a) - log Gamma(n a - t) - t log n`, for tests and confidence intervals of
         the shape: `gamma_log_ratio` and `GammaShapeInference`, see `examples/example_gamma_shape.py`
   - [ ] a truncated gamma: a prototype with `hyp1f1` hung in the cdf, cause not known
-- [ ] Cgfs: beta (`1F1`; its logarithm is `logbeta`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
+- [ ] Cgfs: multivariate normal inverse Gaussian, sampling without replacement.
+- [ ] A beta factory, from the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 25); `beta(1, 1)` is the
+      uniform. `K(t) = log 1F1(a; a + b; t)`, finite for every real `t`, so `Domain()`. With `s = a + b` and
+      `m_j = (a)_j / (s)_j * 1F1(a + j; s + j; t) / 1F1(a; s; t)`: `dK = m_1`, `d2K = m_2 - m_1^2`, `d3K = m_3 - 3 m_1 m_2 + 2 m_1^3`.
+  - For `t > 0` use `K(t; a, b) = t + K(-t; b, a)`: no overflow above `t = 700`, no loss of digits when `dK` is near 1. With this
+    `scipy.special.hyp1f1` had relative errors of at most `4e-11` up to `d3K` for `|t| <= 2000` and shapes from 0.2 to 50.
+  - `dK_inv` on `(0, 1)`: start at `t = b / (1 - x) - a / x`, then Newton on `logit(dK(t)) = logit(x)`; 12 steps gave rounding error
+    for `x` from `1e-4` to `1 - 1e-4`.
+  - Test values `(K, dK, d2K, d3K)`: `a = 2.3`, `b = 3.7`, `t = 1.5`: `(0.613958233015, 0.435820571395, 0.035932048699, 0.000849970075504)`;
+    `t = -20`: `(-3.8443592242, 0.0992536081387, 0.00417841185175, 0.000341294624199)`; `a = 0.5`, `b = 1.5`, `t = 800`:
+    `(789.40165673, 0.998123823707, 2.34669628471e-6, -5.87044446255e-9)`.
+  - Tried with `UnivariateSaddlePointApprox`: the cdf of `Beta(2.3, 1.7) + Beta(3.1, 2.4)` is within 2.2% of the exact smaller tail. One
+    beta alone is off by up to 17% (shapes 0.5), so point to `scipy.stats.beta` there. Code: the skill's
+    `references/beta-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
