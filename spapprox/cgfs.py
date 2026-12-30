@@ -316,6 +316,156 @@ def gamma(a=1, scale=1):
     )
 
 
+def truncated_gamma(a=1, lower=0, upper=np.inf, scale=1):
+    r"""
+    Gamma distribution with shape ``a`` and scale ``scale``, conditional on the interval from
+    ``lower`` to ``upper``.
+
+    With unit scale the density is proportional to :math:`x^{a-1}e^{-x}` on :math:`(l,u)`, and
+
+    .. math::
+        K(t) = \log\frac{\int_l^u x^{a-1}e^{-(1-t)x}dx}{\int_l^u x^{a-1}e^{-x}dx},
+
+    for every :math:`t` if :math:`u` is finite, and for :math:`t<1` otherwise. The integrals are
+    incomplete gamma functions, or :math:`{}_1F_1` for :math:`l=0`, but these overflow or cancel
+    for large :math:`|t|`. The cgf and its derivatives, the cumulants of the tilted density, are
+    therefore computed by a fixed double exponential quadrature.
+
+    The cdf of the truncated variable itself is known, ``(F(x) - F(lower)) / (F(upper) -
+    F(lower))`` with ``F`` that of ``scipy.stats.gamma``. The cgf is of use for sums and means of
+    such variables, e.g., of insurance claims between a deductible and a limit.
+
+    Parameters
+    ----------
+    a : float, optional
+        Shape parameter, positive. Default is 1, the truncated exponential distribution.
+    lower, upper : float, optional
+        Ends of the interval, for the variable with the given ``scale``, with
+        ``0 <= lower < upper``. Default is no truncation, which gives :func:`gamma`.
+    scale : float, optional
+        Scale parameter of the gamma variable before truncation, positive. Default is 1.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with derivatives up to the fourth and a numerical ``dK_inv``.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.truncated_gamma(a=2, upper=3)
+    >>> round(float(cgf.dK0), 6)
+    1.440924
+
+    References
+    ----------
+    [1] Butler, Wood (2004) - Saddlepoint approximation for moment generating functions of
+    truncated random variables. Annals of Statistics 32(6)
+    """
+    if not (a > 0 and np.isfinite(a)):
+        raise ValueError("a should be positive and finite")
+    if not (scale > 0 and np.isfinite(scale)):
+        raise ValueError("scale should be positive and finite")
+    if not 0 <= lower < upper:
+        raise ValueError("lower and upper should satisfy 0 <= lower < upper")
+    if lower == 0 and np.isinf(upper):
+        return gamma(a, scale=scale)
+    lo, up = lower / scale, upper / scale
+    logmass = _truncated_gamma_tilted(np.zeros(1), a, lo, up)[0][0]
+
+    def cumulant(k):
+        def f(t):
+            t = np.asarray(t, dtype=float)
+            y = _truncated_gamma_tilted(t.reshape(-1), a, lo, up)[k].reshape(t.shape)
+            return y - logmass if k == 0 else y
+
+        return f
+
+    return UnivariateCumulantGeneratingFunction(
+        K=cumulant(0),
+        dK=cumulant(1),
+        d2K=cumulant(2),
+        d3K=cumulant(3),
+        d4K=cumulant(4),
+        domain=Domain(l=1) if np.isinf(up) else None,
+        scale=scale,
+    )
+
+
+def _truncated_gamma_tilted(t, a, lower, upper):
+    r"""
+    Log mass (without the normalizing constant), mean, variance, third central moment and fourth
+    cumulant of the density proportional to :math:`y^{a-1}e^{-\theta y}`, :math:`\theta=1-t`,
+    between ``lower`` and ``upper``, for a 1-d array ``t``.
+
+    As a density of :math:`z=\log y` it is :math:`e^{az-\theta e^z}`, which has one mode for every
+    :math:`a>0` and :math:`\theta`: at :math:`\log(a/\theta)`, or at the end of the interval nearest
+    to it. On each side of the mode :math:`y_0`, the distance :math:`\delta=|z-\log y_0|` runs over
+    a double exponential rule as in :func:`_gn_half_line`, scaled by the distance :math:`d` where
+    the log density has dropped by one. The drop is :math:`c(e^s-1)-as` with
+    :math:`c=\theta y_0` and :math:`s=\pm\delta`.
+    """
+    theta = 1 - t
+    with np.errstate(all="ignore"):
+        y0 = np.where(theta > 0, np.clip(a / theta, lower, upper), upper)
+        c = np.where((y0 > lower) & (y0 < upper), a, theta * y0)
+        # Lengths of the two sides in z, accurate for a short interval as well
+        right = np.log1p((upper - y0) / y0) if np.isfinite(upper) else np.full(t.shape, np.inf)
+        left = np.log1p((y0 - lower) / lower) if lower > 0 else np.full(t.shape, np.inf)
+        # Beyond the mode the density falls off around z = log(1 / a), but over a distance of one;
+        # the log scale needs a finer step to follow it when a is small
+        h = 1 / (24 * np.ceil(max(1, -np.log(a) / 2)))
+        tj = np.arange(-4, 4 + h / 2, h)
+        q = np.pi / 2 * np.sinh(tj)
+        dq = np.pi / 2 * np.cosh(tj) * h
+        offsets, logs, weights = [], [], []
+        for sign, length in ((1, right), (-1, left)):
+
+            def drop(delta):
+                return c[:, None] * np.expm1(sign * delta) - a * sign * delta
+
+            # Bisection in log(delta) for drop(delta) = 1, which increases in delta
+            lo = np.log(0.3 / (1 + a + np.abs(c)))
+            hi = np.full(t.shape, np.log(2 + 2 / a))
+            for _ in range(16):
+                mid = (lo + hi) / 2
+                big = drop(np.exp(mid)[:, None])[:, 0] > 1
+                hi, lo = np.where(big, mid, hi), np.where(big, lo, mid)
+            d = np.minimum(np.exp(hi), length)
+            if np.all(np.isinf(length)):
+                delta = d[:, None] * np.exp(q)
+                w = delta * dq
+            else:
+                shifted = q - np.log(length / d)[:, None]
+                delta = length[:, None] * expit(shifted)
+                w = delta * expit(-shifted) * dq
+            empty = (length == 0)[:, None]  # the mode is at this end of the interval
+            offsets.append(np.where(empty, 0.0, sign * delta))
+            logs.append(np.where(empty, 0.0, -drop(delta)))
+            weights.append(np.where(empty, 0.0, w))
+        s = np.hstack(offsets)
+        w = np.hstack(weights) * np.exp(np.hstack(logs))
+        used = w > 0  # not where exp(s) overflows
+        s, w = np.where(used, s, 0.0), np.where(used, w, 0.0)
+        mass = w.sum(1)
+        w = w / mass[:, None]
+        # Central moments, about a mean that is itself relative to the mode, in units of the
+        # standard deviation
+        u = np.expm1(s)
+        u = u - (w * u).sum(1)[:, None]
+        sd = np.sqrt((w * u**2).sum(1))
+        u = u / sd[:, None]
+        m3, m4 = (w * u**3).sum(1), (w * u**4).sum(1)
+        sd = sd * y0
+        return (
+            a * np.log(y0) - c + np.log(mass),
+            y0 * (w * np.exp(s)).sum(1),
+            sd**2,
+            sd**3 * m3,
+            sd**4 * (m4 - 3),
+        )
+
+
 def inverse_gaussian(mu=1, scale=1):
     r"""
     Inverse Gaussian distribution, as ``scipy.stats.invgauss(mu, scale=scale)``, i.e., with

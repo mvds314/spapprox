@@ -897,8 +897,15 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             # diverges there, its last values can stall and look converged, depending on
             # the machine's rounding (e.g. 1 - b A(t) in CreditRisk+). So stop before.
             ts = ts[np.abs(t_bound - ts) > 1e-12 * max(abs(t_bound), np.finfo(float).tiny)]
+        # In blocks up to the first NaN, beyond which nothing is used: special functions can take
+        # forever at a huge t, e.g. scipy's hyp1f1, whose run time is proportional to t
+        xs = np.empty(0)
         with np.errstate(all="ignore"):
-            xs = np.asarray(self.dK(ts, loc=loc, scale=scale), dtype=float)
+            for i in range(0, len(ts), 20):
+                block = self.dK(ts[i : i + 20], loc=loc, scale=scale)
+                xs = np.append(xs, np.asarray(block, dtype=float))
+                if np.any(np.isnan(xs)):
+                    break
             sd = float(np.sqrt(self.d2K0)) * abs(scale / self.scale)
         nan_from = int(np.argmax(np.isnan(xs))) if np.any(np.isnan(xs)) else None
         xs = xs[:nan_from]
