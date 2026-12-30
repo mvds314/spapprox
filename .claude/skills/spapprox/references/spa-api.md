@@ -68,6 +68,11 @@ $$f(x) \approx \frac{1}{\sqrt{2\pi K''(t)}}\exp\big(K(t)-tx\big)$$
 guarded by `~np.isclose(d2Kt, 0) & ~np.isnan(d2Kt)` -- where $K''(t)$ vanishes or
 is undefined the result becomes `fillna` rather than infinity.
 
+`logpdf` (univariate with `delta` and `order`, multivariate with `order`) takes the same arguments and
+computes the logarithm directly in `_spapprox_logpdf`, plus `log(_second_order_factor)` at order 2. It
+does not underflow. A subclass that overrides `_spapprox_pdf` must override `_spapprox_logpdf` too.
+`examples/example_likelihood.py` maximizes it over cgf parameters.
+
 ## Univariate cdf: LR and BN backends
 
 ```python
