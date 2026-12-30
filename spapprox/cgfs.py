@@ -2175,6 +2175,390 @@ def _split_normal(sl, sr, lognorm, cumulants, loc=0, scale=1):
     )
 
 
+def half_normal(scale=1):
+    r"""
+    Half normal distribution, the distribution of :math:`|X|` for a normal variable :math:`X`
+    with mean zero and standard deviation ``scale``, as ``scipy.stats.halfnorm(scale=scale)``.
+
+    The cgf is exact, with :math:`\Phi` the standard normal cdf,
+
+    .. math::
+        K(t) = \log 2 + t^2/2 + \log\Phi(t),
+
+    finite for all :math:`t`. For :math:`t<-15`, where the terms cancel, the asymptotic series
+    of :math:`\Phi` is used.
+
+    See Also
+    --------
+    folded, two_piece
+    """
+
+    def terms(t):
+        t = np.asanyarray(t, float)
+        far = t < -15
+        s = np.where(far, 0, t)
+        r = np.exp(-(s**2) / 2 - 0.5 * np.log(2 * np.pi) - log_ndtr(s))
+        d2 = 1 - r * (s + r)
+        val = [
+            np.log(2) + s**2 / 2 + log_ndtr(s),
+            s + r,
+            d2,
+            r * (s**2 - 1 + 3 * s * r + 2 * r**2),
+            r * (3 * s - s**3 - r * (7 * s**2 - 4) - 12 * s * r**2 - 6 * r**3),
+        ]
+        # K = log(2 / sqrt(2 pi)) - log(a) + sum_n c_n a^(-2n), a = -t
+        a = np.where(far, -t, 1)
+        c = np.array([1, 5, 37, 353, 4081, 55205, 854197, 14876033]) / np.arange(1, 9)
+        for k in range(5):
+            lead = 0.5 * np.log(2 / np.pi) - np.log(a) if k == 0 else factorial(k - 1) / a**k
+            tail = sum(
+                (-1) ** n * cn * poch(2 * n, k) * a ** (-2.0 * n - k) for n, cn in enumerate(c, 1)
+            )
+            val[k] = np.where(far, lead + tail, val[k])
+        return val
+
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t: terms(t)[0],
+        dK=lambda t: terms(t)[1],
+        d2K=lambda t: terms(t)[2],
+        d3K=lambda t: terms(t)[3],
+        d4K=lambda t: terms(t)[4],
+        scale=scale,
+    )
+
+
+def folded(dist, rate=None):
+    r"""
+    Distribution of :math:`|X|`, the positive half of any distribution that is symmetric around
+    zero, from its density :math:`f`.
+
+    The cgf is computed by quadrature,
+
+    .. math::
+        K(t) = \log\left(2\int_0^\infty e^{tx}f(x)\,dx\right),
+
+    and its derivatives are the cumulants of the tilted density. As in
+    :func:`asymmetric_generalized_normal`, the integral is split at the mode of the tilted
+    density with a double exponential rule on either side. The step is halved until the result
+    settles, with a warning if it does not.
+
+    The cgf is finite for :math:`t` below the exponential decay rate of the tail,
+    :math:`\lambda=\lim_{x\to\infty}-\log f(x)/x`. With heavier than exponential tails, such as
+    those of Student's t distribution, :math:`\lambda=0` and there is no saddle point
+    approximation.
+
+    Parameters
+    ----------
+    dist : frozen continuous scipy.stats distribution or callable
+        The symmetric distribution, or its log density: a vectorized function on the whole
+        real line that integrates to one.
+    rate : float, optional
+        The decay rate :math:`\lambda` of the tail, ``np.inf`` if it is lighter than
+        exponential. By default it is determined from the log density far into the tail. This
+        needs a log density that does not underflow there. If it does, as when it is computed as
+        the log of the density, and the rate is not clear, an exception asks for `rate`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of :math:`|X|`.
+
+    Raises
+    ------
+    ValueError
+        If the density is not symmetric around zero or does not integrate to one, or if its
+        tail is too heavy or its decay rate cannot be determined.
+
+    See Also
+    --------
+    half_normal, two_piece
+
+    Examples
+    --------
+    >>> import scipy.stats as sps
+    >>> import spapprox as spa
+    >>> cgf = spa.folded(sps.laplace())  # the exponential distribution
+    >>> round(float(cgf.K(0.5)), 8), round(float(spa.exponential().K(0.5)), 8)
+    (0.69314718, 0.69314718)
+    """
+    if hasattr(dist, "logpdf"):
+        logpdf, end = dist.logpdf, float(dist.support()[1])
+    elif callable(dist):
+        logpdf, end = dist, np.inf
+    else:
+        raise TypeError("dist should be a continuous scipy.stats distribution or a log density")
+
+    def logf(x):
+        with np.errstate(all="ignore"):
+            val = np.asarray(logpdf(x), float)
+        return np.where(np.isnan(val), -np.inf, val)
+
+    # The scale of the distribution, as the mode of log|X|
+    grid = np.logspace(-100, 100, 4001)
+    grid = grid[grid < end]
+    width = grid[np.argmax(np.log(grid) + logf(grid))]
+    x = width * np.array([0.1, 0.3, 0.6, 1, 1.5, 2.5])
+    x = x[x < end]
+    if not np.allclose(logf(x), logf(-x), rtol=1e-6, atol=1e-6):
+        raise ValueError("The density should be symmetric around zero")
+    if np.isfinite(end):
+        rate = np.inf
+    elif rate is None:
+        rate = _tail_rate(logf, width)
+    if not rate > 0:
+        raise ValueError(
+            "The tail is heavier than exponential, so the cgf is infinite and no saddle point "
+            "approximation exists"
+        )
+
+    if np.isfinite(rate):
+        # Where the density underflows, continue its log with the slope of the tail
+        y = width * np.logspace(0, 11, 2000)
+        fy = logf(y)
+        if not np.all(np.isfinite(fy)):
+            y0 = y[np.isfinite(fy) & (fy > -600)][-1]
+            f0, logf_raw = logf(y0), logf
+
+            def logf(x):
+                return np.where(x > y0, f0 - rate * (x - y0), logf_raw(np.minimum(x, y0)))
+
+    cache = {}
+
+    def tilted(t):
+        # All derivatives at once. The last few calls are cached, as K, dK, ... share the same
+        # t, and the two sides in two_piece call this with a t each
+        t = np.asanyarray(t, float)
+        key = (t.shape, t.tobytes())
+        val = cache.get(key)
+        if val is None:
+            val = [v.reshape(t.shape) for v in _folded_tilted(t.ravel(), logf, width, end, rate)]
+            while len(cache) >= 8:
+                cache.pop(next(iter(cache)), None)
+            cache[key] = val
+        return val
+
+    if not np.abs(tilted(0.0)[0] + np.log(2)) < 1e-6:
+        raise ValueError(
+            "The density does not integrate to one, or is too irregular for the quadrature"
+        )
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t: tilted(t)[0] + np.log(2),
+        dK=lambda t: tilted(t)[1],
+        d2K=lambda t: tilted(t)[2],
+        d3K=lambda t: tilted(t)[3],
+        d4K=lambda t: tilted(t)[4],
+        domain=Domain(l=rate if np.isfinite(rate) else None),
+    )
+
+
+def _tail_rate(logf, width):
+    """
+    Exponential decay rate of a density from the slope of its log far into the tail: infinite if
+    the slope keeps increasing, zero if it keeps decreasing. See :func:`folded`.
+    """
+    x = width * np.array([1e8, 1e10])
+    f1, f2 = logf(x), logf(2 * x)
+    if not np.all(np.isfinite([f1, f2])):
+        # Either log f overflows, in a very light tail, or f underflows
+        y = width * np.logspace(0, 11, 2000)
+        fy = logf(y)
+        y, fy = y[np.isfinite(fy)], fy[np.isfinite(fy)]
+        if np.min(fy, initial=0) < -1e100:
+            return np.inf
+        # Before the underflow only a clear answer counts: a slope that is constant up to
+        # rounding, or one that clearly increases
+        x = y[-1] * np.array([0.2, 0.4])
+        slope = (logf(x) - logf(2 * x)) / x
+        if slope[0] > 0 and abs(slope[1] / slope[0] - 1) < 1e-10:
+            return slope[1]
+        if slope[0] > 0 and slope[1] > 1.1 * slope[0]:
+            return np.inf
+        raise ValueError(
+            "The log density underflows, so the decay rate of its tail cannot be determined: "
+            "specify rate, or an accurate log density"
+        )
+    slope = (f1 - f2) / x
+    if not np.all(slope > 0) or slope[1] < slope[0] * (1 - 1e-3):
+        return 0.0
+    return np.inf if slope[1] > slope[0] * (1 + 1e-3) else slope[1]
+
+
+def _folded_tilted(t, logf, width, end, rate, rtol=1e-9):
+    r"""
+    Log mass, mean, variance, third central moment and fourth cumulant of the density
+    proportional to :math:`e^{tx}f(x)` on :math:`0<x<` ``end``, for a 1-d array ``t``, see
+    :func:`folded`.
+    """
+    t = t[:, None]
+    below_end = np.nextafter(end, 0)
+
+    def g(y):
+        return t * y + logf(np.minimum(y, below_end))
+
+    # The mode, from a grid refined between the neighbours of its maximum
+    if np.isfinite(end):
+        u = np.linspace(-30, 30, 601)
+        grid = end * expit(u)
+        grid = grid[grid < end]
+    else:
+        grid = width * np.logspace(-12, 12, 961)
+    n = len(grid)
+    i = np.argmax(g(grid[None, :]), axis=1)
+    lo, hi = np.log(grid[np.maximum(i - 1, 0)]), np.log(grid[np.minimum(i + 1, n - 1)])
+    rows, frac = np.arange(len(t)), np.linspace(0, 1, 17)
+    for _ in range(6):
+        u = lo[:, None] + (hi - lo)[:, None] * frac
+        j = np.argmax(g(np.exp(u)), axis=1)
+        lo, hi = u[rows, np.maximum(j - 1, 0)], u[rows, np.minimum(j + 1, 16)]
+    first = i == 0
+    mode = np.where(first, 0.0, np.exp((lo + hi) / 2))[:, None]
+    top = g(np.where(first, grid[0], mode[:, 0])[:, None])
+    left, right = mode, end - mode
+
+    def drop_scale(sign, length):
+        # Distance from the mode where the log density dropped by one, by repeated subdivision
+        hi = np.log(np.minimum(np.maximum(length, 1e-300), 1e13 * (width + mode)))
+        lo = hi - 80
+        for _ in range(4):
+            u = lo + (hi - lo) * frac
+            big = top - g(mode + sign * np.exp(u)) > 1
+            big[:, -1] = True
+            j = np.maximum(np.argmax(big, axis=1), 1)
+            lo, hi = u[rows, j - 1][:, None], u[rows, j][:, None]
+        return np.exp(hi)
+
+    dr, dl = drop_scale(1, right), drop_scale(-1, left)
+    D = np.where(first[:, None], dr, np.maximum(dr, dl))
+
+    def piece(sign, d, length, z, dz):
+        # Offsets from the mode, times the density relative to its maximum and the weights
+        if np.all(np.isinf(length)):
+            delta = d * np.exp(z)
+            w = delta * dz
+        else:
+            q = z - np.log(np.maximum(length, 1e-300) / d)
+            delta = length * expit(q)
+            w = delta * expit(-q) * dz
+        with np.errstate(over="ignore", invalid="ignore"):
+            e = np.where(w > 0, w * np.exp(g(mode + sign * delta) - top), 0.0)
+            return sign * delta / D, np.where(np.isfinite(e), e, 0.0)
+
+    def cumulants(x, e):
+        m0 = e.sum(1)
+        with np.errstate(over="ignore", invalid="ignore"):
+            m1, m2, m3, m4 = (np.where(e > 0, e * x**k, 0.0).sum(1) / m0 for k in range(1, 5))
+        var = m2 - m1**2
+        c4 = m4 - 4 * m1 * m3 + 6 * m1**2 * m2 - 3 * m1**4
+        return np.array([np.log(m0), m1, var, m3 - 3 * m1 * m2 + 2 * m1**3, c4 - 3 * var**2])
+
+    for h in [1 / 16, 1 / 32, 1 / 64, 1 / 128, 1 / 256]:
+        tj = np.arange(-round(3.5 / h), round(3.5 / h) + 1) * h
+        z, dz = np.pi / 2 * np.sinh(tj), np.pi / 2 * np.cosh(tj) * h
+        xr, er = piece(1, dr, right, z, dz)
+        xl, el = piece(-1, dl, left, z, dz)
+        x, e = np.hstack([xr, xl]), np.hstack([er, el])
+        val = cumulants(x, e)
+        # Every other node is the rule with twice the step
+        half = np.r_[np.arange(0, len(tj), 2), len(tj) + np.arange(0, len(tj), 2)]
+        error = np.abs(val - cumulants(x[:, half], 2 * e[:, half]))
+        settled = np.all(error <= rtol * (1 + np.abs(val)), axis=0)
+        if np.all(settled):
+            break
+    # Next to the end of the domain rounding dominates, but there root finders only probe the
+    # limit of K'
+    settled |= t[:, 0] > rate * (1 - 1e-5)
+    if not np.all(settled):
+        warnings.warn(
+            f"The quadrature of the cgf did not settle, estimated error "
+            f"{np.max(error[:, ~settled]):.1e}"
+        )
+    D = D[:, 0]
+    return [
+        top[:, 0] + val[0],
+        mode[:, 0] + D * val[1],
+        D**2 * val[2],
+        D**3 * val[3],
+        D**4 * val[4],
+    ]
+
+
+def two_piece(dist, kappa=1, loc=0, scale=1, rate=None):
+    r"""
+    Skewed version of any distribution that is symmetric around zero, by inverse scale factors
+    left and right of its center [1].
+
+    With :math:`f` the symmetric density, the standardized density is
+
+    .. math::
+        \frac{2}{\kappa+1/\kappa}f(x/\kappa) \text{ for } x<0, \qquad
+        \frac{2}{\kappa+1/\kappa}f(\kappa x) \text{ for } x\geq 0,
+
+    the convention of :func:`asymmetric_laplace`, which is the special case of the Laplace
+    distribution. So :math:`P(X<0)=\kappa^2/(1+\kappa^2)`, :math:`\kappa>1` makes the left side
+    the wider one, and the skewness :math:`\gamma` of [1] is :math:`1/\kappa`.
+
+    This is a :func:`mixture`: with :math:`Y` the absolute value of the symmetric variable, it
+    is :math:`-\kappa Y` with probability :math:`\kappa^2/(1+\kappa^2)` and :math:`Y/\kappa`
+    otherwise. Hence the cgf of :math:`Y` is all that is needed. The cgf of the symmetric
+    variable itself is not enough, as it does not separate the two sides.
+
+    Parameters
+    ----------
+    dist : frozen continuous scipy.stats distribution, callable or \
+            UnivariateCumulantGeneratingFunction
+        The symmetric distribution or its log density, see :func:`folded`, or the cgf of the
+        absolute value :math:`Y`, such as :func:`half_normal` or :func:`exponential`.
+    kappa : float, optional
+        Skewness, positive. Default is 1, the symmetric distribution.
+    loc, scale : float, optional
+        Location, the point where the two sides meet, and scale. Default is 0 and 1.
+    rate : float, optional
+        Exponential decay rate of the tail of the symmetric density, see :func:`folded`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the skewed distribution.
+
+    See Also
+    --------
+    asymmetric_laplace, asymmetric_generalized_normal, folded, half_normal
+
+    Examples
+    --------
+    A skewed logistic distribution, and the sum of ten independent copies:
+
+    >>> import scipy.stats as sps
+    >>> import spapprox as spa
+    >>> cgf = spa.two_piece(sps.logistic(), kappa=1.5)
+    >>> total = spa.univariate_sample_mean(10 * cgf, 10)
+
+    The skewed normal distribution, exact:
+
+    >>> cgf = spa.two_piece(spa.half_normal(), kappa=1.5)
+
+    References
+    ----------
+    [1] Fernandez, Steel (1998) - On Bayesian modeling of fat tails and skewness
+    """
+    if not (np.ndim(kappa) == 0 and 0 < kappa < np.inf):
+        raise ValueError("kappa must be a positive number")
+    if isinstance(dist, UnivariateCumulantGeneratingFunction):
+        if rate is not None:
+            raise ValueError("rate only applies to a distribution or a log density")
+        half = dist
+        # K'(t) is the mean of a tilted, still positive, variable
+        if not half.dK(-10 / half.std) > 0:
+            raise ValueError(
+                "The cgf should be that of the absolute value of the symmetric variable, not "
+                "of the variable itself"
+            )
+    else:
+        half = folded(dist, rate=rate)
+    p = kappa**2 / (1 + kappa**2)
+    return scale * mixture([-kappa * half, (1 / kappa) * half], [p, 1 - p]) + loc
+
+
 def univariate_sample_mean(cgf, sample_size):
     r"""
     Cumulant generating function of the sample mean of i.i.d. copies of a random variable.
