@@ -1433,16 +1433,20 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
 
     @type_wrapper(xloc=1)
     def _spapprox_pdf(self, x, t, fillna=np.nan):
+        with np.errstate(over="ignore", invalid="ignore"):
+            # One exponential, as the determinant alone can over- or underflow
+            retval = np.exp(self._spapprox_logpdf(x, t))
+        return np.where(np.isnan(retval), fillna, retval)
+
+    def _spapprox_logpdf(self, x, t):
         t = np.asanyarray(t)
         logdet = _logdet_covariance(self.cgf.d2K(t, fillna=np.nan))
         with np.errstate(over="ignore", invalid="ignore"):
-            # One exponential, as the determinant alone can over- or underflow
-            retval = np.exp(
+            return (
                 self.cgf.K(t)
                 - np.multiply(t, x).sum(axis=-1)
                 - (self.dim * np.log(2 * np.pi) + logdet) / 2
             )
-        return np.where(np.isnan(retval), fillna, retval)
 
     @property
     def _pdf_normalization(self):
@@ -1598,6 +1602,20 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             rho23 = np.einsum("nlmo,nlmo->n", raised, K3)
             retval[ok] = rho4 / 8 - rho13 / 8 - rho23 / 12
         return retval[0] if single else retval
+
+    def _second_order_factor(self, t):
+        """The factor of the second-order density, see :meth:`pdf`."""
+        return 1 + self._second_order_correction(t)
+
+    def logpdf(
+        self, x=None, t=None, normalize_pdf=True, fillna=np.nan, order=1, **solver_kwargs
+    ):
+        if x is not None and t is None:
+            t = np.array(self._dK_inv(x, **solver_kwargs), dtype=float)
+            t[self._at_support_boundary(x, t)] = np.nan
+        return super().logpdf(x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, order=order)
+
+    logpdf.__doc__ = SaddlePointApprox.logpdf.__doc__
 
     def pdf(self, x=None, t=None, normalize_pdf=True, fillna=np.nan, order=1, **solver_kwargs):
         r"""
