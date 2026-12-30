@@ -13,6 +13,7 @@ References to `spapprox/spa.py` below predate its split into the package `spappr
 - Finish bivariate approximation:
   - [x] basically this case: test_bvar_cdf_near_zero (passes, no longer `tofix`)
   - are there more edge cases?
+- [ ] Walk through the literature skills one by one, see `docs/literature_walk_plan.md`
 - Multivariate approximation: cdf phase A done (`backend="Kolassa"`); phase B done
   (`backend="KL"`, any dimension), see `docs/multivariate_cdf_plan.md`
 
@@ -1636,6 +1637,30 @@ number without a warning come first.
   `step` and `step / 2`. At a kink they double; for smooth statistics they moved by less than 0.1%. Not done:
   - [ ] a kink away from the equal weights, as for `n = 11`, still gives no warning
 - **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
+
+### [ ] 101. Quantiles depend on the unit of measurement, and a scale of 1e8 raises
+
+- **Where:** `_ppf_t` in `spapprox/spa/univariate.py` (the `np.isclose(cdf(t=res.root), q, atol=ttol)` that accepts a root), and
+  `Domain.mul` in `spapprox/domain.py` (`assert not np.isclose(other, 0), "Cannot multiply with zero"`)
+- **What:** two faults, both for variables with a large scale, such as a loss in euros:
+  - `ppf(q)` accepts any root whose cdf is within `ttol=1e-4` of `q`. In the upper tail that is coarse, and for a large scale, where the
+    saddle points are tiny, the root finder stops that early. There is no warning. `ttol=1e-10` helps only in part, since
+    `np.isclose` also allows its default `rtol=1e-5`.
+  - `pdf`, `cdf` and `ppf` raise `AssertionError: Cannot multiply with zero`: `Domain.mul(1 / scale)` takes `1e-8` for zero.
+- **Repro (retested, 26.12.112):** `UnivariateSaddlePointApprox(gamma(3, scale=s))`, quantiles divided by `s`; exact 11.228872
+
+  | `s` | `ppf(0.999) / s` | upper tail there | `ppf(0.001, tail="upper") / s` |
+  | --- | ---------------- | ---------------- | ------------------------------ |
+  | 1   | 11.232674        | 1.0000e-3        | 11.232674                      |
+  | 1e5 | 11.232726        | 0.99996e-3       | 11.232674                      |
+  | 1e6 | 11.246583        | 0.98842e-3       | 11.232674                      |
+  | 1e7 | 11.233022        | 0.99971e-3       | 11.232674                      |
+  | 1e8 | raises           |                  | raises                         |
+
+- **Workaround:** divide the variable by its scale, or use `ppf(1 - q, tail="upper")` below a scale of 1e8.
+- **Fix:** solve for `t` times the standard deviation, so that the unit drops out, and test the root relative to `min(q, 1 - q)`; compare
+  with exactly 0 in `Domain.mul`, also in the branch for vectors. Test that `ppf(q) / s` is the same for `s` from 1e-9 to 1e9.
+- **Source:** `gordy-creditrisk-plus` in literature_skills (Gordy 2002), which found the first fault on a CreditRisk+ portfolio.
 
 ### [ ] 92. Smaller bugs
 
