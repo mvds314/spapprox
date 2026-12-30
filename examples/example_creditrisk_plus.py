@@ -97,7 +97,7 @@ for q in levels:
     v = np.searchsorted(cdf, q)
     es = ((loss * pmf)[v:].sum() - v * (q - cdf[v - 1])) / (1 - q)
     sp = [
-        approx.expected_shortfall(q),
+        approx.expected_shortfall(q, backend="Martin"),
         approx.expected_shortfall(q, backend="BW"),
         approx.expected_shortfall(q, order=2),
         approx.expected_shortfall(q, backend="Gordy", delta=1),

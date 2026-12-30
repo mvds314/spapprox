@@ -62,7 +62,7 @@ es_exact = []
 for q in qs:
     var = spo.brentq(lambda v: exact_cdf(v) - q, -0.25, 100)
     es_exact.append((mean - exact_partial_expectation(var)) / (1 - q))
-es_martin = approx.expected_shortfall(qs)
+es_martin = approx.expected_shortfall(qs, backend="Martin")
 es_bw = approx.expected_shortfall(qs, backend="BW")
 for row in zip(qs, approx.ppf(qs), es_exact, es_martin, es_bw):
     print("{:6.3f} {:8.3f} {:9.3f} {:8.3f} {:8.3f}".format(*row))
@@ -85,7 +85,7 @@ for q in qs:
     var = spo.brentq(lambda v: exact_cdf(v) - q, -0.25, 100)
     es_exact.append((mean - exact_partial_expectation(var)) / (1 - q))
 ax.plot(qs, es_exact, "k", label="Exact")
-ax.plot(qs, approx.expected_shortfall(qs), "--", label="Martin")
+ax.plot(qs, approx.expected_shortfall(qs, backend="Martin"), "--", label="Martin")
 ax.plot(qs, approx.expected_shortfall(qs, backend="BW"), ":", label="Butler-Wood")
 ax.set_xlabel("q")
 ax.set_ylabel(r"ES$_q$")
