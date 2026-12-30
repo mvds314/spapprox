@@ -1747,6 +1747,19 @@ Missing features, only if wanted. Searched for in the code, not found:
   - Tried with `UnivariateSaddlePointApprox`: the cdf of `Beta(2.3, 1.7) + Beta(3.1, 2.4)` is within 2.2% of the exact smaller tail. One
     beta alone is off by up to 17% (shapes 0.5), so point to `scipy.stats.beta` there. Code: the skill's
     `references/beta-implementation/examples.md`.
+- [ ] Laws around the logistic, from the same skill (Chapter 23). The logistic itself and the generalized types I to IV (EGB2) are
+      `loggamma(p) + -1 * loggamma(q)`, checked; the `r`-th order statistic of `n` logistics has `p = r`, `q = n - r + 1`. New would be:
+  - [ ] the generalized hyperbolic secant, characteristic function `sech(theta t)^rho`: `K = -rho log(cos(theta t))` for
+        `|t| < pi / (2 theta)`; with `u = tan(theta t)`: `dK = rho theta u`, `d2K = rho theta^2 (1 + u^2)`,
+        `d3K = 2 rho theta^3 u (1 + u^2)`, `d4K = 2 rho theta^4 (1 + u^2) (1 + 3 u^2)`, `dK_inv(x) = arctan(x / (rho theta)) / theta`.
+        `rho = 1`, `theta = pi / 2` is the density `sech(y) / pi`. `rho = 1.7`, `theta = 0.8`, `t = -1.2`:
+        `(0.9451362393, -1.942566188, 3.307743173, -7.559423582)`
+  - [ ] the half logistic `|Y|`: `K = log(M)`, `M = 1 + t (digamma(1 - t / 2) - digamma((1 - t) / 2))` for `t < 1`; with
+        `d_j = (-1/2)^j (polygamma(j, 1 - t / 2) - polygamma(j, (1 - t) / 2))` the derivatives are `M^(j) = t d_j + j d_(j-1)`.
+        `t = 0.5`: `(0.9442157057, 2.647216724, 4.723467725, 17.04938429)`; `t = -3`:
+        `(-1.839586672, 0.3053052496, 0.08707218178, 0.04706104966)`
+  - Both tried with `UnivariateSaddlePointApprox`: within 3.3% (secant, `rho = 1`) and 1% (sum of two half logistics) of the exact
+    tails. Code: `references/logistic-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
