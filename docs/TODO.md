@@ -1873,6 +1873,8 @@ These would go into cgfs.py
       asymmetric exponential power version (shape and scale per side, or a skewness `kappa` as in
       `asymmetric_laplace`). Hosking's log-normal-type
       skewed version is not possible: its cgf is infinite on one side of zero
+- [x] skewed version of any symmetric distribution: `two_piece`, from the cgf of its absolute
+      value, `folded` (quadrature of the density) or `half_normal`, see `docs/two_piece_plan.md`
 - [x] faster (asymmetric) generalized normal cgf: fixed double exponential quadrature,
       vectorized over `t`, see `docs/asym_gen_norm_speed.md`
 - add Cheriyan and Ramabhadran's multivariate gamma distribution (Kotz 2000)
