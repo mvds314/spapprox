@@ -85,7 +85,7 @@ def test_euler(lines):
 @pytest.mark.slow
 def test_euler_at_the_value_at_risk(lines):
     c = lines.es_contributions(q=0.99)
-    es = lines.ldot([1, 1]).expected_shortfall(0.99)
+    es = lines.ldot([1, 1]).expected_shortfall(0.99, backend="Martin")
     np.testing.assert_allclose(c.sum(), es, rtol=1e-10)
 
 
@@ -178,7 +178,8 @@ def test_normal_with_atom(order, w):
     exact = 0.75 * (m * sps.norm.sf(za) + sps.norm.pdf(za) / sd * c)
     exact = (exact + 0.1 * np.array([2.0, 1.0])) / (1 - q)
     np.testing.assert_allclose(e, exact, rtol=1e-6)
-    assert e @ w == pytest.approx(L.expected_shortfall(q, order=order), rel=1e-8)
+    es = L.expected_shortfall(q, order=order, backend="Martin")
+    assert e @ w == pytest.approx(es, rel=1e-8)
 
 
 def test_fixed_coordinates():
