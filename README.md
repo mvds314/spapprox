@@ -91,11 +91,13 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   an affine transformation, `mcgf[i]` a marginal, and `mcgf.ldot(A)` the linear transformation
   `A X` of a random vector.
 - **Univariate approximations** (`UnivariateSaddlePointApprox`): pdf, cdf (Lugannani-Rice or
-  Barndorff-Nielsen) and ppf. `UnivariateSaddlePointApproxMean` approximates the
+  Barndorff-Nielsen) and ppf. `logpdf` stays finite far in the tails and gives a likelihood
+  for fitting the parameters of a cgf. `UnivariateSaddlePointApproxMean` approximates the
   distribution of a sample mean.
 - **Risk measures:** `partial_expectation` approximates `E[X 1{X <= x}]` (or the upper tail)
   following Martin (2006) or Butler and Wood (2004), and `expected_shortfall(q)` the
-  expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`.
+  expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`, by default
+  with the more accurate Butler and Wood version.
 - **Discrete (lattice) variables:** pass the span of the lattice, e.g. `cdf(x, delta=1)` or
   `pdf(x, delta=1)`, for the continuity-corrected cdf or the probability mass function. The
   mean of `n` counts has span `1/n`, so pass `delta=1/n` to `UnivariateSaddlePointApproxMean`.
@@ -271,6 +273,7 @@ needs `statsmodels`.
 |---|---|
 | [`basic_example.py`](https://github.com/mvds314/spapprox/blob/main/examples/basic_example.py) | pdf and cdf of the normal and exponential distributions |
 | [`example_sum_random_variables.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_sum_random_variables.py) | sum of independent random variables |
+| [`example_likelihood.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_likelihood.py) | maximum likelihood with the saddle point density: fit a compound Poisson-gamma model to yearly totals, against the exact likelihood, and compute its tail |
 | [`example_correlation_coefficient.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_correlation_coefficient.py) | distribution of a correlation coefficient from its first four cumulants (`truncated_cgf`), against exact values |
 | [`example_von_mises_cumulants.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_von_mises_cumulants.py) | bootstrap distribution of a correlation coefficient without resampling (`von_mises_cumulants`), against a simulated bootstrap |
 | [`example_coupon_collector.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_coupon_collector.py) | coupon collector's problem: the number of draws needed to collect all coupons, a sum of geometric variables, against exact values |
@@ -338,7 +341,7 @@ needs `statsmodels`.
   implements saddle point expansions of arbitrary order for multivariate tail probabilities,
   densities, conditional distributions, ratios and Studentized means, with derivatives from
   automatic differentiation.
-- [saddlepoint](https://github.com/godrick/saddlepoint) (R) by Oketch, Fewster and Goodman, a
+- [saddlepoint](https://github.com/godrick/saddlepoint) (R) by Oketch, Fewster and Goodman (2026), a
   framework for saddle point approximations built on cgf operations, including approximate
   likelihood inference.
 - [esaddle](https://github.com/mfasiolo/esaddle) (R, on CRAN) by Fasiolo and Wood, the
@@ -392,6 +395,9 @@ with its index.
   sum of independent random variables. *Advances in Applied Probability*, 12, 475-490.
 - Martin, R. (2006). The saddlepoint method and portfolio optionalities. *Risk*, December,
   93-95.
+- Oketch, G., Fewster, R. M. and Goodman, J. (2026). A general framework for computation and
+  estimation using the saddlepoint approximation.
+  [arXiv:2607.17464](https://arxiv.org/abs/2607.17464).
 - Skovgaard, I. M. (1987). Saddlepoint expansions for conditional distributions. *Journal of
   Applied Probability*, 24, 875-887.
 - Wang, S. (1990a). Saddlepoint approximations for bivariate distributions. *Journal of

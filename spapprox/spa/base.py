@@ -94,6 +94,46 @@ class SaddlePointApprox(ABC):
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
+    def logpdf(
+        self, x=None, t=None, normalize_pdf=True, fillna=np.nan, order=1, **solver_kwargs
+    ):
+        r"""
+        Logarithm of the saddle point density of :meth:`pdf`, for a vector :math:`X`
+
+        .. math::
+            \log\hat f(x) = K(t) - t^\top x - \tfrac12\log\det\{2\pi K''(t)\}.
+
+        It stays finite far in the tails, where :meth:`pdf` underflows to 0, and its sum over
+        a sample is the saddle point log-likelihood.
+
+        The parameters are those of :meth:`pdf`; ``fillna`` replaces NaNs of the logarithm. With
+        ``order=2`` it is NaN where the second-order density is not positive.
+
+        Returns
+        -------
+        float or array_like
+            The log density at ``x`` (or at :math:`K'(t)`), of the container type of ``x``.
+        """
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
+        _check_order(order)
+        if x is None:
+            x = self.cgf.dK(t)
+        elif t is None:
+            t = self._dK_inv(x, **solver_kwargs)
+        wrapper = PandasWrapper(x)
+        t = np.asanyarray(t)
+        y = np.asanyarray(self._spapprox_logpdf(np.asanyarray(x), t))
+        if order == 2:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                factor = np.asarray(self._second_order_factor(t))
+                y = y + np.where(factor > 0, np.log(factor), np.nan)
+        if normalize_pdf:
+            norm = self._pdf_normalization if order == 1 else self._pdf_normalization_order2
+            y = y - np.log(norm)
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
     def cdf(self, *args, x=None, t=None, fillna=np.nan, **solver_kwargs):
         """
         Saddle point approximation of the cumulative distribution function. Raises

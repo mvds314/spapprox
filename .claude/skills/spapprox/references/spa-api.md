@@ -68,6 +68,11 @@ $$f(x) \approx \frac{1}{\sqrt{2\pi K''(t)}}\exp\big(K(t)-tx\big)$$
 guarded by `~np.isclose(d2Kt, 0) & ~np.isnan(d2Kt)` -- where $K''(t)$ vanishes or
 is undefined the result becomes `fillna` rather than infinity.
 
+`logpdf` (univariate with `delta` and `order`, multivariate with `order`) takes the same arguments and
+computes the logarithm directly in `_spapprox_logpdf`, plus `log(_second_order_factor)` at order 2. It
+does not underflow. A subclass that overrides `_spapprox_pdf` must override `_spapprox_logpdf` too.
+`examples/example_likelihood.py` maximizes it over cgf parameters.
+
 ## Univariate cdf: LR and BN backends
 
 ```python
@@ -161,9 +166,13 @@ first. The lattice origin is the lower support bound, else the upper, else 0.
 
 ```python
 approx.partial_expectation(x=None, t=None, tail="lower", backend="Martin", fillna=np.nan)
-approx.expected_shortfall(q, tail="upper", backend="Martin", fillna=np.nan, t0=None, ttol=1e-4,
+approx.expected_shortfall(q, tail="upper", backend=None, fillna=np.nan, t0=None, ttol=1e-4,
                           order=1, delta=None, correction=None)
 ```
+
+`expected_shortfall` (univariate and mixture) defaults to `"BW"` at order 1 and `"Martin"` at order 2
+(`_default_es_backend`); `partial_expectation` and the contributions default to `"Martin"`. So at order
+1 the contributions add up to `expected_shortfall(backend="Martin")`, not to the default.
 
 $G(x)=E[X1_{X\leq x}]$ (`tail="lower"`) or $H(x)=E[X1_{X>x}]$ (`"upper"`, computed directly
 with the LR survival function, no cancellation in $\mu-G$). `"Martin"` is Martin (2006),
@@ -773,7 +782,7 @@ is meant for further algebra (sums, means, compound sums).
   `atom_means={a: E[Y | X = a]}` (else ValueError): a continuous VaR contribution at an atom is
   its mean (`_at_atom`); with `delta` atoms add to numerator and probability; ES adds atoms in
   the closed tail, and with `q` splits the atom at the VaR (coherent, also without `delta`), so
-  the sum equals `expected_shortfall`. Gordy skips columns with mean zero (contribution 0). `_component_saddle_points` solves the components in the order of
+  the sum equals `expected_shortfall` with the same backend and order. Gordy skips columns with mean zero (contribution 0). `_component_saddle_points` solves the components in the order of
   their means, warm-starting each from its neighbour (outer Vasicek nodes: 2.6 s -> 3 ms);
   NaN parts of components with negligible tail mass are dropped. Vasicek Table 5.1, 99% VaR:
   VaR 1%, ES 0.01% (lattice). `docs/mixture_contributions_plan.md`,
