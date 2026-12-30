@@ -1207,6 +1207,47 @@ def test_asymmetric_generalized_normal_small_t(beta, sigma):
     assert np.allclose(cgf.dK(t), cgf.dK0 + cgf.d2K0 * t + cgf.d3K0 * t**2 / 2, rtol=1e-5)
 
 
+@pytest.mark.parametrize("kappa", [0.5, 2])
+@pytest.mark.parametrize("beta", [1, 1.5, 2, 4])
+def test_asymmetric_generalized_normal_kappa(beta, kappa):
+    # The density is the symmetric one, evaluated at x / kappa left and kappa x right of the peak
+    loc, scale = 1, 2
+    cgf = asymmetric_generalized_normal(beta=beta, kappa=kappa, loc=loc, scale=scale)
+
+    def logpdf(x):
+        z = (x - loc) / scale
+        z = z * kappa if z >= 0 else z / kappa
+        return np.log(2 / (kappa + 1 / kappa) / scale) + sps.gennorm.logpdf(z, beta)
+
+    def integrate(f):
+        return quad(f, -np.inf, loc)[0], quad(f, loc, np.inf)[0]
+
+    left, right = integrate(lambda x: np.exp(logpdf(x)))
+    assert np.isclose(left + right, 1)
+    assert np.isclose(left, kappa**2 / (1 + kappa**2))
+    for t in [-0.2, 0.1, 0.2]:
+        mgf = sum(integrate(lambda x: np.exp(t * x + logpdf(x))))
+        assert np.isclose(cgf.K(t), np.log(mgf))
+    if beta == 1:
+        ref = asymmetric_laplace(kappa=kappa, loc=loc, scale=scale)
+        assert np.isclose(cgf.K(0.2), ref.K(0.2))
+
+
+def test_asymmetric_generalized_normal_kappa_arguments():
+    t = np.array([-1, 0.3, 2])
+    # Two shapes can be combined with kappa
+    cgf = asymmetric_generalized_normal(beta=(1.5, 3), kappa=2)
+    ref = asymmetric_generalized_normal(beta=(1.5, 3), sigma=(2, 0.5))
+    assert np.allclose(cgf.K(t), ref.K(t))
+    cgf = asymmetric_generalized_normal(beta=1.5, kappa=1)
+    assert np.allclose(cgf.K(t), generalized_normal(beta=1.5).K(t))
+    with pytest.raises(ValueError, match="either sigma or kappa"):
+        asymmetric_generalized_normal(beta=1.5, sigma=1, kappa=2)
+    for kappa in [0, -1, np.nan, np.inf, (1, 2)]:
+        with pytest.raises(ValueError, match="kappa"):
+            asymmetric_generalized_normal(beta=1.5, kappa=kappa)
+
+
 def test_asymmetric_generalized_normal_special_cases():
     cgf = asymmetric_generalized_normal(beta=3)
     assert np.isclose(cgf.K(1.2), generalized_normal(beta=3).K(1.2))

@@ -179,6 +179,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   median unbiased estimate of the shape when the scale is unknown, from the distribution of the
   log ratio of the arithmetic to the geometric mean (`gamma_log_ratio`). They hold their level
   in small samples; with shape 1 as the null hypothesis it is a test for exponential data.
+- **Sensitivity of a compound sum:** `compound_sensitivity(count, severity, s, x)` tells how much
+  `P(S > s)` changes when a small fraction of the claims gets the size `x` (Gatto, 2018).
 - **Ruin probabilities:** `RuinProbability(claims, intensity, premium)` gives the
   infinite-horizon ruin probability `psi(u)` in the Cramér-Lundberg model, from the compound
   geometric (Pollaczek-Khinchine) representation with `equilibrium(claims)`, the cgf of the
@@ -192,7 +194,7 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 
 | Univariate | Multivariate | Transformations |
 |---|---|---|
-| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `truncated_cgf` (from the first four cumulants of a statistic), `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
+| `norm`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form` (in normal variables), `laplace`, `asymmetric_laplace`, `generalized_normal`, `asymmetric_generalized_normal`, `half_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric` | `multivariate_norm`, `multivariate_quadratic_form` (several quadratic forms in the same normal vector), `bivariate_gamma`, `jensen_multivariate_gamma`, `multinomial`, `bivariate_poisson` | `univariate_empirical`, `multivariate_empirical` (the empirical distribution of a sample), `univariate_sample_mean`, `multivariate_sample_mean`, `mixture` (finite mixture), `two_piece` (skewed version of any symmetric distribution), `folded` (absolute value of a symmetric variable), `compound`, `compound_poisson` (random sums), `equilibrium` (integrated tail distribution), `size_biased`, `truncated_cgf` (from the first four cumulants of a statistic), `discrete` (finite discrete distribution), `creditrisk_plus` (CreditRisk+ portfolio loss) |
 
 Any other cgf can be supplied directly with `UnivariateCumulantGeneratingFunction` or
 `MultivariateCumulantGeneratingFunction`. Derivatives you do not supply are computed
@@ -302,6 +304,7 @@ needs `statsmodels`.
 | [`example_compound_poisson.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_poisson.py) | aggregate losses: compound Poisson-gamma cdf, VaR and expected shortfall, with the atom at zero split off |
 | [`example_lines_of_business.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_lines_of_business.py) | two lines of business with common claims: joint cdf, VaR, expected shortfall and the contribution of each line, against exact values |
 | [`example_lines_of_business_atoms.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_lines_of_business_atoms.py) | the same with few claims, where a line can lose exactly zero: joint cdf, quantiles and expected shortfall with these atoms split off |
+| [`example_compound_sensitivity.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_compound_sensitivity.py) | how much the tail of a compound sum changes when a few claims of a given size are added (Gatto, 2018), against exact values |
 | [`example_ruin_probability.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_probability.py) | ruin probability with hyperexponential claims: saddle point, Cramér-Lundberg and De Vylder against the exact value, and the sensitivity to the claim size |
 | [`example_ruin_finite_horizon.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_ruin_finite_horizon.py) | ruin before a time horizon, with and without diffusion, against exact values and Monte Carlo |
 | [`example_gamma_shape.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_gamma_shape.py) | tests and confidence intervals for the shape of a gamma distribution, and their coverage against the large-sample interval |

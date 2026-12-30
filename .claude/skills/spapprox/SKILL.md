@@ -52,6 +52,7 @@ spapprox/
 |   +-- ratio.py         (815 loc)   ratios, marginal after a nonlinear transformation
 |   +-- mixture.py      (1981 loc)   mixtures with atoms, univariate and multivariate
 |   +-- empirical.py     (660 loc)   extended empirical density estimate
+|   +-- compound.py      (130 loc)   sensitivity of the tail of a compound sum
 |   +-- ruin.py          (541 loc)   ruin probabilities
 |   `-- gamma_shape.py   (200 loc)   inference on a gamma's shape
 +-- bootstrap.py  (487 loc)   Monte Carlo conditional bootstrap, Booth, Hall & Wood (1992)
@@ -69,7 +70,7 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
-`generalized_normal`, `asymmetric_generalized_normal`, `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
+`generalized_normal`, `asymmetric_generalized_normal`, `half_normal`, `folded` (`|X|` of any symmetric density, by quadrature), `two_piece` (kappa-skewed version of any symmetric distribution, `docs/two_piece_plan.md`), `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
 `discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
 `bernoulli_portfolio_tilted_mean`, `univariate_empirical`,
@@ -317,6 +318,9 @@ five do not import each other. A helper that two of them need goes in `base.py`.
 - `GammaShapeInference(x, order=2)` -- `pvalue(a0, alternative)`, `interval(confidence,
   alternative)`, `median_unbiased()`, `mle` for a gamma's shape with unknown scale, from the cgf
   `gamma_log_ratio(a, n)` of log(arithmetic / geometric mean). Not a `SaddlePointApprox` subclass.
+- `compound_sensitivity(count, severity, s, x=None, cgf=None, order=1)` (`spa/compound.py`) -- derivative of
+  `P(S > s)` when mass moves to a claim size `x`: exactly `E[N] (P(S~ > s - x) - P(S~ + Y > s))`, with `S~`
+  the compound sum with the size-biased count minus one, so only two tail probabilities.
 - `RuinProbability(claims, intensity, premium)` -- infinite-horizon ruin probability
   `psi(u)` (Cramér-Lundberg model) as `rho (1 - F(u))`, `F` the approximation of the compound
   geometric sum of `equilibrium(claims)` given `N > 0`. `adjustment_coefficient` is the upper
