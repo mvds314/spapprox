@@ -81,6 +81,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
         return np.where(np.isnan(retval), fillna, retval)
 
+    def _spapprox_logpdf(self, x, t):
+        d2Kt = np.asanyarray(self.cgf.d2K(t), dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            logdet = np.where(d2Kt > 0, np.log(2 * np.pi * d2Kt), np.nan)
+            return self.cgf.K(t) - t * x - logdet / 2
+
     def _lattice_u(self, t, delta=None, correction=2):
         r"""
         :math:`u = t\sqrt{K''(t)}`, or for a lattice with span ``delta`` the Daniels (1987)
@@ -422,6 +428,56 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             y = np.where(at_end, fillna, np.asanyarray(y))
             y = y.tolist() if y.ndim == 0 else wrapper.wrap(y)
         return y if delta is None else y * delta
+
+    def logpdf(
+        self,
+        x=None,
+        t=None,
+        normalize_pdf=None,
+        fillna=np.nan,
+        delta=None,
+        order=1,
+        **solver_kwargs,
+    ):
+        r"""
+        Logarithm of :meth:`pdf`, or of the probability mass if ``delta`` is given,
+
+        .. math::
+            \log\hat f(x) = K(t) - tx - \tfrac12\log\{2\pi K''(t)\},
+
+        computed on the log scale, so it stays finite far in the tails, where :meth:`pdf`
+        underflows to 0. Its sum over a sample is the saddle point log-likelihood, which can be
+        maximized over the parameters of the cgf. See ``examples/example_likelihood.py``.
+
+        The parameters are those of :meth:`pdf`; ``fillna`` replaces NaNs of the logarithm, also
+        at and beyond a finite end of the support. For a likelihood, ``normalize_pdf=False``
+        saves an integral per parameter value, and ``order=2`` is much more accurate.
+
+        Returns
+        -------
+        float or array_like
+            The log density or log probability mass, of the container type of ``x``.
+
+        Examples
+        --------
+        >>> import spapprox as spa
+        >>> approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=2))
+        >>> float(approx.pdf(1000)), round(float(approx.logpdf(1000)), 3)  # log(1000) - 1000
+        (0.0, -993.092)
+        """
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        if normalize_pdf is None:
+            normalize_pdf = delta is None
+        at_end = self._at_support_end(x) if t is None and x is not None else False
+        y = super().logpdf(
+            x=x, t=t, normalize_pdf=normalize_pdf, fillna=fillna, order=order, **solver_kwargs
+        )
+        if np.any(at_end):
+            wrapper = PandasWrapper(x)
+            y = np.where(at_end, fillna, np.asanyarray(y))
+            y = y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+        return y if delta is None else y + np.log(delta)
 
     def cdf(
         self,
