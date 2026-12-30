@@ -1637,6 +1637,29 @@ number without a warning come first.
   - [ ] a kink away from the equal weights, as for `n = 11`, still gives no warning
 - **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
 
+### [ ] 100. `jensen_multivariate_gamma` declares too small a domain: NaN densities
+
+- **Where:** `spapprox/cgfs.py:1634`, `domain=Domain(l=1 / np.diag(sigma), dim=dim)`, and the docstring ("the linear outer bound
+  `t_i < 1/Sigma_ii`")
+- **What:** `t_i < 1/Sigma_ii` bounds the cgf of a marginal, where the other `t` are 0. The joint cgf is finite wherever
+  `Sigma^{-1} - T` is positive definite, and there `t_i` goes up to `(Sigma^{-1})_ii >= 1/Sigma_ii` when another `t_j` is negative
+  enough. So the declared bound cuts off part of the domain. `K` is NaN there, and points with their saddle point in that part get
+  no density, without a warning.
+- **Repro (retested, 26.12.106):** shape 2, `sigma = [[1, r], [r, 1]]`, `r = sqrt(0.5)`; the exact density is Kibble's (Bessel form).
+  `c.K([-5, 1.5])` is NaN, exact 0.575364 (by integration; `multivariate_quadratic_form` gives it too).
+  `MultivariateSaddlePointApprox(c).pdf(x, normalize_pdf=False)`:
+
+  | `x`     | now      | with the fix | exact    |
+  | ------- | -------- | ------------ | -------- |
+  | (2, 3)  | 4.961e-2 | 4.961e-2     | 4.589e-2 |
+  | (1, 6)  | NaN      | 9.087e-4     | 8.404e-4 |
+  | (15, 3) | NaN      | 7.282e-8     | 6.866e-8 |
+
+  Of 300 random points from the law itself, 3% are NaN at correlation 0.5 (shape 2), 28% at 0.8 (shape 2) and 21% at 0.5 (shape 0.5).
+- **Fix:** `Domain(l=np.diag(sigma_inv), dim=dim)`. With that bound none of the 900 points is NaN. `K` already returns NaN where
+  `Sigma^{-1} - T` is not positive definite. Correct the docstring and the line under "Additional distributions" too.
+- **Source:** `kotz-multivariate-continuous` in literature_skills (Kotz, Balakrishnan and Johnson 2000, Chapter 48).
+
 ### [ ] 92. Smaller bugs
 
 - [ ] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
@@ -1712,7 +1735,33 @@ Missing features, only if wanted. Searched for in the code, not found:
   - [x] a truncated gamma: `truncated_gamma(a, lower, upper, scale)`, by quadrature. The prototype with `hyp1f1` hung in the cdf because
         `_dK_limit`, which finds the support, evaluated `K'` at `t` up to 2^119, and the run time of scipy's `hyp1f1` is proportional
         to a positive argument (3.5 s at 2^40). `_dK_limit` now steps in blocks and stops at the first NaN
-- [ ] Cgfs: beta (`1F1`; its logarithm is `logbeta`), multivariate normal inverse Gaussian, a uniform factory, sampling without replacement.
+- [ ] Cgfs: multivariate normal inverse Gaussian, sampling without replacement.
+- [ ] A beta factory, from the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 25); `beta(1, 1)` is the
+      uniform. `K(t) = log 1F1(a; a + b; t)`, finite for every real `t`, so `Domain()`. With `s = a + b` and
+      `m_j = (a)_j / (s)_j * 1F1(a + j; s + j; t) / 1F1(a; s; t)`: `dK = m_1`, `d2K = m_2 - m_1^2`, `d3K = m_3 - 3 m_1 m_2 + 2 m_1^3`.
+  - For `t > 0` use `K(t; a, b) = t + K(-t; b, a)`: no overflow above `t = 700`, no loss of digits when `dK` is near 1. With this
+    `scipy.special.hyp1f1` had relative errors of at most `4e-11` up to `d3K` for `|t| <= 2000` and shapes from 0.2 to 50.
+  - `dK_inv` on `(0, 1)`: start at `t = b / (1 - x) - a / x`, then Newton on `logit(dK(t)) = logit(x)`; 12 steps gave rounding error
+    for `x` from `1e-4` to `1 - 1e-4`.
+  - Test values `(K, dK, d2K, d3K)`: `a = 2.3`, `b = 3.7`, `t = 1.5`: `(0.613958233015, 0.435820571395, 0.035932048699, 0.000849970075504)`;
+    `t = -20`: `(-3.8443592242, 0.0992536081387, 0.00417841185175, 0.000341294624199)`; `a = 0.5`, `b = 1.5`, `t = 800`:
+    `(789.40165673, 0.998123823707, 2.34669628471e-6, -5.87044446255e-9)`.
+  - Tried with `UnivariateSaddlePointApprox`: the cdf of `Beta(2.3, 1.7) + Beta(3.1, 2.4)` is within 2.2% of the exact smaller tail. One
+    beta alone is off by up to 17% (shapes 0.5), so point to `scipy.stats.beta` there. Code: the skill's
+    `references/beta-implementation/examples.md`.
+- [ ] Laws around the logistic, from the same skill (Chapter 23). The logistic itself and the generalized types I to IV (EGB2) are
+      `loggamma(p) + -1 * loggamma(q)`, checked; the `r`-th order statistic of `n` logistics has `p = r`, `q = n - r + 1`. New would be:
+  - [ ] the generalized hyperbolic secant, characteristic function `sech(theta t)^rho`: `K = -rho log(cos(theta t))` for
+        `|t| < pi / (2 theta)`; with `u = tan(theta t)`: `dK = rho theta u`, `d2K = rho theta^2 (1 + u^2)`,
+        `d3K = 2 rho theta^3 u (1 + u^2)`, `d4K = 2 rho theta^4 (1 + u^2) (1 + 3 u^2)`, `dK_inv(x) = arctan(x / (rho theta)) / theta`.
+        `rho = 1`, `theta = pi / 2` is the density `sech(y) / pi`. `rho = 1.7`, `theta = 0.8`, `t = -1.2`:
+        `(0.9451362393, -1.942566188, 3.307743173, -7.559423582)`
+  - [ ] the half logistic `|Y|`: `K = log(M)`, `M = 1 + t (digamma(1 - t / 2) - digamma((1 - t) / 2))` for `t < 1`; with
+        `d_j = (-1/2)^j (polygamma(j, 1 - t / 2) - polygamma(j, (1 - t) / 2))` the derivatives are `M^(j) = t d_j + j d_(j-1)`.
+        `t = 0.5`: `(0.9442157057, 2.647216724, 4.723467725, 17.04938429)`; `t = -3`:
+        `(-1.839586672, 0.3053052496, 0.08707218178, 0.04706104966)`
+  - Both tried with `UnivariateSaddlePointApprox`: within 3.3% (secant, `rho = 1`) and 1% (sum of two half logistics) of the exact
+    tails. Code: `references/logistic-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
@@ -1877,13 +1926,26 @@ These would go into cgfs.py
       value, `folded` (quadrature of the density) or `half_normal`, see `docs/two_piece_plan.md`
 - [x] faster (asymmetric) generalized normal cgf: fixed double exponential quadrature,
       vectorized over `t`, see `docs/asym_gen_norm_speed.md`
-- add Cheriyan and Ramabhadran's multivariate gamma distribution (Kotz 2000)
+- add Cheriyan and Ramabhadran's multivariate gamma distribution (Kotz 2000, Section 48.3.1). No new cgf needed: for shapes
+      `theta_0, ..., theta_k` it is `MultivariateCumulantGeneratingFunction.from_univariate(*[gamma(s) for s in theta]).ldot(A)` with
+      `A = np.hstack([np.ones((k, 1)), np.eye(k)])`. Checked for `k = 3`: `K`, `dK` and `d2K` are exact. Other 0/1 matrices `A` give McKay's
+      law, running sums (Mathai and Moschopoulos 1992) and Prekopa and Szantai's law, so a factory that takes `A` covers them all.
+      `(0.7, 1.1, 2, 0.4)` at `t = (0.2, -0.3, 0.4)`: `K = 0.174732087774`, `dK = (2.375, 2.5384615385, 1.6666666667)`
+- add Gaver's multivariate gamma (Kotz 2000, Section 48.3.2): shape `a`, one correlation `r` for all pairs,
+      `K = -a log((P - r) / (1 - r))`, `P = prod(u_j)`, `u_j = 1 - (1 - r) t_j`, finite for `u_j > 0` and `P > r`. With `e_j = (1 - r) / u_j`
+      and `D = P - r`: `K_j = a P e_j / D`, `K_ij = a r P e_i e_j / D^2`, `K_jj = a P^2 e_j^2 / D^2`. In two dimensions it is
+      `jensen_multivariate_gamma` with squared correlation `r`. `a = 1.3`, `r = 0.4`, `t = (0.2, -0.3, 0.4)`: `K = 0.562740640434`,
+      `dK = (1.7973606315, 1.3404045387, 2.0811544154)`, `K_12 = 0.9393111592`
+- add the Farlie-Gumbel-Morgenstern bivariate gamma (Kotz 2000, eq. 48.19, misprinted there): shapes `a, b`, `|lam| <= 1`, also
+      negative correlation, at most `1/pi` in size. `K = -a log(1 - t_1) - b log(1 - t_2) + log(1 + lam m_a(t_1) m_b(t_2))` for `t_i < 1`,
+      `m_a(t) = 2 betainc(a, a, 1 / (2 - t)) - 1`, `m_a'(t) = 2 (1 - t)^(a - 1) (2 - t)^(-2a) / B(a, a)`. `a = 1.7`, `b = 2.6`, `lam = -0.8`,
+      `t = (0.3, -0.4)`: `K = -0.215301451739`, `dK = (2.6286781063, 1.7524598092)`, `K_12 = -0.3835299411`
 - [x] add Jensen's multivariate Gamma (See Butler 2007, page 77): `jensen_multivariate_gamma`;
       the domain is declared as the linear outer bound `t_i < 1/sigma_ii`, K is NaN beyond the
       positive definiteness boundary
 - [x] multinomial distribution (see Butler 2007, page 80): `multinomial`, cgf of the first k-1 counts
 - [x] add bivariate poisson distribution (see Butler 2007, page 81): `bivariate_poisson`
-- add multivariate exponential as special case of gamma
+- add multivariate exponential as special case of gamma: shape 1 in `jensen_multivariate_gamma` (Moran-Downton in two dimensions) or in Gaver's law above
 - also see Butler 2007, page 90 for higher order expansions
 - [x] add multinomial bootstrap of the mean: `multivariate_empirical` with
       `multivariate_sample_mean`, the vector analogues of the univariate factories
