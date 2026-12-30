@@ -151,7 +151,7 @@ def test_ppf_and_expected_shortfall():
     es = approx.expected_shortfall(q, order=2)
     exact_es = a * sps.gamma(a + 1).sf(exact_var) / (1 - q)
     assert abs(es / exact_es - 1) < 2e-4
-    assert abs(es / exact_es - 1) < abs(approx.expected_shortfall(q) / exact_es - 1)
+    assert abs(es / exact_es - 1) < abs(approx.expected_shortfall(q, backend="Martin") / exact_es - 1)
 
 
 def test_sample_mean():

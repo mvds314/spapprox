@@ -73,7 +73,8 @@ def test_sum_is_expected_shortfall(order):
     c = approx.es_contributions(t=t, weights=w, order=order)
     # The expected shortfall divides by 1 - q, the contributions by the tail probability
     # at the quantile, which the quantile solver matches to its tolerance
-    assert np.allclose(c @ w, L.expected_shortfall(q, order=order), rtol=1e-6)
+    es = L.expected_shortfall(q, order=order, backend="Martin")
+    assert np.allclose(c @ w, es, rtol=1e-6)
 
 
 @pytest.mark.parametrize("order", [1, 2])
