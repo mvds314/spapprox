@@ -1662,7 +1662,7 @@ number without a warning come first.
 - **Fixed (26.12.116):** as above. The marginals `c[i]` are unchanged: `K` is NaN beyond their own bound `1/Sigma_ii`.
 - **Source:** `kotz-multivariate-continuous` in literature_skills (Kotz, Balakrishnan and Johnson 2000, Chapter 48).
 
-### [ ] 101. Quantiles depend on the unit of measurement, and a scale of 1e8 raises
+### [x] 101. Quantiles depend on the unit of measurement, and a scale of 1e8 raises
 
 - **Where:** `_ppf_t` in `spapprox/spa/univariate.py` (the `np.isclose(cdf(t=res.root), q, atol=ttol)` that accepts a root), and
   `Domain.mul` in `spapprox/domain.py` (`assert not np.isclose(other, 0), "Cannot multiply with zero"`)
@@ -1684,6 +1684,10 @@ number without a warning come first.
 - **Workaround:** divide the variable by its scale, or use `ppf(1 - q, tail="upper")` below a scale of 1e8.
 - **Fix:** solve for `t` times the standard deviation, so that the unit drops out, and test the root relative to `min(q, 1 - q)`; compare
   with exactly 0 in `Domain.mul`, also in the branch for vectors. Test that `ppf(q) / s` is the same for `s` from 1e-9 to 1e9.
+- **Fixed (26.12.117):** as above; `ttol` is now relative to `min(q, 1 - q)`. The same fault sat in five other places, also fixed: the
+  array `ppf` for a tiny scale (off by half at 1e-9), the t range of `fit_ppf` (off by 2% at 1e7), the tolerance of the saddle points
+  after `fit_saddle_point_eqn`, the stopping rule of `dK_inv` (`cdf` of a sum off by 2e-6 at 1e9), and the tail integral of the pdf's normalization. A `q` below an atom at the end of the support made the
+  bracket search run forever (`compound_poisson(20, exponential()).ppf(1e-20)`); it stops now.
 - **Source:** `gordy-creditrisk-plus` in literature_skills (Gordy 2002), which found the first fault on a CreditRisk+ portfolio.
 
 ### [ ] 92. Smaller bugs

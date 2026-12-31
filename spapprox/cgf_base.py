@@ -981,6 +981,9 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         todo = np.flatnonzero(np.isfinite(x))
         with np.errstate(all="ignore"), warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
+            # What counts as a tiny t: a sum of cgfs has no scale of its own, so its t is tiny if
+            # the terms have a large scale
+            tiny = np.fmin(1.0, 1 / np.sqrt(float(self._d2K0_raw)))
             for _ in range(max_iter):
                 if todo.size == 0:
                     break
@@ -1017,7 +1020,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 unit = np.abs(x[k]) + np.where(np.isfinite(sd), sd, 0.0)
                 close = np.abs(fk) <= 1e-6 * unit
                 conv = (np.abs(fk) <= 1e-12 * unit) | (
-                    close & np.isfinite(step) & (np.abs(step) <= 1e-14 * (1 + np.abs(tk)))
+                    close & np.isfinite(step) & (np.abs(step) <= 1e-14 * (tiny + np.abs(tk)))
                 )
                 out[k[conv]] = tk[conv]
                 a[k] = np.where(fk < 0, np.maximum(a[k], tk), a[k])
@@ -1029,7 +1032,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 side = tk + np.where(fk < 0, 1.0, -1.0) * np.maximum(1.0, np.abs(tk))
                 tn = np.where(bad, np.where(both, (ak + bk) / 2, side), tn)
                 # A bracket narrower than rounding: done if the residual is small, else give up
-                narrow = both & (bk - ak <= 4 * np.finfo(float).eps * np.maximum(1.0, np.abs(tk)))
+                narrow = both & (bk - ak <= 4 * np.finfo(float).eps * np.maximum(tiny, np.abs(tk)))
                 out[k[narrow & close & ~conv]] = tk[narrow & close & ~conv]
                 t[k] = tn
                 todo = np.concatenate([todo[retry], k[~(conv | narrow)]])
