@@ -320,7 +320,7 @@ class Domain:
         """
         assert other is not None
         if pd.api.types.is_number(other):
-            assert not np.isclose(other, 0), "Cannot multiply with zero"
+            assert other != 0, "Cannot multiply with zero"
             A = None if self.A is None else self.A * np.sign(other)
             B = None if self.B is None else self.B * np.sign(other)
             a = None if self.a is None else self.a * np.abs(other)
@@ -341,7 +341,7 @@ class Domain:
             return self.mul(np.asanyarray(other))
         elif self.dim > 1 and pd.api.types.is_array_like(other):
             other = np.asanyarray(other)
-            assert not np.any(np.isclose(other, 0)), "Cannot multiply with zero"
+            assert np.all(other != 0), "Cannot multiply with zero"
             assert other.ndim == 1 and len(other) == self.dim, "Invalid shape"
             # Divide each row of A by other
             A = None if self.A is None else np.divide(self.A, other)

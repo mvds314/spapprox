@@ -257,10 +257,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             y = self.pdf(t=t, normalize_pdf=False, fillna=0, order=order)
             return y * self.cgf.d2K(t, fillna=0)
 
-        def tail_integrand(t):
-            # Numerical derivatives can fail (NaN) close to a domain bound, where the
-            # tail mass is negligible anyway, as the cdf already reached 0 (or 1)
-            return np.nan_to_num(integrand(t), nan=0.0)
+        def tail_integrand(s):
+            # Over s = t / unit: on an infinite interval the quadrature expects the mass at
+            # s of order 1. Numerical derivatives can fail (NaN) close to a domain bound, where
+            # the tail mass is negligible anyway, as the cdf already reached 0 (or 1)
+            return np.nan_to_num(integrand(s * unit), nan=0.0) * unit
 
         # The range of t does not depend on the location, but t * loc loses digits for a large t
         approx = self
@@ -271,7 +272,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         # many orders of magnitude wider, e.g., for a density that is infinite at the end of its
         # support, as of a chi-square with one degree of freedom. A quadrature over all of it
         # misses the mass, so beyond ``wide`` integrate over log|t|.
-        wide = 32 / np.sqrt(float(self.cgf.d2K0))
+        unit = 1 / np.sqrt(float(self.cgf.d2K0))
+        wide = 32 * unit
 
         def log_integrand(u, sign):
             with np.errstate(all="ignore"):
@@ -307,7 +309,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             if end > wide:
                 val += log_scale(sign, wide, bound if converged else end)
             elif converged and end < bound:
-                val += quad(tail_integrand, *sorted((sign * end, sign * bound)))[0]
+                val += quad(tail_integrand, *sorted((sign * end / unit, sign * bound / unit)))[0]
         if not np.isfinite(val):
             raise ValueError(
                 f"The density cannot be normalized: its integral is {val}. Check that K and its "
@@ -934,7 +936,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         t0 : float or array_like, optional
             Starting value(s) of :math:`t` for the root finder. Default is 0.
         ttol : float, optional
-            Absolute tolerance on the cdf for accepting a solution. Default is 1e-4.
+            Tolerance on the cdf for accepting a solution, relative to the smaller of ``q`` and
+            ``1 - q``. Default is 1e-4.
         order : int, optional
             Order of the cdf that is inverted, see :meth:`cdf`. Default is 1. The fit of
             :meth:`fit_ppf` is only used for order 1.
@@ -1186,6 +1189,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             table = t, self._increase_from_mean(t, y), *hump
             self._bounded_cdf_cache[tail, order] = table
         ts, ys, low, high = self._bounded_cdf_cache[tail, order]
+        xtol = 1e-15 / np.sqrt(float(self.cgf.d2K0))  # in the unit of t
         q = np.asarray(q, dtype=float)
         level = sign * q.ravel()
         slack = 1e-12  # for the rounding of the atoms
@@ -1204,7 +1208,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             t = np.where(at_lo, -np.inf, np.inf)
             for j in np.flatnonzero(~at_lo & ~at_hi):
                 a, b = ts[i[j] - 1], ts[i[j]]
-                t[j] = spo.brentq(lambda t: float(cdf(t)) - level[j], a, b, xtol=1e-15, rtol=1e-13)
+                t[j] = spo.brentq(lambda t: float(cdf(t)) - level[j], a, b, xtol=xtol, rtol=1e-13)
         inside = np.isfinite(t)
         x = np.where(at_lo, lo, hi)
         x[inside] = self.cgf.dK(t[inside])
@@ -1328,12 +1332,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     # The tail underflowed or the formula broke down: come closer to the last
                     # good point
                     step = abs(b - a) / 2
-                    if step < 1e-15 * max(1.0, abs(a)):
+                    if step < 1e-15 * max(step0, abs(a)):
                         return a if at_jump else np.nan
                     continue
                 if sign * fb <= 0:
                     lo, hi = sorted((a, b))
-                    return spo.brentq(lambda t: f(t, logq), lo, hi, xtol=1e-15, rtol=1e-13)
+                    return spo.brentq(lambda t: f(t, logq), lo, hi, xtol=1e-15 * step0, rtol=1e-13)
                 a, step = b, 2 * abs(b - a)
             return np.nan
 
@@ -1355,9 +1359,6 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if backend == "BN":
             self._warn_rough_quantile()
 
-        def cdf(t):
-            return self._smooth_cdf(t, order=order, **cdf_kwargs)
-
         if (
             order == 1
             and not cdf_kwargs
@@ -1368,114 +1369,114 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         elif backend == "BN":
             t = self._tail_t_bn(q, "lower", **cdf_kwargs)
         else:
-            if q.ndim == 0:  # Then it is a scalar "array"
-                q = q.tolist()
-                kwargs["x0"] = 0 if t0 is None else t0
-                bracket_methods = [
-                    "bisect",
-                    "brentq",
-                    "brenth",
-                    "ridder",
-                    "toms748",
-                ]
-                if "method" in kwargs:
-                    methods = [kwargs["method"]]
-                else:
-                    methods = [
-                        "newton",
-                        "secant",
-                        "bisect",
-                        "brentq",
-                        "brenth",
-                        "ridder",
-                        "toms748",
-                    ]
-                # Failing methods and the bracket search hit overflow, division by zero and
-                # "Derivative was zero"; the caller learns of a failure from the exception
-                with np.errstate(all="ignore"), warnings.catch_warnings():
-                    warnings.simplefilter("ignore", RuntimeWarning)
-                    for method in methods:
-                        kwargs["method"] = method
-                        if method in bracket_methods and "bracket" not in kwargs:
-                            # find valid lb and ub
-                            lb = next(
-                                -1 * 0.9**i
-                                for i in range(10000)
-                                if ~np.isnan(self.cgf.dK(-1 * 0.9**i))
-                            )
-                            ub = next(
-                                1 * 0.9**i
-                                for i in range(10000)
-                                if ~np.isnan(self.cgf.dK(1 * 0.9**i))
-                            )
-                            cdf_lb = cdf(t=lb)
-                            cdf_ub = cdf(t=ub)
-                            assert lb < ub and cdf_lb < cdf_ub, "cdf is assumed to be increasing"
-                            lb_scalings = (1 - 1 / fib(i) for i in range(3, 100))
-                            ub_scalings = (1 - 1 / fib(i) for i in range(3, 100))
-                            lb_scaling = next(lb_scalings)
-                            ub_scaling = next(ub_scalings)
-                            # find lb through iterative scaling
-                            while q < cdf_lb:
-                                lb_new = lb / lb_scaling
-                                x_new = self.cgf.dK(lb_new)
-                                if not np.isnan(x_new):
-                                    lb = lb_new
-                                    cdf_lb = cdf(t=lb)
-                                    continue
-                                try:
-                                    lb_scaling = next(lb_scalings)
-                                except StopIteration:
-                                    raise Exception("Could not find valid lb")
-                            # find ub through iterative scaling
-                            while q > cdf_ub:
-                                ub_new = ub / ub_scaling
-                                x_new = self.cgf.dK(ub_new)
-                                if not np.isnan(x_new):
-                                    ub = ub_new
-                                    cdf_ub = cdf(t=ub)
-                                    continue
-                                try:
-                                    ub_scaling = next(ub_scalings)
-                                except StopIteration:
-                                    raise Exception("Could not find valid ub")
-                            assert cdf_lb <= q <= cdf_ub
-                            kwargs["bracket"] = [lb, ub]
-                        try:
-                            res = spo.root_scalar(lambda t: cdf(t=t) - q, **kwargs)
-                        except Exception:
-                            continue
-                        if res.converged and np.isclose(cdf(t=res.root), q, atol=ttol):
-                            break
-                    else:
-                        raise Exception("Failed to solve the saddle point equation.")
-                t = np.asanyarray(res.root)
-            else:
-                x0 = np.zeros(q.shape) if t0 is None else np.asanyarray(t0)
-                if "method" in kwargs:
-                    kwargs["methods"] = [kwargs.pop("method")]
-                res = root_with_fallback(
-                    lambda t, q=q: cdf(t=t) - q,
-                    x0,
-                    accept=lambda r: r.success and np.allclose(cdf(t=r.x), q, atol=ttol),
-                    **kwargs,
-                )
-                if res is not None:
-                    t = np.asanyarray(res.x)
-                else:
-                    t = np.asanyarray(
-                        [
-                            self._ppf_t(
-                                qq,
-                                t0=None if t0 is None else t0[i],
-                                order=order,
-                                cdf_kwargs=cdf_kwargs,
-                            )
-                            for i, qq in enumerate(q)
-                        ]
-                    )
+            t = self._solve_quantile_t(q, t0, ttol, order, cdf_kwargs, **kwargs)
             t = self._correct_quantile_t(t, q, "lower", order, **cdf_kwargs)
         return t
+
+    def _solve_quantile_t(self, q, t0, ttol, order, cdf_kwargs, **kwargs):
+        r"""
+        The root :math:`t` of :math:`\hat F(K'(t))=q` for :meth:`_ppf_t`, by the general root
+        finders of scipy.
+
+        They search for :math:`s=t\sqrt{K''(0)}`, which does not depend on the unit of the
+        variable. Their tolerances are absolute, and :math:`t` itself is tiny for a variable with
+        a large scale. A root is accepted if its cdf is within ``ttol`` of ``q``, relative to the
+        smaller of ``q`` and ``1 - q``. If no method finds one, :meth:`_tail_t` searches in log
+        scale, unless the caller picked the method.
+        """
+        unit = 1 / np.sqrt(float(self.cgf.d2K0))
+        # What the caller passes on to the root finder is in terms of t
+        for name in ("x1", "xtol"):
+            if kwargs.get(name) is not None:
+                kwargs[name] = kwargs[name] / unit
+        if kwargs.get("bracket") is not None:
+            kwargs["bracket"] = [b / unit for b in kwargs["bracket"]]
+        for name, power in (("fprime", 1), ("fprime2", 2), ("jac", 1)):
+            if callable(kwargs.get(name)):
+                kwargs[name] = lambda s, f=kwargs[name], c=unit**power: c * f(s * unit)
+
+        def cdf(s):
+            return self._smooth_cdf(s * unit, order=order, **cdf_kwargs)
+
+        # A cdf near 1 is only known up to rounding
+        tol = np.where(q < 0.5, ttol * q, np.maximum(ttol * (1 - q), 1e-15))
+
+        def accept(s):
+            return np.all(np.abs(cdf(s) - q) <= tol)
+
+        if q.ndim > 0:
+            x0 = np.broadcast_to(0.0 if t0 is None else np.asanyarray(t0) / unit, q.shape)
+            if "method" in kwargs:
+                kwargs["methods"] = [kwargs.pop("method")]
+            res = root_with_fallback(
+                lambda s: cdf(s) - q, x0, accept=lambda r: r.success and accept(r.x), **kwargs
+            )
+            if res is not None:
+                return np.asanyarray(res.x) * unit
+            t = [
+                self._solve_quantile_t(qq, s * unit, ttol, order, cdf_kwargs)
+                for qq, s in zip(q.ravel(), x0.ravel())
+            ]
+            return np.reshape(t, q.shape)
+
+        bracket_methods = ["bisect", "brentq", "brenth", "ridder", "toms748"]
+        picked = "method" in kwargs
+        methods = [kwargs["method"]] if picked else ["newton", "secant", *bracket_methods]
+        kwargs["x0"] = 0.0 if t0 is None else float(t0) / unit
+        # Failing methods and the bracket search hit overflow, division by zero and
+        # "Derivative was zero"; the caller learns of a failure from the exception
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for method in methods:
+                kwargs["method"] = method
+                if method in bracket_methods and "bracket" not in kwargs:
+                    try:
+                        kwargs["bracket"] = self._quantile_bracket(q, cdf, unit)
+                    except Exception:
+                        break  # the other bracketing methods need one too
+                try:
+                    res = spo.root_scalar(lambda s: cdf(s) - q, **kwargs)
+                except Exception:
+                    continue
+                if res.converged and accept(res.root):
+                    return np.asanyarray(res.root * unit)
+        if not picked:
+            t = self._tail_t(
+                q, "lower", lambda t: self._smooth_cdf(t, order=order, **cdf_kwargs)
+            )
+            if np.isfinite(t) and accept(t / unit):
+                return t
+        raise Exception("Failed to solve the saddle point equation.")
+
+    def _quantile_bracket(self, q, cdf, unit):
+        r"""
+        Interval of :math:`s=t/` ``unit`` where the increasing ``cdf(s)`` passes ``q``. An end
+        moves away from 0 by a factor that comes down to 1 as it nears a bound of the domain.
+        """
+
+        def expand(sign):
+            def defined(s):
+                return np.isfinite(s * unit) and not np.isnan(self.cgf.dK(s * unit))
+
+            s = next(sign * 0.9**i for i in range(10000) if defined(sign * 0.9**i))
+            scalings = (1 - 1 / fib(i) for i in range(3, 100))
+            scaling = next(scalings)
+            for _ in range(1000):
+                if not sign * (q - cdf(s)) > 0:
+                    return s
+                if defined(s / scaling):
+                    s = s / scaling
+                    continue
+                scaling = next(scalings, None)
+                if scaling is None:
+                    break
+            # E.g., a level below the atom at an end of the support
+            raise ValueError("Could not find a bracket of the quantile")
+
+        lb, ub = expand(-1), expand(1)
+        if not cdf(lb) <= q <= cdf(ub):
+            raise ValueError("The cdf is assumed to be increasing")
+        return [lb, ub]
 
     def partial_expectation(
         self,
@@ -2614,8 +2615,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         its target.
         """
         # Determine initial range
-        lb = next(-1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(-1 * 0.9**i)))
-        ub = next(1 * 0.9**i for i in range(10000) if ~np.isnan(self.cgf.dK(1 * 0.9**i)))
+        # Start at the order of magnitude of 1 / standard deviation, or less for a skewed
+        # variable. Rounded, so that the search starts at 1 for a variable of ordinary size
+        with np.errstate(all="ignore"):
+            unit = 10.0 ** np.round(np.log10(self._singular_width(1.0)))
+        if not 0 < unit < np.inf:  # no finite variance: the caller reports what is wrong
+            unit = 1.0
+        steps = [unit * 0.9**i for i in range(500)]
+        lb = next(-t for t in steps if ~np.isnan(self.cgf.dK(-t)))
+        ub = next(t for t in steps if ~np.isnan(self.cgf.dK(t)))
 
         def chernoff(t):
             # Bounds the probability of the tail in the direction of t; decreasing in |t|
@@ -2767,11 +2775,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             xr = np.atleast_1d(x)
             # Linear interpolation is only a first guess: close to the mean, where t is small,
             # the cdf approximations amplify the error in t. Polish it by Newton's method.
-            tol = 1e-10 * (1 + np.abs(xr))
+            tol = 1e-10 * (np.sqrt(float(self.cgf.d2K0)) + np.abs(xr))
             with np.errstate(all="ignore"):
                 for _ in range(5):
                     res = np.asarray(self.cgf.dK(t), dtype=float) - xr
-                    todo = np.isfinite(res) & (np.abs(res) > tol)
+                    todo = np.isfinite(res) & (np.abs(res) > tol / 100)
                     if not todo.any():
                         break
                     tn = t[todo] - res[todo] / np.asarray(self.cgf.d2K(t[todo]), dtype=float)

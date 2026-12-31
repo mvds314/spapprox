@@ -149,7 +149,10 @@ Asserts `0 <= q <= 1`. If `fit_ppf()` has been called (`_cdf_cache` and
 `_t_cache` both present) it is a plain `np.interp`. Otherwise it inverts the cdf
 numerically with the same method cascade used by `cgf.dK_inv` -- `newton`,
 `secant`, then bracketing methods -- locating a bracket by walking `+/-0.9**i` and
-widening with Fibonacci scalings `1 - 1/fib(i)`.
+widening with Fibonacci scalings `1 - 1/fib(i)`; `_tail_t` (log scale) is the last resort.
+The search (`_solve_quantile_t`) runs over `s = t * sqrt(K''(0))`, so that the unit of the
+variable drops out, and `ttol` is relative to `min(q, 1 - q)`. Do the same in any new solver
+over `t`: scipy's tolerances are absolute, and a loss in euros has `t` around 1e-8.
 
 `q == 0` and `q == 1` short-circuit to `support()`: the limits of $K'(t)$ at the
 bounds of the domain of $K$, found by stepping $t$ geometrically towards each bound
