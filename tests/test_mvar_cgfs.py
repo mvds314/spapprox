@@ -1502,3 +1502,24 @@ def test_dK_inv_outside_convex_hull_is_quiet():
     # A point inside the hull is still solved
     x0 = x.mean(axis=0)
     assert np.allclose(cgf.dK(cgf.dK_inv(x0)), x0)
+
+
+@pytest.mark.parametrize(
+    "cov, full",
+    [
+        (4.0, 4 * np.eye(2)),
+        ([1.0, 4.0], np.diag([1.0, 4.0])),
+        ([[1.0, 1.0], [1.0, 1.0]], np.ones((2, 2))),
+    ],
+)
+def test_multivariate_norm_cov(cov, full):
+    cgf = multivariate_norm(loc=[1, 2], cov=cov)
+    assert np.allclose(cgf.cov, full)
+    assert np.isclose(cgf.K([0.3, -0.2]), -0.1 + np.array([0.3, -0.2]) @ full @ [0.3, -0.2] / 2)
+
+
+def test_multivariate_norm_invalid_cov():
+    with pytest.raises(ValueError):
+        multivariate_norm(cov=-1.0)
+    with pytest.raises(np.linalg.LinAlgError):
+        multivariate_norm(cov=[[1, 2], [2, 1]])

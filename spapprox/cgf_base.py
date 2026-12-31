@@ -61,7 +61,7 @@ except ImportError:
     has_numdifftools = False
 
 from .domain import Domain
-from .util import cov2corr, fib, root_with_fallback, type_wrapper
+from .util import ROOT_METHODS, cov2corr, fib, root_with_fallback, type_wrapper
 from .diff import (
     Gradient,
     Hessian,
@@ -532,6 +532,8 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         # Bounds of K' of the standardized variable, set by factories that know them, such as
         # the range of the data. Beyond them dK_inv returns without searching for a root
         self._dK_range = None
+        # The values and probabilities of the standardized variable, if it is discrete and known
+        self._raw_points = None
         super().__init__(
             K,
             loc=loc,
@@ -1370,6 +1372,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     numdiff_backend=self._numdiff_backend,
                 )
                 out._dK_range = self._dK_range
+                out._raw_points = self._raw_points
                 out._terms = self._terms
                 return out
         elif isinstance(other, UnivariateCumulantGeneratingFunction):
@@ -1474,6 +1477,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                     numdiff_backend=self._numdiff_backend,
                 )
                 out._dK_range = self._dK_range
+                out._raw_points = self._raw_points
                 out._terms = self._terms
                 return out
         else:
@@ -1845,6 +1849,123 @@ def _count_floor(d, z):
     return hi
 
 
+def _positive_terms(cgf, p0, u, order):
+    r"""
+    :math:`\log\big((e^{K(u)}-p_0)/(1-p_0)\big)`, the cgf of :math:`X\mid X>0` for an
+    :math:`X\geq 0` with cgf :math:`K` and :math:`P(X=0)=p_0`, and its derivatives up to
+    ``order``, see :func:`_zero_truncated`. Loses digits where :math:`e^{K(u)}` is close to
+    :math:`p_0`.
+    """
+    u = np.asarray(u, dtype=float)
+    KN = np.asarray(cgf.K(u), dtype=float)
+    # log(M_N - p0) = K_N + log(1 - e^{-d}), d = K_N - log p0 >= 0: log(-expm1(-d)) is
+    # accurate for small and large d alike, where expm1(d) would overflow
+    d = KN - np.log(p0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log1m = np.log(-np.expm1(-d))
+        K = KN + log1m - np.log1p(-p0)
+        if order == 0:
+            return [K]
+        r = -1 / np.expm1(-d)  # M_N / (M_N - p0)
+    k1 = np.asarray(cgf.dK(u), dtype=float)
+    k2 = np.asarray(cgf.d2K(u), dtype=float) if order >= 2 else 0.0
+    k3 = np.asarray(cgf.d3K(u), dtype=float) if order >= 3 else 0.0
+    k4 = np.asarray(cgf.d4K(u), dtype=float) if order >= 4 else 0.0
+    m1 = k1
+    m2 = k2 + k1**2
+    m3 = k3 + 3 * k2 * k1 + k1**3
+    m4 = k4 + 4 * k3 * k1 + 3 * k2**2 + 6 * k2 * k1**2 + k1**4
+    return [K, *_cumulants_from_moments(r * m1, r * m2, r * m3, r * m4)[:order]]
+
+
+def _raw_moment_ratios(cgf, u, order):
+    """The tilted raw moments :math:`E[X^ke^{uX}]/E[Xe^{uX}]`, ``k = 1..order``."""
+    k = [np.asarray(f(u), dtype=float) for f in (cgf.dK, cgf.d2K, cgf.d3K, cgf.d4K)[:order]]
+    m = [np.ones_like(k[0])]
+    if order >= 2:
+        m.append(k[1] / k[0] + k[0])
+    if order >= 3:
+        m.append(k[2] / k[0] + 3 * k[1] + k[0] ** 2)
+    if order >= 4:
+        m.append(k[3] / k[0] + 4 * k[2] + 3 * k[1] ** 2 / k[0] + 6 * k[1] * k[0] + k[0] ** 3)
+    return m
+
+
+def _given_positive(cgf, p0):
+    r"""
+    Cumulant generating function of :math:`X\mid X>0` for any :math:`X\geq 0` with
+    :math:`P(X=0)=p_0`, as :func:`_zero_truncated` for a count, but :math:`X` can have any
+    unit, and be continuous apart from the atom.
+
+    Far in the lower tail, :math:`A(t)=E[e^{tX}1_{X>0}]=M(t)-p_0` is lost to rounding. But
+    :math:`M'` has no contribution of the atom, so there
+
+    .. math::
+        A(t) = \int_0^\infty M'(t-s)\,ds,
+
+    which is computed with the exp-sinh rule. Its derivatives are those of :math:`M`. Further
+    down, where :math:`M'` underflows, the cgf is linear, with slope the smallest positive value
+    of :math:`X`. Returns None if that value cannot be found, because the next one is relatively
+    close to it, or because :math:`K'` has a rounding error that is not relative to its own size.
+    """
+    logp0, sd = np.log(p0), float(np.sqrt(cgf.d2K0))
+    # Where the difference is 1e-5 relative to p0, and has a rounding error of 1e-11
+    hi = -1e-3 / sd
+    while float(cgf.K(2 * hi)) - logp0 > 1e-5 and hi > -1e150 / sd:
+        hi *= 2
+    floor = 2 * hi
+    bottom = floor
+    while float(cgf.dK(2 * bottom)) > 1e-250 * sd and bottom > -1e150 / sd:
+        bottom *= 2
+    (_, end), (_, before) = (_raw_moment_ratios(cgf, t, 2) for t in (bottom, bottom / 2))
+    if not abs(before - end) <= 1e-9 * sd:
+        return None
+    v = np.linspace(-4.5, 4.5, 145)
+    nodes = np.exp(np.pi / 2 * np.sinh(v))
+    weights = nodes * np.pi / 2 * np.cosh(v) * (v[1] - v[0])
+
+    def deep(t, order):  # t of shape (n,)
+        m = _raw_moment_ratios(cgf, t, max(order, 2))
+        s = nodes / m[1][:, None]
+        K, dK = (np.asarray(f(t), dtype=float)[:, None] for f in (cgf.K, cgf.dK))
+        ts = t[:, None] - s
+        Ks, dKs = (np.asarray(f(ts.ravel())).reshape(ts.shape) for f in (cgf.K, cgf.dK))
+        A = np.nansum(weights * np.exp(Ks - K) * dKs / dK, axis=1) / m[1]  # relative to M'(t)
+        out = [K[:, 0] + np.log(dK[:, 0]) + np.log(A) - np.log1p(-p0)]
+        if order:
+            # At a single value of X the variance is lost to rounding
+            single = m[1] - 1 / A <= 1e-9 * m[1]
+            k = _cumulants_from_moments(*(m[j] / A if j < order else 0.0 for j in range(4)))
+            limits = [m[1], 0.0, 0.0, 0.0]
+            out += [np.where(single, a, b) for a, b in zip(limits, k[:order])]
+        return out
+
+    def terms(t, order):
+        t = np.asarray(t, dtype=float)
+        out = _positive_terms(cgf, p0, np.maximum(t, floor), order)
+        low = t < floor
+        if np.any(low):
+            out = [np.array(np.broadcast_to(o, t.shape), dtype=float) for o in out]
+            with np.errstate(all="ignore"):
+                values = deep(np.maximum(t[low], bottom), order)
+            beyond = np.minimum(t[low] - bottom, 0.0)
+            values[0] = values[0] + end * beyond
+            for k, a in zip(range(1, order + 1), [end, 0.0, 0.0, 0.0]):
+                values[k] = np.where(beyond < 0, a, values[k])
+            for o, val in zip(out, values):
+                o[low] = val
+        return out
+
+    return UnivariateCumulantGeneratingFunction(
+        lambda t: terms(t, 0)[0],
+        dK=lambda t: terms(t, 1)[1],
+        d2K=lambda t: terms(t, 2)[2],
+        d3K=lambda t: terms(t, 3)[3],
+        d4K=lambda t: terms(t, 4)[4],
+        domain=_domain_in_t_units(cgf),
+    )
+
+
 def _zero_truncated(count, p0):
     r"""
     Cumulant generating function of :math:`N\mid N>0`,
@@ -1863,36 +1984,14 @@ def _zero_truncated(count, p0):
 
     def terms(u, order):
         u = np.asarray(u, dtype=float)
-        K, *derivatives = exact(np.maximum(u, floor), order)
+        K, *derivatives = _positive_terms(count, p0, np.maximum(u, floor), order)
         if whole:
             limits = [slope, 0.0, 0.0, 0.0]
             derivatives = [np.where(u < floor, a, d) for a, d in zip(limits, derivatives)]
         return [K + slope * np.minimum(u - floor, 0.0), *derivatives]
 
-    def exact(u, order):
-        u = np.asarray(u, dtype=float)
-        KN = np.asarray(count.K(u), dtype=float)
-        # log(M_N - p0) = K_N + log(1 - e^{-d}), d = K_N - log p0 >= 0: log(-expm1(-d)) is
-        # accurate for small and large d alike, where expm1(d) would overflow
-        d = KN - logp0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            log1m = np.log(-np.expm1(-d))
-            K = KN + log1m - np.log1p(-p0)
-            if order == 0:
-                return [K]
-            r = -1 / np.expm1(-d)  # M_N / (M_N - p0)
-        k1 = np.asarray(count.dK(u), dtype=float)
-        k2 = np.asarray(count.d2K(u), dtype=float) if order >= 2 else 0.0
-        k3 = np.asarray(count.d3K(u), dtype=float) if order >= 3 else 0.0
-        k4 = np.asarray(count.d4K(u), dtype=float) if order >= 4 else 0.0
-        m1 = k1
-        m2 = k2 + k1**2
-        m3 = k3 + 3 * k2 * k1 + k1**3
-        m4 = k4 + 4 * k3 * k1 + 3 * k2**2 + 6 * k2 * k1**2 + k1**4
-        return [K, *_cumulants_from_moments(r * m1, r * m2, r * m3, r * m4)[:order]]
-
     floor = _count_floor(lambda u: float(count.K(u)) - logp0, 1e-8)
-    slope = _whole(exact(floor, 1)[1])
+    slope = _whole(_positive_terms(count, p0, floor, 1)[1])
     # Not so if the floor is still too high for one value of the count to dominate
     whole = slope == np.rint(slope)
 
@@ -4071,12 +4170,27 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             # was pushed off to infinity: there is no root, and the other methods are slow to
             # find that out.
             kwargs.setdefault("give_up", lambda method, res: method == "lm" and res.success)
-            res = root_with_fallback(
-                lambda t, x=x: self.dK(t, loc=loc, scale=scale) - x, x0, **kwargs
-            )
-            if res is None:
-                return np.full(self.dim, fillna)
-            t = np.asanyarray(res.x)
+            methods = kwargs.pop("methods", ROOT_METHODS)
+
+            def solve(methods):
+                return root_with_fallback(
+                    lambda t, x=x: self.dK(t, loc=loc, scale=scale) - x,
+                    x0,
+                    methods=methods,
+                    **kwargs,
+                )
+
+            # The root finders and their tolerances depend on the unit of x. Far from the mean on
+            # that scale, e.g., for a gamma variable close to 0, they fail or stop too early. So
+            # Newton's method checks and improves what the first one finds, and replaces it if it
+            # fails; the others are slow, and come last
+            res = solve(methods[:1])
+            t = self._dK_inv_newton(x, x0 if res is None else res.x, loc, scale)
+            if t is None:
+                res = solve(methods[1:]) if res is None else res
+                if res is None:
+                    return np.full(self.dim, fillna)
+                t = np.asanyarray(res.x)
             # Verify whether found solution is in domain
             cond = np.squeeze(self.domain.is_in_domain(self._scale_t(t, scale=scale)))
         # Return
@@ -4093,6 +4207,50 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 t = t.astype(np.float64)
                 t[~cond] = fillna
                 return t
+
+    def _dK_inv_newton(self, x, t0, loc, scale, max_iter=100, tol=1e-6):
+        r"""
+        Damped Newton method for the saddle point equation at one point, as the minimum of the
+        convex :math:`K(t)-\langle t,x\rangle`. The stopping rule, that the Newton decrement
+        :math:`\sqrt{g^TK''(t)^{-1}g}`, :math:`g=K'(t)-x`, is below ``tol``, does not depend on
+        the unit of :math:`x`: it is the residual in standard deviations of the tilted
+        variable. Returns ``t0`` itself if it satisfies the rule, and None without convergence.
+        A step to below the tangent of the convex objective leads past a pole, out of a domain
+        that the cgf does not declare, and is cut as well.
+        """
+        t = np.asarray(t0, dtype=float)
+
+        def objective(t):
+            return float(self.K(t, loc=loc, scale=scale)) - t @ x
+
+        with np.errstate(all="ignore"):
+            f = objective(t)
+            for k in range(max_iter):
+                g = np.asarray(self.dK(t, loc=loc, scale=scale), dtype=float) - x
+                H = np.asarray(self.d2K(t, loc=loc, scale=scale), dtype=float)
+                if not (np.isfinite(f) and np.isfinite(g).all() and np.isfinite(H).all()):
+                    return None
+                try:
+                    step = np.linalg.solve(H, g)
+                except np.linalg.LinAlgError:
+                    return None
+                decrement2 = g @ step
+                if not decrement2 >= 0:
+                    return None
+                if decrement2 <= tol**2:
+                    return t if k == 0 else t - step  # which squares the error
+                s, slack = 1.0, 1e-14 * abs(f)
+                while s > 1e-12:
+                    new = t - s * step
+                    fn = objective(new)
+                    drop = f - fn  # NaN outside the domain
+                    if 1e-4 * s * decrement2 - slack <= drop <= s * decrement2 + slack:
+                        break
+                    s /= 2
+                else:
+                    return None
+                t, f = new, fn
+        return None
 
     @type_wrapper(xloc=1)
     def d2K(self, t, loc=None, scale=None, fillna=np.nan):

@@ -87,7 +87,7 @@ Independent variables given their sum: one builder could serve four papers.
 - [ ] `good-multinomial-spa`: T; F `delta` in the multivariate `pdf`
 - [ ] `mirakhmedov-urn-edgeworth`: T chi-square with many cells
 - [ ] `robinson-permutation-tests`: largely done; T the printed levels
-- [ ] `daniels-permutation-discussion`: T; B `binomial` overflows at large `|t|` (item 92)
+- [ ] `daniels-permutation-discussion`: T; B `binomial` overflows at large `|t|` (item 92, fixed)
 - [ ] `booth-butler-randomization`: done (five examples)
 - [ ] `abd-bivariate-tests`: E a bivariate two-sample permutation test
 - [ ] `albers-power-expansion`: E the power of a signed-rank test by averaging saddle point tails
@@ -98,7 +98,7 @@ Independent variables given their sum: one builder could serve four papers.
 
 - [ ] `skovgaard-conditional`: F `tail="upper"` in `conditional_cdf`, which loses digits in small upper tails; T Table 1
 - [ ] `yang-near-mean`: F the closed-form limit at the conditional mean, in place of the cubic (item 92, low priority)
-- [ ] `jensen-high-dimensional`: B `conditional_cdf` is NaN for badly scaled conditioning values (item 92)
+- [ ] `jensen-high-dimensional`: B `conditional_cdf` is NaN for badly scaled conditioning values (item 92, fixed)
 - [ ] `kolassa-higher-order-conditional`: done (`backend="Kolassa"`); T
 - [ ] `kolassa-conditional-algorithms`: F listing a conditional sample space; T
 - [ ] `johnson-sparse-glm`: E exact-style logistic regression, the sarcoma data; F weights in `multivariate_empirical`

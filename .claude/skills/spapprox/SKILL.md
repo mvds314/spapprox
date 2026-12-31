@@ -296,7 +296,8 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   Vasicek model over its factor nodes; atoms need `atom_means`). `from_gaussian_copula(exposures, pd,
   loadings, factor_corr, nodes)` / `from_vasicek(exposures, pd, rho)` build credit portfolio
   losses over factor nodes and store `tilted_mean`; `ppf(q, delta=...)` is the lattice quantile.
-  `from_compound(count, severity)` splits a compound sum into the atom `P(N = 0)` at 0 and
+  `from_compound(count, severity)` splits a compound sum into the atom `P(S = 0)` at 0 (also
+  from terms that can be zero themselves: `_probability_zero`, `_given_positive`) and
   `S | N > 0`. `from_bootstrap_outlier(x, outlier=None, tail_tol=1e-10)` gives the bootstrap
   distribution of the mean of a sample with one outlier (or several, `outlier=[i, j]`), one
   component per resample count `r` of the outlier, or per vector of counts (Kuonen, section 5.2). Components are not evaluated outside their support, estimated as `K'` at the
