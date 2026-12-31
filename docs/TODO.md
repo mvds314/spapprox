@@ -1692,9 +1692,11 @@ number without a warning come first.
 
 ### [ ] 92. Smaller bugs
 
-- [ ] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
+- [x] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
       singular `cov` raises too, while `scale=` with a square root works. Retested.
-- [ ] `binomial` (`spapprox/cgfs.py:3534`): `K` is inf for `t` above 709, `d2K` is 0 at -400 and NaN at -720. Retested.
+      **Fixed (26.12.118):** a float and a vector are variances; a singular matrix uses its symmetric square root.
+- [x] `binomial` (`spapprox/cgfs.py:3534`): `K` is inf for `t` above 709, `d2K` is 0 at -400 and NaN at -720. Retested.
+      **Fixed (26.12.118):** within 1e-13 of 600-digit arithmetic for `t` from -720 to 1e6 and `p` from 1e-9 to 1 - 1e-9.
 - [ ] `_bound_cdf` (`spapprox/spa/univariate.py:703`) uses the exact end atom of a lattice only at the upper end with `correction=1`.
       Difference of the means of `binomial(10, 0.5)` and `binomial(15, 0.3)`: lower end 7.2e-12, exact 1.40e-11; upper end with
       `correction=2` 2.6e-6, exact 4.6e-6. Retested.
@@ -1703,17 +1705,20 @@ number without a warning come first.
       docstring (`spapprox/spa/univariate.py:477`) promises the exact value at the ends. Retested on 26.12.97.
 - [ ] The cdf of a compound Poisson sum can fall below its atom: for `compound_poisson(5, exponential())` `cdf(0)` is 0.00674 but
       `cdf(0.01)` is 0.00640, exact 0.00708. The atom could serve as a floor.
-- [ ] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
+- [x] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
       zero leaves part of the atom in the smooth component. `poisson(2)` with `binomial(1, 0.5)` severities: `cdf(0)` is 0.135,
       exact 0.368. The multivariate version says that severities should have no atom at zero; this docstring does not. Either
       say so, or thin the count: severities given that they are positive, with the count's cgf taken at `log(q + (1 - q) e^t)`,
       `q = P(Y = 0)`; for this example that gives the exact 0.368. Retested on 26.12.89.
+      **Fixed (26.12.118):** by thinning the count for a `discrete` or empirical severity; for others that can be zero, `S` given
+      `S > 0` directly (`_given_positive`), in any unit. The multivariate version still needs severities without an atom at zero.
 - [ ] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
       `expected_shortfall(0.99)` 143.7, exact 26.9. It warns now, but the warning says to distrust a level next to an atom, not
       that the cdf itself is not monotone there. The cdf is 0.9995 at 2 and 0.9435 at 13. Retested.
-- [ ] `conditional_cdf(..., t0=vector)` raises `ValueError: cannot broadcast a non-scalar to a scalar array`, also with `t0=np.zeros(2)`: the
+- [x] `conditional_cdf(..., t0=vector)` raises `ValueError: cannot broadcast a non-scalar to a scalar array`, also with `t0=np.zeros(2)`: the
       one-dimensional denominator gets the same `t0` (`_conditional_denominator_saddle`, `spapprox/spa/multivariate.py:281`). Retested on 26.12.97.
-- [ ] `conditional_cdf` is NaN, without a warning, when the conditioning value is far below its mean. For
+      **Fixed (26.12.118):** `t0` has one value for each variable, also with a dict `given` and variables that are integrated out.
+- [x] `conditional_cdf` is NaN, without a warning, when the conditioning value is far below its mean. For
       `(sum g_j log u_j, sum u_j)` with independent `u_j ~ gamma(g_j)`, `g = (2, 3, 4)`, the answer does not depend on the scale: 0.05379 for a
       sum of 0.1 to 1000. Without a `domain` in the cgf it is NaN from 0.01 down; with one it is right at 0.003 and NaN from 0.001 down.
       The joint solver starts at zero and the root is near `-9 / sum`. The caller can rescale; say so in the docstring, or warn. Retested on
@@ -1721,6 +1726,9 @@ number without a warning come first.
 
 Accuracy and documentation:
 
+      **Fixed (26.12.118):** multivariate `dK_inv` follows its first root finder with a damped Newton method whose stopping rule has
+      no unit. The example is right for sums from 1e-4 to 1e9. Below about 1e-6 times the mean it is still NaN, as the saddle point is
+      then taken to have diverged, and it still needs the `domain`; the docstring says both.
 - [ ] `_upper_orthant` (`spapprox/spa/multivariate.py:1739`) says that every backend keeps its relative accuracy far in the upper
       tail. Not so for `"Wang"`: for `bivariate_gamma([2, 1, 3])` the ratio to the exact upper tail is 1.04 at (6, 9), 1.35 at
       (10, 14) and 4.55 at (15, 20); `"KL"` stays at 0.97. Retested.

@@ -12,12 +12,14 @@ import scipy.optimize as spo
 import scipy.stats as sps
 from scipy.special import roots_hermitenorm
 
-from ..cgf_base import _compound, _count_cells, _count_p0
+from ..cgf_base import _compound, _count_cells, _count_p0, _given_positive
 from ..cgfs import (
     MultivariateCumulantGeneratingFunction,
     UnivariateCumulantGeneratingFunction,
+    bernoulli,
     bernoulli_portfolio,
     bernoulli_portfolio_tilted_mean,
+    discrete,
     univariate_empirical,
     univariate_sample_mean,
     _bernoulli_portfolio_derivatives,
@@ -52,6 +54,26 @@ from .univariate import (
     _default_es_backend,
     _second_order_terms,
 )
+
+
+def _probability_zero(cgf):
+    """:math:`P(Y=0)` of a :math:`Y\\geq 0`, or 0 if :math:`Y` can be negative."""
+    if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
+        return 0.0
+    approx = UnivariateSaddlePointApprox(cgf)
+    if approx._support_ends()[0] != 0 or not approx._end_atoms()[2] > 0:
+        return 0.0
+    if cgf._raw_points is not None:
+        x, p = cgf._raw_points
+        return float(p[cgf.loc + cgf.scale * x <= 1e-12 * cgf.scale].sum())
+    # There is an atom, to which exp(K(t)) decreases, up to the rounding of t * loc within K(t)
+    t, size = -1 / float(np.sqrt(cgf.d2K0)), 1e-15 * abs(float(cgf.loc))
+    K = float(cgf.K(t))
+    for _ in range(500):
+        K, before, t = float(cgf.K(2 * t)), K, 2 * t
+        if not before - K > size * abs(t):
+            break
+    return float(np.exp(min(K, before)))
 
 
 class MixtureSaddlePointApprox:
@@ -147,20 +169,62 @@ class MixtureSaddlePointApprox:
         :func:`~spapprox.compound` with ``given_positive=True``. If :math:`p_0=0`, the single
         component :math:`S`.
 
+        A term :math:`Y\geq 0` can be zero itself, with probability :math:`q=P(Y=0)`: a count or
+        another lattice variable that includes 0, or, e.g., a :func:`~spapprox.compound_poisson`
+        sum. Then :math:`S=0` also if all terms are zero, so the atom is
+        :math:`P(S=0)=e^{K_N(\log q)}` and the component :math:`S\mid S>0`. :math:`q` is found
+        from the limit of :math:`K_Y(t)` as :math:`t\to-\infty`. An atom at zero of a term that can
+        also be negative is not detected, and stays in the component.
+
         Parameters
         ----------
         count, severity : UnivariateCumulantGeneratingFunction
             The cgfs of :math:`N` and of a single term :math:`Y`.
         p0 : float, optional
-            :math:`P(N=0)`. By default :math:`\lim_{u\to-\infty}e^{K_N(u)}`.
+            :math:`P(N=0)`. By default :math:`\lim_{u\to-\infty}e^{K_N(u)}`. Not used if the
+            terms can be zero.
 
         Returns
         -------
         MixtureSaddlePointApprox
+
+        Examples
+        --------
+        A Poisson number of claims with mean 2, of which half are zero:
+
+        >>> import spapprox as spa
+        >>> approx = spa.MixtureSaddlePointApprox.from_compound(spa.poisson(2), spa.bernoulli(0.5))
+        >>> round(float(approx.cdf(0)), 6)  # exp(-1)
+        0.367879
         """
         p0 = _count_p0(count) if p0 is None else float(p0)
         if not 0 <= p0 < 1:
             raise ValueError(f"P(N = 0) should be in [0, 1), got {p0}")
+        q = _probability_zero(severity)
+        if q > 0:
+            p = float(np.exp(count.K(np.log(q))))
+            points = severity._raw_points
+            if points is None:
+                positive = _given_positive(_compound(count, severity), p)
+            else:  # the number of positive terms, and a term given that it is positive
+                values, probs = severity.loc + severity.scale * points[0], points[1]
+                keep = values > 1e-12 * severity.scale
+                positive = _compound(
+                    _compound(count, bernoulli(1 - q)),
+                    discrete(values[keep], probs[keep] / probs[keep].sum()),
+                    given_positive=True,
+                    p0=p,
+                )
+            if positive is not None:
+                return cls([positive], [1 - p], atoms={0.0: p})
+            warnings.warn(
+                f"The terms are zero with probability {q:.4g}, but their smallest positive value "
+                "could not be determined, so only P(N = 0) is split off and not all of P(S = 0). "
+                "Thin the count instead: compound(count, bernoulli(1 - q)) with the "
+                "terms given that they are positive",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         if p0 == 0:
             return cls([_compound(count, severity)], [1.0])
         positive = _compound(count, severity, given_positive=True, p0=p0)
@@ -507,7 +571,8 @@ class MixtureSaddlePointApprox:
             a = above(c) if callable(above) else above
             # At a bound of the support there is no saddle point: the value is the limit there
             val = np.where(flat <= lo, b, a).astype(float)
-            inside = (flat >= lo) & (flat <= hi)
+            # The slack is for the rounding of the bounds, as in UnivariateSaddlePointApprox
+            inside = (flat >= lo - 1e-14 * abs(lo)) & (flat <= hi + 1e-14 * abs(hi))
             by_t = inside & np.isfinite(tk)
             by_x = inside & ~by_t & (flat > lo) & (flat < hi)  # where the solver failed
             if batched is not None:

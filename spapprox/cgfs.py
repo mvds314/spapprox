@@ -53,6 +53,7 @@ from scipy.special import (
     gammaln,
     log_expit,
     log_ndtr,
+    logit,
     logsumexp,
     poch,
     polygamma,
@@ -142,7 +143,9 @@ def multivariate_norm(loc=0, scale=None, dim=None, cov=None):
        inferred or defaults to 2 if, loc and scale can be scalars.
     cov: matrix, array_like, or float
        can be used instead of scale to provide the covariance matrix. The scale equals
-       the Cholesky decomposition of the covariance matrix.
+       the Cholesky decomposition of the covariance matrix, or its symmetric square root if
+       the matrix is singular. A vector is interpreted as a vector of variances, and a float
+       as the variance of every component.
 
     Returns
     -------
@@ -166,7 +169,7 @@ def multivariate_norm(loc=0, scale=None, dim=None, cov=None):
         scale = 1
     elif cov is not None:
         assert scale is None, "Cannot specify both scale and cov"
-        scale = np.linalg.cholesky(cov)
+        scale = _covariance_root(cov)
     if scale is None:
         raise ValueError("either scale or cov should be specified")
     scale = np.asanyarray(scale)
@@ -213,6 +216,26 @@ def multivariate_norm(loc=0, scale=None, dim=None, cov=None):
         loc=loc if loc is None or loc.ndim > 0 else loc.tolist(),
         scale=scale if scale is None or scale.ndim > 0 else scale.tolist(),
     )
+
+
+def _covariance_root(cov):
+    r"""
+    A scale :math:`A` with :math:`AA^T` the covariance matrix ``cov``. For a float or a vector,
+    the variances, it is the standard deviation(s).
+    """
+    cov = np.asarray(cov, dtype=float)
+    if cov.ndim < 2:
+        if not np.all(cov >= 0):
+            raise ValueError("Variances cannot be negative")
+        return np.sqrt(cov)
+    try:
+        return np.linalg.cholesky(cov)
+    except np.linalg.LinAlgError:
+        lam, V = np.linalg.eigh(cov)
+        # Singular up to rounding is fine, a negative eigenvalue is not
+        if not lam[0] >= -1e-12 * lam[-1]:
+            raise
+        return (V * np.sqrt(np.maximum(lam, 0))) @ V.T
 
 
 def exponential(loc=0, scale=1):
@@ -4167,6 +4190,7 @@ def _weighted_discrete(x, p):
         K, dK=dK, d2K=d2K, d3K=d3K, d4K=d4K, loc=loc, scale=scale
     )
     cgf._dK_range = (float(x.min()), float(x.max()))  # K' is a weighted mean of the x_j
+    cgf._raw_points = (x, p)
     return cgf
 
 
@@ -4440,32 +4464,45 @@ def binomial(n=1, p=0.5):
     [1] Butler (2007) - Saddlepoint Approximations with Applications, Section 1.2
     """
     return UnivariateCumulantGeneratingFunction(
-        K=lambda t, n=n, p=p: n * np.log(p * (np.exp(t) - 1) + 1),
-        dK=lambda t, n=n, p=p: n * p / ((1 - p) * np.exp(-t) + p),
-        dK_inv=lambda x, n=n, p=p: -np.log((n * p / x - p) / (1 - p)),
-        d2K=lambda t, n=n, p=p: n * p * (1 - p) * np.exp(-t) / ((1 - p) * np.exp(-t) + p) ** 2,
-        d3K=lambda t, n=n, p=p: (
-            n
-            * p
-            * (1 - p)
-            * ((1 - p) * np.exp(-2 * t) - np.exp(-t) * p)
-            / ((1 - p) * np.exp(-t) + p) ** 3
-        ),
-        d4K=lambda t, n=n, p=p: _binomial_d4K(t, n, p),
+        K=lambda t: _binomial_K(t, n, p),
+        dK=lambda t: n * _tilted_success(t, p)[0],
+        dK_inv=lambda x: logit(np.asarray(x) / n) - logit(p),
+        d2K=lambda t: n * np.prod(_tilted_success(t, p), axis=0),
+        d3K=lambda t: _binomial_d3K(t, n, p),
+        d4K=lambda t: _binomial_d4K(t, n, p),
     )
 
 
-def _binomial_d4K(t, n, p):
+def _binomial_K(t, n, p):
+    """The binomial cgf, without overflow for a large ``t`` or loss of digits for a small one."""
+    t = np.asarray(t, dtype=float)
+    a = p * np.expm1(np.minimum(t, 1.0))
+    with np.errstate(divide="ignore"):  # p = 0 or 1
+        large = np.logaddexp(np.log1p(-p), np.log(p) + t)
+        return n * np.where((np.abs(a) < 0.5) & (t < 1), np.log1p(np.maximum(a, -0.5)), large)
+
+
+def _tilted_success(t, p):
     r"""
-    Fourth derivative :math:`np_t(1-p_t)(1-6p_t(1-p_t))` of the binomial cgf, with
-    :math:`p_t=pe^t/(1-p+pe^t)` the tilted success probability.
+    The tilted success probability :math:`p_t=pe^t/(1-p+pe^t)` and :math:`1-p_t`, each with
+    full relative accuracy, and without overflow.
     """
-    t = np.asanyarray(t, dtype=float)
-    with np.errstate(over="ignore"):
-        d = (1 - p) * np.exp(-t) + p
-        with np.errstate(invalid="ignore"):
-            v = p / d * ((1 - p) * np.exp(-t) / d)
-    return n * np.where(np.isfinite(v), v * (1 - 6 * v), 0.0)
+    t = np.asarray(t, dtype=float)
+    e = np.exp(-np.abs(t))
+    a, b = np.where(t < 0, p * e, p), np.where(t < 0, 1 - p, (1 - p) * e)
+    return a / (a + b), b / (a + b)
+
+
+def _binomial_d3K(t, n, p):
+    """Third derivative :math:`np_t(1-p_t)(1-2p_t)` of the binomial cgf."""
+    a, b = _tilted_success(t, p)
+    return n * a * b * (b - a)
+
+
+def _binomial_d4K(t, n, p):
+    """Fourth derivative :math:`np_t(1-p_t)(1-6p_t(1-p_t))` of the binomial cgf."""
+    a, b = _tilted_success(t, p)
+    return n * a * b * (1 - 6 * a * b)
 
 
 def bernoulli(p=0.5):

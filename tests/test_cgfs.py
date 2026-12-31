@@ -1408,3 +1408,18 @@ def test_dK_inv_range_not_carried_over_to_sums():
     # The range of a sum is not that of one of its terms
     cgf = univariate_empirical([0.0, 1.0, 3.0]) + univariate_empirical([0.0, 2.0, 5.0])
     assert np.isclose(cgf.dK(cgf.dK_inv(7.0)), 7.0)
+
+
+@pytest.mark.parametrize("p", [1e-9, 0.3, 1 - 1e-9])
+def test_binomial_extreme_t(p):
+    cgf = binomial(10, p)
+    with np.errstate(all="raise", under="ignore"):
+        # Far out the tilted variable is a count of rare failures or successes
+        t = np.array([400.0, 710.0, 1e6])
+        assert np.allclose(cgf.K(t), 10 * (t + np.log(p)), rtol=1e-14)
+        assert np.allclose(cgf.dK(t), 10, rtol=1e-14)
+        t = np.array([-650.0, -400.0])
+        for f in (cgf.dK, cgf.d2K, cgf.d3K, cgf.d4K):
+            assert np.allclose(f(t) / np.exp(t), 10 * p / (1 - p), rtol=1e-6, atol=0)
+        assert np.allclose(cgf.K(t), 10 * np.log1p(-p), rtol=1e-14)
+    assert np.allclose(cgf.dK(cgf.dK_inv([1e-5, 5, 9.9])), [1e-5, 5, 9.9], rtol=1e-8)

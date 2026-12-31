@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
+import scipy.linalg as spl
 import scipy.stats as sps
 from scipy.integrate import quad
 from scipy.interpolate import RegularGridInterpolator
@@ -237,15 +238,16 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError(f"given must have shape ({len(J)},) or ({x.size}, {len(J)})")
         return i, J, x, given
 
-    def _resolve_given(self, given, i):
+    def _resolve_given(self, given, i, solver_kwargs):
         r"""
         Translate the mapping form ``given={j: x_j}`` of the conditional methods into the
-        positional form. Returns ``(approx, i, given)``: ``approx`` is the marginal
+        positional form. Returns ``(approx, i, given, solver_kwargs)``: ``approx`` is the marginal
         approximation of the variables of interest and the conditioning variables, or
         ``self`` if they are all variables, ``i`` the index (or indices) of the variables of
         interest in it, and ``given`` the conditioning values in increasing order of index,
         shape ``(len(given),)`` or ``(n, len(given))``. Without ``i``, the variables of
         interest are all variables not in ``given``; variables in neither are integrated out.
+        A starting value ``t0`` in ``solver_kwargs`` is cut down to the variables of ``approx``.
         """
         values = {}
         for j, v in given.items():
@@ -276,10 +278,32 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         idx = sorted(I + J)
         approx = self if len(idx) == self.dim else self[idx]
         pos = {k: n for n, k in enumerate(idx)}
-        return approx, pos[I[0]] if scalar else [pos[k] for k in I], xJ
+        solver_kwargs = self._conditional_start(solver_kwargs, idx)
+        return approx, pos[I[0]] if scalar else [pos[k] for k in I], xJ, solver_kwargs
 
-    def _conditional_denominator_saddle(self, i, J, xJ, **solver_kwargs):
-        """Saddlepoint with component i fixed at zero, solving dK_J = x_J."""
+    def _conditional_start(self, solver_kwargs, idx=None):
+        """
+        ``solver_kwargs`` of the conditional methods with a starting value ``t0``, if any, as
+        one full point, or its components ``idx``.
+        """
+        if solver_kwargs.get("t0") is None:
+            return solver_kwargs
+        t0 = np.asarray(solver_kwargs["t0"], dtype=float)
+        if t0.ndim > 0 and t0.shape != (self.dim,):
+            raise ValueError(
+                f"t0 should be a scalar or a vector with one value for each of the {self.dim} "
+                f"variables, got shape {t0.shape}"
+            )
+        t0 = np.broadcast_to(t0, (self.dim,))
+        return {**solver_kwargs, "t0": t0 if idx is None else t0[idx]}
+
+    def _conditional_denominator_saddle(self, i, J, xJ, t0=None, **solver_kwargs):
+        """
+        Saddlepoint with component i fixed at zero, solving dK_J = x_J, from the components J
+        of the starting value ``t0``.
+        """
+        if t0 is not None:
+            solver_kwargs["t0"] = float(t0[J[0]]) if len(J) == 1 else t0[J]
         if len(J) == 1:
             tJ = np.atleast_1d(self.cgf[J[0]].dK_inv(xJ[0], **solver_kwargs))
         else:
@@ -317,7 +341,17 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         if not np.isfinite(H).all():
             return np.nan, np.nan, np.nan
         V = np.asarray(self.cgf.d2K0, dtype=float)
-        if np.linalg.eigvals(np.linalg.solve(V, H)).real.min() < self._boundary_eigenvalue:
+        # The smallest eigenvalue as the inverse of the largest of H^-1 V, with the variables in
+        # units of their tilted standard deviation: otherwise it drowns in the rounding of the
+        # others when the variables have very different scales
+        d = np.sqrt(np.diag(H))
+        if not (d > 0).all():
+            return np.nan, np.nan, np.nan
+        try:
+            largest = spl.eigvalsh(V / np.outer(d, d), H / np.outer(d, d))[-1]
+        except np.linalg.LinAlgError:  # H is not positive definite
+            return np.nan, np.nan, np.nan
+        if not largest * self._boundary_eigenvalue <= 1:
             return np.nan, np.nan, np.nan
         H0 = np.asarray(self.cgf.d2K(tau0))
         w2 = 2 * (tau @ xfull - self.cgf.K(tau) - tau0 @ xfull + self.cgf.K(tau0))
@@ -542,6 +576,20 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             :math:`x+\delta`, without offset, and
             :math:`\hat u=(1-e^{-\hat\tau_i\delta})\hat\sigma/\delta`. Only for one
             variable of interest, and not for ``backend="Kolassa"``.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equations, e.g., ``t0``, the starting
+            value: a vector with one value for each variable of this approximation, or a scalar.
+
+        Notes
+        -----
+        The result is NaN where the saddle point equation has no solution, i.e., for :math:`x` or
+        :math:`x_J` outside the support, and where the saddle point is taken to have diverged: if
+        the tilted standard deviation of some combination of the variables is less than about
+        :math:`10^{-6}` of its original one. A positive variable that is given a value a million
+        times below its mean gets there while the value is inside the support; then divide the
+        variables by a scale first, if the distribution allows it. Far from the mean, the solver
+        also needs the ``domain`` of the cgf: without one it can step past a pole where ``K`` is
+        finite but meaningless.
 
         References
         ----------
@@ -555,11 +603,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         [6] Booth, Hall and Wood (1992) - Bootstrap estimation of conditional distributions
         """
         if isinstance(given, Mapping):
-            approx, i, given = self._resolve_given(given, i)
+            approx, i, given, solver_kwargs = self._resolve_given(given, i, solver_kwargs)
             if approx is not self:
                 return approx.conditional_cdf(
                     x, given, i, backend, delta, fillna, correction, **solver_kwargs
                 )
+        solver_kwargs = self._conditional_start(solver_kwargs)
         i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
             if len(i) > 1 and _check_correction(correction, delta) == 1:
@@ -676,6 +725,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         cls = _ConditionalBivariateApprox if len(I) == 2 else _ConditionalMultivariateApprox
         spa = cls(self, I, J, xJ, tau0, delta)
         spa.profile.add_saddle(self.cgf.dK_inv(xfull, **solver_kwargs))
+        solver_kwargs.pop("t0", None)  # for the saddle points above, not for those below
         return spa._kl_cdf(xI, t, **solver_kwargs)
 
     def _conditional_cdf_at(
@@ -794,11 +844,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         """
         _check_order(order)
         if isinstance(given, Mapping):
-            approx, i, given = self._resolve_given(given, i)
+            approx, i, given, solver_kwargs = self._resolve_given(given, i, solver_kwargs)
             if approx is not self:
                 return approx.conditional_pdf(
                     x, given, i, normalize_pdf, fillna, order, **solver_kwargs
                 )
+        solver_kwargs = self._conditional_start(solver_kwargs)
         i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
             raise ValueError("conditional_pdf needs a single variable of interest")
@@ -909,11 +960,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         6.0
         """
         if isinstance(given, Mapping):
-            approx, i, given = self._resolve_given(given, i)
+            approx, i, given, solver_kwargs = self._resolve_given(given, i, solver_kwargs)
             if approx is not self:
                 return approx.conditional_ppf(
                     q, given, i, backend, fillna, xtol, delta, correction, **solver_kwargs
                 )
+        solver_kwargs = self._conditional_start(solver_kwargs)
         i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
             raise ValueError("conditional_ppf needs a single variable of interest")
