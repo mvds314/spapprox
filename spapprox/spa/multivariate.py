@@ -436,6 +436,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         delta=None,
         fillna=np.nan,
         correction=None,
+        tail="lower",
         **solver_kwargs,
     ):
         r"""
@@ -576,6 +577,11 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             :math:`x+\delta`, without offset, and
             :math:`\hat u=(1-e^{-\hat\tau_i\delta})\hat\sigma/\delta`. Only for one
             variable of interest, and not for ``backend="Kolassa"``.
+        tail : str, optional
+            ``"lower"`` (default), or ``"upper"`` for :math:`P(X_i>x\mid X_J=x_J)`, one minus the
+            approximation above, computed without the subtraction, so that a small upper tail
+            keeps its relative accuracy. For a lattice it is :math:`P(X_i\geq x+\delta)`, as in
+            :meth:`UnivariateSaddlePointApprox.cdf`. Only for one variable of interest.
         **solver_kwargs
             Passed on to the solver of the saddle point equations, e.g., ``t0``, the starting
             value: a vector with one value for each variable of this approximation, or a scalar.
@@ -606,11 +612,15 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             approx, i, given, solver_kwargs = self._resolve_given(given, i, solver_kwargs)
             if approx is not self:
                 return approx.conditional_cdf(
-                    x, given, i, backend, delta, fillna, correction, **solver_kwargs
+                    x, given, i, backend, delta, fillna, correction, tail, **solver_kwargs
                 )
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         solver_kwargs = self._conditional_start(solver_kwargs)
         i = 0 if i is None else i
         if isinstance(i, (list, tuple, np.ndarray)):
+            if len(i) > 1 and tail == "upper":
+                raise NotImplementedError("tail='upper' requires a single variable of interest")
             if len(i) > 1 and _check_correction(correction, delta) == 1:
                 raise NotImplementedError("correction=1 requires a single variable of interest")
             return self._conditional_cdf_vector(
@@ -621,6 +631,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 delta=delta,
                 fillna=fillna,
                 correction=correction,
+                tail=tail,
                 **solver_kwargs,
             )
         correction = _check_correction(correction, delta)
@@ -633,23 +644,26 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("delta must be positive")
         wrapper = PandasWrapper(x)
         i, J, x, given = self._conditional_inputs(x, given, i)
-        y = np.array(
-            [
-                self._conditional_cdf_at(
-                    xi, xJ, i, J, backend, delta, correction=correction, **solver_kwargs
-                )
-                for xi, xJ in zip(x.ravel(), given)
-            ]
-        )
-        outside = (y < 0) | (y > 1)
-        self._warn_impossible(y)
-        for k in np.flatnonzero(outside):
-            bn = self._conditional_cdf_at(
-                x.ravel()[k], given[k], i, J, "BN", delta, correction=correction, **solver_kwargs
-            )
-            y[k] = np.clip(y[k] if np.isnan(bn) else bn, 0, 1)
+        options = {"delta": delta, "correction": correction, "tail": tail, **solver_kwargs}
+        values = [
+            self._possible_conditional_cdf_at(xi, xJ, i, J, backend, **options)
+            for xi, xJ in zip(x.ravel(), given)
+        ]
+        y, formula = np.array(values, dtype=float).reshape(-1, 2).T
+        self._warn_impossible(formula)
         y = np.where(np.isnan(y), fillna, y).reshape(x.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def _possible_conditional_cdf_at(self, xi, xJ, i, J, backend, **kwargs):
+        """
+        The value of :meth:`conditional_cdf` at a point, that of ``"BN"`` where the formula of
+        ``backend`` leaves [0, 1], and the value of that formula, for :meth:`_warn_impossible`.
+        """
+        formula = y = self._conditional_cdf_at(xi, xJ, i, J, backend, **kwargs)
+        if y < 0 or y > 1:
+            bn = self._conditional_cdf_at(xi, xJ, i, J, "BN", **kwargs)
+            y = np.clip(y if np.isnan(bn) else bn, 0, 1)
+        return y, formula
 
     @staticmethod
     def _warn_impossible(y, atol=1e-6):
@@ -664,7 +678,16 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             )
 
     def _conditional_cdf_vector(
-        self, x, given, i, backend=None, delta=None, fillna=np.nan, correction=None, **solver_kwargs
+        self,
+        x,
+        given,
+        i,
+        backend=None,
+        delta=None,
+        fillna=np.nan,
+        correction=None,
+        tail="lower",
+        **solver_kwargs,
     ):
         """:meth:`conditional_cdf` for a list ``i`` of variables of interest."""
         I = [self._normalize_index(k) for k in i]  # noqa: E741
@@ -676,7 +699,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             if x.ndim > 0 and x.shape[-1] == 1:
                 x = x[..., 0]
             return self.conditional_cdf(
-                x, given, I[0], backend, delta, fillna, correction=correction, **solver_kwargs
+                x, given, I[0], backend, delta, fillna, correction, tail, **solver_kwargs
             )
         d0 = len(I)
         if backend in (None, "Skovgaard", "KL"):
@@ -738,10 +761,12 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         delta=None,
         correction=2,
         tau0=None,
+        tail="lower",
         **solver_kwargs,
     ):
         if not (np.isfinite(xi) and np.isfinite(xJ).all()):
             return np.nan
+        sign = 1 if tail == "lower" else -1
         if delta is not None:
             xi = xi + (delta if correction == 1 else delta / 2)
         if tau0 is None:
@@ -753,7 +778,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             if backend == "Kolassa":
                 w, z, c = self._conditional_second_order(xfull, i, J, tau0, delta, **solver_kwargs)
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    return sps.norm.cdf(w) - sps.norm.pdf(w) * (w**-3 - 1 / w + c / z)
+                    bracket = w**-3 - 1 / w + c / z
+                    return sps.norm.cdf(sign * w) - sign * sps.norm.pdf(w) * bracket
             w, tau_i, sigma = self._conditional_terms(xfull, i, J, tau0, **solver_kwargs)
             if delta is None:
                 u = tau_i * sigma
@@ -763,8 +789,8 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 u = 2 * np.sinh(tau_i * delta / 2) / delta * sigma
             with np.errstate(divide="ignore", invalid="ignore"):
                 if backend == "BN":
-                    return sps.norm.cdf(w + np.log(u / w) / w)
-                return sps.norm.cdf(w) + sps.norm.pdf(w) * (1 / w - 1 / u)
+                    return sps.norm.cdf(sign * (w + np.log(u / w) / w))
+                return sps.norm.cdf(sign * w) + sign * sps.norm.pdf(w) * (1 / w - 1 / u)
 
         # Interpolate near the singular point x_i = K_i'(tau_0), where tau_hat_i = 0
         center = float(self.cgf.dK(tau0)[i])
@@ -910,6 +936,10 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         conditional support needs the saddle point at the bound, so that point is returned for
         every :math:`q` above the cdf at the point below it.
 
+        Where the formula leaves :math:`[0,1]`, the value of :meth:`conditional_cdf` is that of
+        ``backend="BN"``. If the search meets such a point there is a ``RuntimeWarning``: the
+        quantile is not reliable then, or not found.
+
         Parameters
         ----------
         q : array_like
@@ -989,6 +1019,15 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
             lower, upper = UnivariateSaddlePointApprox(self.cgf[i]).support()
             origin = lower if np.isfinite(lower) else upper if np.isfinite(upper) else 0.0
         y = np.full(q.size, np.nan)
+        formulas = []  # the values met in the searches
+
+        def cdf_at(v, xJ, *args, **kwargs):
+            value, formula = self._possible_conditional_cdf_at(
+                v, xJ, i, J, backend, *args, **kwargs, **solver_kwargs
+            )
+            formulas.append(formula)
+            return value
+
         for k, (qq, xJ) in enumerate(zip(q.ravel(), given)):
             if not (0 < qq < 1 and np.isfinite(xJ).all()):
                 continue
@@ -1003,9 +1042,7 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
 
                 def G(n, xJ=xJ, tau0=tau0, center=center):
                     v = origin + n * delta
-                    F = self._conditional_cdf_at(
-                        v, xJ, i, J, backend, delta, correction, tau0=tau0, **solver_kwargs
-                    )
+                    F = cdf_at(v, xJ, delta=delta, correction=correction, tau0=tau0)
                     return F if np.isfinite(F) else float(v > center)
 
                 n0 = int(np.ceil((center - origin) / delta))
@@ -1014,11 +1051,18 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
                 continue
 
             def F(v, xJ=xJ, tau0=tau0):
-                return self._conditional_cdf_at(
-                    v, xJ, i, J, backend, tau0=tau0, **solver_kwargs
-                )
+                return cdf_at(v, xJ, tau0=tau0)
 
             y[k] = _solve_increasing(F, qq, center, sd, xtol=xtol)
+        formulas = np.array(formulas, dtype=float)
+        if np.any((formulas < -1e-6) | (formulas > 1 + 1e-6)):
+            warnings.warn(
+                "The approximation of the conditional cdf leaves [0, 1] at some points near a "
+                f"quantile, e.g., {formulas[np.nanargmax(np.abs(formulas - 0.5))]:.4g}. The "
+                "quantile is not reliable",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         y = np.where(np.isnan(y), fillna, y).reshape(q.shape)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 

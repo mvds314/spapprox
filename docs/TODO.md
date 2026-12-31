@@ -1331,7 +1331,8 @@ Accuracy and interface:
       1e-40. `tests/test_marginal_upper_tail.py`. Not done:
   - [ ] the lower tail of `backend="laplace"` and `"integrate"` still ends with the grid, at
         about 1e-10: for a small lower tail, negate the data or use `backend="temme"`
-  - [ ] `marginal_ppf` and the `ppf` of these classes have no `tail`
+  - [x] `marginal_ppf` and the `ppf` of these classes have no `tail`. Done (26.12.123), on the log scale;
+        `EstimatingEquationSaddlePointApprox.ppf` and `RatioSaddlePointApprox.ppf` still have none
 - [x] After a large jump in `y_1`, `MarginalSaddlePointApprox._path` could end in the mirror
       image of the solution (`y_2 < 0` for Student's t) and keep it as a start for later points,
       so that `backend="integrate"` returned NaN there. Steps that `g_inv(g(y))` does not map
@@ -1430,7 +1431,8 @@ number without a warning come first.
   [0, 1], with a `RuntimeWarning`; for several variables of interest the value is clipped. The NaN is gone too: the window of
   the interpolation shrinks until it lies inside the support. The replacement is a probability, not an accurate one: 0.997 for
   the multinomial at 200, 0.938 for the gammas at 0.002. Tests: `tests/test_conditional_bounds.py`.
-  - [ ] `conditional_ppf` still inverts the formulas as they are, without a warning where they leave [0, 1]
+  - [x] `conditional_ppf` still inverts the formulas as they are, without a warning where they leave [0, 1].
+        **Fixed (26.12.123):** it inverts `conditional_cdf`, with its `"BN"` values there, and warns
 
 ### [x] 84. `MarginalSaddlePointApprox.cdf` interpolates over a window that ignores the spread
 
@@ -1765,10 +1767,13 @@ Accuracy and documentation:
       **Fixed (26.12.122):** it is the thesis; "Saddlepoint approximations in resampling methods" is by Davison and Hinkley (1988).
 - [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
       a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
-- [ ] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
-- [ ] `MixtureSaddlePointApprox.pdf` (`spapprox/spa/mixture.py:607`) normalizes by default, also with `delta=1`; the univariate `pdf(delta=1)` does
+- [x] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
+      **Fixed (26.12.123):** `tail="upper"`, also in `conditional_cdf` for one variable of interest, on which it runs with `given`.
+      For an increasing score it was the lower tail that lost digits; it no longer does.
+- [x] `MixtureSaddlePointApprox.pdf` (`spapprox/spa/mixture.py:607`) normalizes by default, also with `delta=1`; the univariate `pdf(delta=1)` does
       not. For `poisson(2)` and `geometric(0.4)` at 5: 0.08693 against 0.09011. Use the same default, or say so in the docstring. Retested on
       26.12.97.
+      **Fixed (26.12.123):** the same default, not normalized with `delta`.
 - [x] `expected_shortfall(backend="x")` says "backend must be either 'Martin' or 'BW'" (`_check_pe_options`, `spapprox/spa/univariate.py:2719`), but
       it takes `"Gordy"` too. Retested on 26.12.97.
       **Fixed (26.12.122):** the message names all three, for mixtures too.

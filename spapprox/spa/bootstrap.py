@@ -20,9 +20,22 @@ from ..cgfs import (
     poisson,
 )
 from ..util import PandasWrapper
-from .base import _outlier_counts, _outlier_indices
+from .base import _outlier_counts, _outlier_indices, _solve_increasing
 from .multivariate import BivariateSaddlePointApprox
 from .univariate import UnivariateSaddlePointApprox
+
+
+def _upper_quantile(S, q, x0, step, xtol):
+    """
+    Solve ``S(x) = q`` for an upper tail ``S``, on the log scale, so that a small ``q`` keeps its
+    relative accuracy. The bracket is searched from ``x0``, see :func:`_solve_increasing`.
+    """
+    tiny = np.finfo(float).tiny
+
+    def f(x):  # increasing; NaN where S is
+        return np.log(q) - np.log(np.maximum(S(x), tiny))
+
+    return _solve_increasing(f, 0.0, x0, step, xtol=xtol)
 
 
 def _warn_flat_score(stacklevel):
@@ -207,7 +220,7 @@ class EstimatingEquationSaddlePointApprox:
             raise TypeError("With given, cgf(tau) must be bivariate: (T_1, S(tau))")
         return BivariateSaddlePointApprox(c)
 
-    def _cdf_at(self, tau, **solver_kwargs):
+    def _cdf_at(self, tau, tail="lower", **solver_kwargs):
         if not np.isfinite(tau):
             return np.nan
         spa = self._spa(self.cgf(tau))
@@ -222,15 +235,16 @@ class EstimatingEquationSaddlePointApprox:
                 else np.ceil(-r / self.delta - tol) - 1
             )
             x, kw = r + k * self.delta, {"delta": self.delta}
+        # For an increasing S, the estimator is above tau where S(tau) is below zero
+        kw["tail"] = tail if self.decreasing else {"lower": "upper", "upper": "lower"}[tail]
         if self.given is None:
-            p = spa.cdf(x=x, **kw, **solver_kwargs)
-        else:
-            p = spa.conditional_cdf(x=x, given=[self.given], i=1, **kw, **solver_kwargs)
-        return p if self.decreasing else 1 - p
+            return spa.cdf(x=x, **kw, **solver_kwargs)
+        return spa.conditional_cdf(x=x, given=[self.given], i=1, **kw, **solver_kwargs)
 
-    def cdf(self, tau, fillna=np.nan, interpolate=False, **solver_kwargs):
+    def cdf(self, tau, fillna=np.nan, interpolate=False, tail="lower", **solver_kwargs):
         r"""
-        Saddle point approximation of :math:`P(\hat\tau\leq\tau)`.
+        Saddle point approximation of :math:`P(\hat\tau\leq\tau)`, or of the upper tail
+        :math:`P(\hat\tau>\tau)`.
 
         Parameters
         ----------
@@ -244,7 +258,14 @@ class EstimatingEquationSaddlePointApprox:
             values outside it are evaluated directly. The table is fitted first if needed.
             For a lattice (``delta``), interpolation smooths out the steps of the cdf.
             Default is ``False``.
+        tail : {"lower", "upper"}, optional
+            ``"lower"`` (default) for :math:`P(\hat\tau\leq\tau)`, ``"upper"`` for
+            :math:`P(\hat\tau>\tau)`, computed without subtracting from one, so that a small
+            p-value keeps its relative accuracy. With ``interpolate``, it is one minus the
+            interpolated cdf.
         """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         wrapper = PandasWrapper(tau)
         tau = np.asarray(tau, dtype=float)
         flat = tau.ravel()
@@ -253,8 +274,8 @@ class EstimatingEquationSaddlePointApprox:
         if interpolate:
             grid, F = self._fitted()
             inside = (flat >= grid[0]) & (flat <= grid[-1])
-            y[inside] = np.interp(flat[inside], grid, F)
-        y[~inside] = [self._cdf_at(t, **solver_kwargs) for t in flat[~inside]]
+            y[inside] = np.interp(flat[inside], grid, F if tail == "lower" else 1 - F)
+        y[~inside] = [self._cdf_at(t, tail=tail, **solver_kwargs) for t in flat[~inside]]
         y = y.reshape(tau.shape)
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
@@ -1591,17 +1612,38 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             y = np.where(np.isnan(y), (above if tail == "lower" else ~above).astype(float), y)
         return float(y) if y.ndim == 0 else y
 
-    def marginal_ppf(self, j, q, backend="grid"):
+    def marginal_ppf(self, j, q, backend="grid", tail="lower"):
         r"""
         Inverse of :meth:`marginal_cdf`, with the same ``backend``.
+
+        Parameters
+        ----------
+        j : int
+            The component.
+        q : array_like
+            Probabilities.
+        backend : {"grid", "laplace", "integrate", "temme"}, optional
+            As in :meth:`marginal_cdf`.
+        tail : {"lower", "upper"}, optional
+            ``"lower"`` (default) for the point with :math:`P(\hat\tau_j\le\tau_j)=q`,
+            ``"upper"`` for that with :math:`P(\hat\tau_j>\tau_j)=q`, solved on the log scale, so
+            that ``q`` can be far below the rounding error of ``1 - q``.
+
+        Returns
+        -------
+        float or array_like
         """
         self._check_backend(backend, ("grid", "laplace", "integrate", "temme"))
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         q = np.asarray(q, dtype=float)
         if np.any((q < 0) | (q > 1)):
             raise ValueError("q must lie in [0, 1]")
         if backend == "grid":
             ax, _ = self._marginal(j)
-            F = self.marginal_cdf(j, ax)
+            F = self.marginal_cdf(j, ax, tail=tail)
+            if tail == "upper":  # decreasing: interpolate from the right
+                ax, F = ax[::-1], F[::-1]
             # Restrict to the strictly increasing part, so that the inverse is well defined
             keep = np.concatenate([[True], np.diff(F) > 0])
             return np.interp(q, F[keep], ax[keep])
@@ -1612,8 +1654,24 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         else:
             F = lambda t: self._laplace_temme_cdf(j, t)  # noqa: E731
             lo = hi = None
-        y = np.array([self._invert(F, qq, j, lo, hi) for qq in q.ravel()]).reshape(q.shape)
+        if tail == "upper":
+            y = [self._invert_upper(j, qq, backend, lo, hi) for qq in q.ravel()]
+        else:
+            y = [self._invert(F, qq, j, lo, hi) for qq in q.ravel()]
+        y = np.array(y).reshape(q.shape)
         return float(y) if y.ndim == 0 else y
+
+    def _invert_upper(self, j, q, backend, lo=None, hi=None):
+        """The point with upper tail ``q``; for 0 and 1 the ends ``hi`` and ``lo`` of the grid."""
+        if q in (0.0, 1.0):
+            ends = (-np.inf, np.inf) if lo is None else (lo, hi)
+            return ends[int(q == 0)]
+        if backend == "temme":
+            S = lambda t: self._laplace_temme_cdf(j, t, "upper")  # noqa: E731
+        else:
+            S = lambda t: float(self._marginal_tail(j, t, backend, "upper"))  # noqa: E731
+        scale = self._tau_scale[j]
+        return _upper_quantile(S, q, self.tau_hat[j], scale, 1e-10 * scale)
 
     def _invert(self, F, q, j, lo=None, hi=None):
         """Solve ``F(t) = q`` for a cdf ``F`` of component ``j``, on ``[lo, hi]`` if given, else
@@ -1847,14 +1905,18 @@ class _StudentizedSaddlePointApprox:
         y = np.clip(y, 0.0, 1.0)
         return float(y) if np.ndim(y) == 0 else y
 
-    def ppf(self, q, backend=None):
+    def ppf(self, q, backend=None, tail="lower"):
         r"""
-        Quantiles of :math:`Z^*`, the inverse of :meth:`cdf`, with the same ``backend``.
+        Quantiles of :math:`Z^*`, the inverse of :meth:`cdf`, with the same ``backend``. With
+        ``tail="upper"``, ``q`` is the upper probability :math:`P(Z^*>z)`, which can be far below
+        the rounding error of ``1 - q``.
         """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
         if self._parts is None:
             backend = self._cdf_backend if backend is None else backend
             self.approx._check_backend(backend, self._backends)
-            return self.approx.marginal_ppf(0, q, backend=backend)
+            return self.approx.marginal_ppf(0, q, backend=backend, tail=tail)
         self._check_parts_backend(backend)
         q = np.asarray(q, dtype=float)
         if np.any((q < 0) | (q > 1)):
@@ -1864,7 +1926,10 @@ class _StudentizedSaddlePointApprox:
 
         def invert(v):
             if v in (0.0, 1.0):
-                return lo if v == 0 else hi
+                return lo if (v == 0) == (tail == "lower") else hi
+            if tail == "upper":
+                S = lambda t: self.cdf(t, tail="upper")  # noqa: E731
+                return _upper_quantile(S, v, (lo + hi) / 2, (hi - lo) / 8, 1e-10)
             return spo.brentq(lambda t: self.cdf(t) - v, lo, hi, xtol=1e-10)
 
         y = np.array([invert(v) for v in q.ravel()]).reshape(q.shape)

@@ -1485,7 +1485,7 @@ class MarginalSaddlePointApprox:
         F = np.where(np.isnan(F), fillna, F).reshape(np.shape(np.atleast_1d(y1)))
         return float(F[0]) if np.ndim(y1) == 0 else wrapper.wrap(F)
 
-    def ppf(self, q, xtol=1e-10, backend="laplace"):
+    def ppf(self, q, xtol=1e-10, backend="laplace", tail="lower"):
         r"""
         Inverse of :meth:`cdf`, by Brent's method on a bracket widened from :math:`\alpha`.
 
@@ -1497,16 +1497,23 @@ class MarginalSaddlePointApprox:
             Absolute tolerance on the quantile.
         backend : str, optional
             As in :meth:`cdf`. With ``"integrate"`` a quantile takes many integrals.
+        tail : {"lower", "upper"}, optional
+            ``"lower"`` (default), or ``"upper"`` for the point with upper tail ``q``, solved on
+            the log scale, so that ``q`` can be far below the rounding error of ``1 - q``.
         """
         self._check_backend(backend)
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
 
-        def cdf(v):
-            return self.cdf(v, backend=backend)
+        def cdf(v):  # increasing, for the upper tail minus its logarithm
+            y = self.cdf(v, backend=backend, tail=tail)
+            return y if tail == "lower" else -np.log(np.maximum(y, np.finfo(float).tiny))
 
         wrapper = PandasWrapper(q)
         qa = np.atleast_1d(np.asarray(q, dtype=float))
         if np.any((qa <= 0) | (qa >= 1)):
             raise ValueError("q must lie in (0, 1)")
+        qa = qa if tail == "lower" else -np.log(qa)
         out = np.full(qa.shape, np.nan)
         for k, qq in enumerate(qa.reshape(-1)):
             a = b = self.alpha
