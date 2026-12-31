@@ -820,6 +820,156 @@ _STIRLING_J = np.arange(1, 11)
 _STIRLING_COEF = bernoulli_numbers(20)[2::2] / (2 * _STIRLING_J * (2 * _STIRLING_J - 1))
 
 
+def beta(a=1, b=1, loc=0, scale=1):
+    r"""
+    Beta distribution with shapes ``a`` and ``b`` on the interval from ``loc`` to
+    ``loc + scale``, as ``scipy.stats.beta(a, b, loc, scale)``. The default ``beta(1, 1)`` is the
+    uniform distribution.
+
+    The density of the standard variable is proportional to :math:`x^{a-1}(1-x)^{b-1}` on
+    :math:`(0,1)`, and
+
+    .. math::
+        K(t) = \log{}_1F_1(a;a+b;t), \qquad t\in\mathbb{R},
+
+    with Kummer's confluent hypergeometric function. That function overflows and underflows for
+    large shapes and large :math:`|t|`. The cgf and its derivatives, the cumulants of the tilted
+    density, are therefore computed by a fixed quadrature on the logit scale, for :math:`t>0`
+    from the variable :math:`1-X`: :math:`K(t;a,b)=t+K(-t;b,a)`.
+
+    The cgf is of use for sums and means of beta variables. For a single one use
+    ``scipy.stats.beta``: its density can be infinite at the ends, which no saddle point
+    approximation follows, and the cdf can be off by 17% for shapes of 0.5. For products of beta
+    variables see :func:`logbeta`.
+
+    Parameters
+    ----------
+    a, b : float, optional
+        Shape parameters, positive. Default is 1.
+    loc : float, optional
+        Lower end of the support. Default is 0.
+    scale : float, optional
+        Length of the support. Default is 1.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with derivatives up to the fourth and ``dK_inv``.
+
+    Examples
+    --------
+    >>> import spapprox as spa
+    >>> cgf = spa.beta(a=2, b=3)
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)
+    (0.4, 0.04)
+
+    The sum of three uniform variables, whose cdf at 1 is 1/6:
+
+    >>> approx = spa.UnivariateSaddlePointApprox(spa.beta() + spa.beta() + spa.beta())
+    >>> round(float(approx.cdf(1.0)), 3)
+    0.167
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1995) - Continuous Univariate Distributions, Volume 2,
+        Chapter 25
+    """
+    for name, value in (("a", a), ("b", b), ("scale", scale)):
+        if not (value > 0 and np.isfinite(value)):
+            raise ValueError(f"{name} should be positive and finite")
+
+    def cumulant(k):
+        def f(t):
+            t = np.asarray(t, dtype=float)
+            return _beta_tilted(t.reshape(-1), a, b)[k].reshape(t.shape)
+
+        return f
+
+    return UnivariateCumulantGeneratingFunction(
+        K=cumulant(0),
+        dK=cumulant(1),
+        dK_inv=lambda x: _beta_dK_inv(x, a, b),
+        d2K=cumulant(2),
+        d3K=cumulant(3),
+        d4K=cumulant(4),
+        loc=loc,
+        scale=scale,
+    )
+
+
+def _beta_tilted(t, a, b):
+    r"""
+    The standard beta cgf and its first four derivatives for a 1-d array ``t``, and as a last
+    element :math:`1-K'(t)` where :math:`t>0`, else :math:`K'(t)`: the distance of the tilted
+    mean to the end it is drawn to, with full relative accuracy.
+
+    With :math:`x=1/(1+e^{-z})` and :math:`t\leq 0`, the tilted density of :math:`z` is
+    proportional to :math:`e^{g(z)}`, :math:`g(z)=a\log x+b\log(1-x)+tx`. It has one mode, at the
+    root of :math:`tx(1-x)-(a+b)x+a`, with :math:`-g''=x(1-x)(a+b-t(1-2x))` there, and tails
+    that are at least exponential. So the trapezoidal rule in :math:`v`,
+    :math:`z=z_0+(-g'')^{-1/2}\sinh v`, converges fast for all shapes and :math:`t`. A shape
+    :math:`a<0.3` gives a tail of width :math:`1/a` next to an edge of width 1, and needs a
+    step that is smaller by that ratio.
+    """
+    num = 300 * int(np.clip(np.ceil(0.3 / min(a, b)), 1, 100)) + 1
+    block = max(1, 2_000_000 // num)
+    if t.size > block:
+        parts = [_beta_tilted(t[i : i + block], a, b) for i in range(0, t.size, block)]
+        return [np.concatenate(p) for p in zip(*parts)]
+    v = np.linspace(-7.5, 7.5, num)
+    up = t > 0
+    a, b, s = np.where(up, b, a)[:, None], np.where(up, a, b)[:, None], a + b
+    y = np.abs(t)[:, None]
+    # The root without cancellation, and 1 - x of the same quadratic, which is not small
+    root = np.sqrt((s - y) ** 2 + 4 * y * b)
+    x0 = 2 * a / (s + y + root)
+    x0c = np.where(y > s, (y - s + root) / np.where(y > 0, 2 * y, 1), 2 * b / (s - y + root))
+    curvature = x0 * x0c * (s + y * (x0c - x0))
+    z = np.log(x0) - np.log(x0c) + np.sinh(v) / np.sqrt(curvature)
+    x = expit(z)
+    g = a * log_expit(z) + b * log_expit(-z) - y * x
+    top = g.max(axis=1, keepdims=True)
+    w = np.exp(g - top) * np.cosh(v) * (v[1] - v[0])
+    mass = w.sum(axis=1, keepdims=True)
+    w /= mass
+    mean = np.sum(w * x, axis=1, keepdims=True)
+    d = x - mean
+    m2, m3, m4 = (np.sum(w * d**k, axis=1) for k in (2, 3, 4))
+    K = (top + np.log(mass) - np.log(curvature) / 2)[:, 0] - betaln(a, b)[:, 0]
+    mean = mean[:, 0]
+    return [
+        np.where(up, t + K, K),
+        np.where(up, 1 - mean, mean),
+        m2,
+        np.where(up, -m3, m3),
+        m4 - 3 * m2**2,
+        mean,
+    ]
+
+
+def _beta_dK_inv(x, a, b, max_iter=60):
+    r"""
+    The saddle point of the standard beta cgf, NaN outside :math:`(0,1)`, by Newton's method on
+    :math:`\operatorname{logit}K'(t)=\operatorname{logit}x`. It starts at
+    :math:`t=b/(1-x)-a/x`, the solution for large shapes.
+    """
+    x = np.asarray(x, dtype=float)
+    out = np.full(x.shape, np.nan)
+    ok = (x > 0) & (x < 1)
+    x = x[ok]
+    if x.size:
+        t, target = b / (1 - x) - a / x, logit(x)
+        for _ in range(max_iter):
+            terms = _beta_tilted(t, a, b)
+            m = terms[-1]
+            step = (np.where(t > 0, -1, 1) * logit(m) - target) * m * (1 - m) / terms[2]
+            t = t - step
+            if np.all(np.abs(step) <= 1e-13 * (np.abs(t) + 1)):
+                break
+        out[ok] = t
+    return out
+
+
 def _binet(k, z):
     r"""
     The ``k``-th derivative of Binet's function

@@ -68,7 +68,7 @@ Dependencies run strictly one way:
 Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
-`multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `bivariate_gamma`,
+`multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `beta`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `bivariate_gamma`,
 `jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `half_normal`, `folded` (`|X|` of any symmetric density, by quadrature), `two_piece` (kappa-skewed version of any symmetric distribution, `docs/two_piece_plan.md`), `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
@@ -76,7 +76,7 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `bernoulli_portfolio_tilted_mean`, `univariate_empirical`,
 `univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`, and
 `von_mises_cumulants` (four cumulants of a statistic from data, the input of `truncated_cgf`). The (asymmetric) generalized normal has no closed-form cgf except for
-shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `truncated_gamma` does the same in `log y` (`_truncated_gamma_tilted`), as `hyp1f1` overflows, and its run time grows with `t`; `jensen_multivariate_gamma` has a non-linear
+shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `truncated_gamma` does the same in `log y` (`_truncated_gamma_tilted`), as `hyp1f1` overflows, and its run time grows with `t`, and `beta` in `logit x` (`_beta_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
 (the joint cgf of `Q_k = x^T A_k x + b_k^T x + c_k`, `x` normal; derivatives as traces, `O(n^3)`
 per point) declares no domain at all and is NaN where `I - 2 sum_k t_k A_k` is not positive

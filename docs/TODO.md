@@ -1774,7 +1774,7 @@ Missing features, only if wanted. Searched for in the code, not found:
         `_dK_limit`, which finds the support, evaluated `K'` at `t` up to 2^119, and the run time of scipy's `hyp1f1` is proportional
         to a positive argument (3.5 s at 2^40). `_dK_limit` now steps in blocks and stops at the first NaN
 - [ ] Cgfs: multivariate normal inverse Gaussian, sampling without replacement.
-- [ ] A beta factory, from the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 25); `beta(1, 1)` is the
+- [x] A beta factory, from the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 25); `beta(1, 1)` is the
       uniform. `K(t) = log 1F1(a; a + b; t)`, finite for every real `t`, so `Domain()`. With `s = a + b` and
       `m_j = (a)_j / (s)_j * 1F1(a + j; s + j; t) / 1F1(a; s; t)`: `dK = m_1`, `d2K = m_2 - m_1^2`, `d3K = m_3 - 3 m_1 m_2 + 2 m_1^3`.
   - For `t > 0` use `K(t; a, b) = t + K(-t; b, a)`: no overflow above `t = 700`, no loss of digits when `dK` is near 1. With this
@@ -1787,6 +1787,8 @@ Missing features, only if wanted. Searched for in the code, not found:
   - Tried with `UnivariateSaddlePointApprox`: the cdf of `Beta(2.3, 1.7) + Beta(3.1, 2.4)` is within 2.2% of the exact smaller tail. One
     beta alone is off by up to 17% (shapes 0.5), so point to `scipy.stats.beta` there. Code: the skill's
     `references/beta-implementation/examples.md`.
+  - **Done (26.12.119):** `beta`. By quadrature instead of `hyp1f1`, which underflows to NaN for large shapes and a large `|t|`, such as
+    (200, 300) at -1e5, where the search for the support goes.
 - [ ] Laws around the logistic, from the same skill (Chapter 23). The logistic itself and the generalized types I to IV (EGB2) are
       `loggamma(p) + -1 * loggamma(q)`, checked; the `r`-th order statistic of `n` logistics has `p = r`, `q = n - r + 1`. New would be:
   - [ ] the generalized hyperbolic secant, characteristic function `sech(theta t)^rho`: `K = -rho log(cos(theta t))` for
