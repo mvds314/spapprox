@@ -38,9 +38,9 @@ adjacent. Bold marks the visits that I expect to matter most.
 
 ### Route 1. Tail expectations and option prices
 
-One missing piece, `E[(X - K)^+]`, comes back in most of these.
+One missing piece, `E[(X - K)^+]`, came back in most of these. It is `expected_excess` since 26.12.120.
 
-- [ ] **`huang-spa-expectations`**: F `E[(X - K)^+]`, also for a lattice (missing: the CDO tranche route is up to 8% off without it); P the CDO table
+- [ ] **`huang-spa-expectations`**: F `E[(X - K)^+]`, also for a lattice: done, `expected_excess`, with a CDO test; P the CDO table
 - [ ] **`rogers-option-prices`**: F an exponential tilt of a cgf (`K(t + s) - K(s)`, with its domain); P option prices as two tails
 - [ ] `glasserman-affine-jumps`: E a Heston price from a cgf known only through ODEs; follows from the tilt
 - [ ] **`wood-nonnormal-base`**: F a chi-square or inverse Gaussian base in the cdf. For the paper's second example spapprox gives 0.00026 where 0.100 is right

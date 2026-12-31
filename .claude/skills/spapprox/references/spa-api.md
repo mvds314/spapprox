@@ -169,9 +169,14 @@ first. The lattice origin is the lower support bound, else the upper, else 0.
 
 ```python
 approx.partial_expectation(x=None, t=None, tail="lower", backend="Martin", fillna=np.nan)
+approx.expected_excess(x=None, t=None, tail="upper", order=2, delta=None, fillna=np.nan)
 approx.expected_shortfall(q, tail="upper", backend=None, fillna=np.nan, t0=None, ttol=1e-4,
                           order=1, delta=None, correction=None)
 ```
+
+`expected_excess` (univariate and mixture) is $E[(X-x)^+]$, or $E[(x-X)^+]$ for the lower tail, Huang and
+Oosterlee (2011): `_excess_ahead` computes the side that `t` points to, parity gives the other. Default order 2,
+unlike the rest; `x` is not shifted for a lattice.
 
 `expected_shortfall` (univariate and mixture) defaults to `"BW"` at order 1 and `"Martin"` at order 2
 (`_default_es_backend`); `partial_expectation` and the contributions default to `"Martin"`. So at order
