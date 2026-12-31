@@ -132,7 +132,8 @@ class MixtureSaddlePointApprox:
 
     References
     ----------
-    [1] Kuonen (2000) - Saddlepoint approximations in resampling methods, Section 5.2
+    [1] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+        with applications in bootstrap and robust inference, EPFL thesis 2449, section 5.2
     [2] Gatto (2020) - The stability of the probability of ruin, eq. (7)
     """
 
@@ -263,8 +264,14 @@ class MixtureSaddlePointApprox:
         The plain approximation, of :math:`nK(t/n)` with :math:`K` the empirical cgf of the
         whole sample, is unimodal; with an outlier the bootstrap distribution has a bump for
         each :math:`r`. Kuonen's rule of thumb: the plain approximation fails when the outlier
-        lies beyond about 3 interquartile ranges from the quartiles. For the Daniels and Young
-        (1991) data the mixture is 10 to 100 times closer to the exact bootstrap cdf.
+        lies beyond about 3 interquartile ranges from the quartiles. But the threshold moves
+        with :math:`n`: the bumps are :math:`|x_j-m|/n` apart and about :math:`s/\sqrt{n}` wide,
+        with :math:`m` and :math:`s` the mean and standard deviation of the other points, so
+        they show where :math:`|x_j-m|/(\sqrt{n}s)` is large. For normal scores with an outlier
+        at 8 interquartile ranges, the largest error of the plain cdf is 0.03 for :math:`n=10`,
+        0.016 for :math:`n=20` and within the simulation noise of 0.003 for :math:`n=50`. For
+        the Daniels and Young (1991) data the mixture is 10 to 100 times closer to the exact
+        bootstrap cdf.
 
         Parameters
         ----------

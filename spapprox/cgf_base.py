@@ -706,7 +706,7 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
 
         References
         ----------
-        [1] McCullagh (1985) - Tensor methdos in statistics
+        [1] McCullagh (1987) - Tensor Methods in Statistics
         """
         # Handle scaling
         loc = self.loc if loc is None else loc
@@ -2977,14 +2977,14 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         \frac{\partial^m}{\partial^i t_i} K_X(t),
     and where in the denominator we multiply over :math:`i` combinations that sum up to m,
     are supposed to take the form of numpy arrays with m indices.
-    By doing so, the first derivatives, becomes the gradient, the second the Hessian, and the third
-    the third order tensor derivative (the "Tression"), etc.
+    By doing so, the first derivative becomes the gradient, the second the Hessian, and the third
+    a tensor of rank 3 (the "Tressian"), etc.
 
     References
     ----------
     [1] https://en.wikipedia.org/wiki/Cumulant#Cumulant_generating_function
     [2] Bertsekas, Tsitsiklis (2000) - Introduction to probability
-    [3] McCullagh (1995) - Tensor methods in statistics
+    [3] McCullagh (1987) - Tensor Methods in Statistics
     [4] Queens university lecture notes: https://mast.queensu.ca/~stat353/slides/5-multivariate_normal17_4.pdf
     [5] Kolassa (2006) - Series approximation methods in statistics, Chapter 6
 

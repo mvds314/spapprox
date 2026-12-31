@@ -22,7 +22,7 @@ With `mu = K'(0)` and `w`, `u` as in the cdf:
   needs the fourth cumulant. No CGF supplies `d4K`, so near `t = 0` the correction is
   interpolated by a cubic through `t = +-h, +-2h`. Also exact for the normal.
 - The second-order formula of Broda and Paolella (2009c) / Kwok (5.22b) needs `K''''`: not
-  implemented.
+  part of this plan, added later as `order=2`, see `docs/d4K_plan.md`.
 
 The upper tail `H(x) = E[X 1{X > x}]` is computed directly, with the LR survival function, to
 avoid the cancellation in `mu - G(x)` far in the right tail.
@@ -70,9 +70,15 @@ gave NaN. The expansions are in `rho_3 t sqrt(K''(0))`, so the window is now div
 
 ## Open
 
-- Second-order partial expectation (needs `d4K`, e.g. by differentiating `d3K` numerically).
-- Lattice partial expectations (continuity corrections) and the discrete ES (5.23).
-- Gordy (2004)'s alternative: `ES = mu / (1 - q) P(L~ > VaR)` with
-  `K~(t) = K(t) + log K'(t) - log K'(0)`.
-- Conditional (factor) models as a feature rather than an example.
-- Kwok's Table 5.2 (weights 1..100, `p = 0.1`, `rho = 0.2`).
+- Lattice partial expectations (continuity corrections): `partial_expectation` has no `delta`.
+
+Done since:
+
+- Second-order partial expectation: `partial_expectation(order=2)`, see `docs/d4K_plan.md`.
+- Gordy (2004)'s alternative, `ES = mu / (1 - q) P(L~ > VaR)` with
+  `K~(t) = K(t) + log K'(t) - log K'(0)`: `expected_shortfall(backend="Gordy")`. With `delta` it
+  is the discrete ES (5.23), see `docs/creditrisk_plus_plan.md`.
+- Conditional (factor) models: `MixtureSaddlePointApprox.from_vasicek` and
+  `from_gaussian_copula`, see `docs/gaussian_copula_plan.md`.
+- Kwok's Table 5.2 (weights 1..100, `p = 0.1`, `rho = 0.2`):
+  `examples/example_credit_portfolio_es.py`.

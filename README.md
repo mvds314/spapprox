@@ -329,8 +329,10 @@ needs `statsmodels`.
 - Without analytic derivatives, cgfs are differentiated numerically, which is slower and
   less accurate, in particular close to the boundary of the domain. The multivariate third
   derivative with `numdifftools` differentiates numerically twice and is slow.
-- The pdf is normalized by numerical integration by default, which can be expensive. Pass
-  `normalize_pdf=False`, or a known `pdf_normalization` to the constructor, to avoid it.
+- Most pdfs are normalized by numerical integration by default, which can be expensive. Pass
+  `normalize_pdf=False`, or a known `pdf_normalization` to the constructor, to avoid it. The
+  exceptions are ratios and `MarginalSaddlePointApprox`, which only normalize with
+  `normalize_pdf=True`, and the univariate probabilities of a lattice (`pdf(x, delta=...)`).
 - Ratios need the joint cgf of numerator and denominator, and the bivariate cdf backends
   `"KL"` and `"Wang"` also need it at the projections of the saddle point on the axes. For a
   cgf with a bounded domain, such as that of quadratic forms, these may lie outside the domain,

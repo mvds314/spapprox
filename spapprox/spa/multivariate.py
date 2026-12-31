@@ -2032,9 +2032,11 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
         Upper orthant probability :math:`P(\mathbf{X}\geq\mathbf{x})`, as the lower orthant
         probability :math:`P(-\mathbf{X}\leq-\mathbf{x})` of :math:`-\mathbf{X}`, whose cgf is
         :math:`K(-\mathbf{s})` with saddle point :math:`-\mathbf{t}`. Every backend of
-        :meth:`cdf` approximates a tail probability directly, which keeps its relative accuracy
-        far in the upper tail; inclusion-exclusion over lower orthants would cancel badly
-        there. For a lattice, :math:`-\mathbf{x}` lies on the lattice of
+        :meth:`cdf` approximates this tail probability directly; inclusion-exclusion over lower
+        orthants would cancel badly far in the upper tail. There ``"KL"`` and ``"Kolassa"``
+        keep their relative accuracy, but ``"Wang"`` does not: for a bivariate gamma with shapes
+        (2, 1, 3) it is 1.04 times the exact probability at (6, 9), 1.35 times at (10, 14) and
+        4.6 times at (15, 20), where the others are within 7%. For a lattice, :math:`-\mathbf{x}` lies on the lattice of
         :math:`-\mathbf{X}`, with the same spans, so ``delta`` carries over. ``kwargs`` are
         passed on to :meth:`cdf`.
         """

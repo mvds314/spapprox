@@ -1735,39 +1735,47 @@ Accuracy and documentation:
       **Fixed (26.12.118):** multivariate `dK_inv` follows its first root finder with a damped Newton method whose stopping rule has
       no unit. The example is right for sums from 1e-4 to 1e9. Below about 1e-6 times the mean it is still NaN, as the saddle point is
       then taken to have diverged, and it still needs the `domain`; the docstring says both.
-- [ ] `_upper_orthant` (`spapprox/spa/multivariate.py:1739`) says that every backend keeps its relative accuracy far in the upper
+- [x] `_upper_orthant` (`spapprox/spa/multivariate.py:1739`) says that every backend keeps its relative accuracy far in the upper
       tail. Not so for `"Wang"`: for `bivariate_gamma([2, 1, 3])` the ratio to the exact upper tail is 1.04 at (6, 9), 1.35 at
       (10, 14) and 4.55 at (15, 20); `"KL"` stays at 0.97. Retested.
-- [ ] Not a fix for that: our note from Wang (1990) (18) that the inner term should use `phi(w~)` instead of `phi(v0)`. Tried:
+      **Fixed (26.12.122):** the docstring says that `"Wang"` does not, with these ratios.
+- Not a fix for `"Wang"`: our note from Wang (1990) (18) that the inner term should use `phi(w~)` instead of `phi(v0)`. Tried:
       the three ratios become 0.89, -0.36 and -6.7, and the lower tail gets worse too.
-- [ ] `bivariate_gamma` (`spapprox/cgfs.py`): the density in the docstring lacks `exp(y_0)` in the integral. For shapes (2, 1.5, 2.5) at
+- [x] `bivariate_gamma` (`spapprox/cgfs.py`): the density in the docstring lacks `exp(y_0)` in the integral. For shapes (2, 1.5, 2.5) at
       (3, 4) it gives 0.0115; with the factor 0.0588, as the direct convolution. Retested.
+      **Fixed (26.12.122):** the factor is there.
 - [x] (26.12.120) `spapprox/spa/univariate.py:1449`, "presumably the same formula": it is Kwok and Zheng (2018), (5.22b). Drop "presumably" and
       "was not available to us".
-- [ ] McCullagh, _Tensor methods in statistics_, is of 1987, not 1985 (`spapprox/cgf_base.py:664`, also "methdos") or 1995 (`:2794`).
+- [x] McCullagh, _Tensor methods in statistics_, is of 1987, not 1985 (`spapprox/cgf_base.py:664`, also "methdos") or 1995 (`:2794`).
       `:2788`: "Tression". `spapprox/diff.py:35` writes `T = A T A^T A^T A^T`, four matrices for three indices.
+      **Fixed (26.12.122):** the years, the typos, and the sum over the indices instead of the matrix notation.
 - [ ] Low priority: the window in which `conditional_cdf` interpolates near the conditional mean (`_conditional_cdf_at`,
       `_conditional_singular_width`) ignores the skewness; the univariate `_singular_width` divides by `max(1, |rho3|)`. For
       `gamma(a)` given its sum with `gamma(b)`, the largest difference from the formula in 40 digits is 3.5e-7 for (a, b) =
       (2, 5), 5e-6 for (0.1, 0.3) and 9e-5 for (0.05, 0.2). The formula's own error is far larger there (item 83). Instead of the cubic
       through four points one can use the closed-form limit and slope of Yang and Kolassa (2002), (3.1); for a lattice their slope
       needs an extra term. Both are in `literature_skills`, `skills/yang-near-mean`. Retested on 26.12.89.
-- [ ] `from_bootstrap_outlier` quotes Kuonen's rule, that the plain approximation fails beyond about 3 interquartile ranges. The
+- [x] `from_bootstrap_outlier` quotes Kuonen's rule, that the plain approximation fails beyond about 3 interquartile ranges. The
       threshold moves with `n`. Normal scores plus one outlier at 3, 5, 8 and 12 ranges, largest cdf error against 40,000
       bootstrap means: 0.003, 0.010, 0.030, 0.068 for `n = 10`; 0.002, 0.003, 0.016, 0.035 for `n = 20`; 0.005, 0.008, 0.004, 0.014
       for `n = 50` (simulation noise is about 0.003). Retested on 26.12.89.
-- [ ] To check: `spapprox/cgfs.py:1822` and `spapprox/spa/mixture.py:105` cite "Kuonen (2000), Section 5.2"; the thesis of 2001, cited
+      **Fixed (26.12.122):** the docstring says that the threshold moves with `n`, and why.
+- [x] To check: `spapprox/cgfs.py:1822` and `spapprox/spa/mixture.py:105` cite "Kuonen (2000), Section 5.2"; the thesis of 2001, cited
       elsewhere, is probably meant.
+      **Fixed (26.12.122):** it is the thesis; "Saddlepoint approximations in resampling methods" is by Davison and Hinkley (1988).
 - [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
       a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
 - [ ] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
 - [ ] `MixtureSaddlePointApprox.pdf` (`spapprox/spa/mixture.py:607`) normalizes by default, also with `delta=1`; the univariate `pdf(delta=1)` does
       not. For `poisson(2)` and `geometric(0.4)` at 5: 0.08693 against 0.09011. Use the same default, or say so in the docstring. Retested on
       26.12.97.
-- [ ] `expected_shortfall(backend="x")` says "backend must be either 'Martin' or 'BW'" (`_check_pe_options`, `spapprox/spa/univariate.py:2719`), but
+- [x] `expected_shortfall(backend="x")` says "backend must be either 'Martin' or 'BW'" (`_check_pe_options`, `spapprox/spa/univariate.py:2719`), but
       it takes `"Gordy"` too. Retested on 26.12.97.
-- [ ] `docs/expected_shortfall_plan.md` still lists the second-order partial expectation and Gordy's alternative as open; both exist.
-- [ ] README, "The pdf is normalized by numerical integration by default": ratios are not (`normalize_pdf=False`).
+      **Fixed (26.12.122):** the message names all three, for mixtures too.
+- [x] `docs/expected_shortfall_plan.md` still lists the second-order partial expectation and Gordy's alternative as open; both exist.
+      **Fixed (26.12.122):** moved to a list of what was done since.
+- [x] README, "The pdf is normalized by numerical integration by default": ratios are not (`normalize_pdf=False`).
+      **Fixed (26.12.122):** the README names the exceptions.
 
 Missing features, only if wanted. Searched for in the code, not found:
 

@@ -1118,10 +1118,10 @@ def bivariate_gamma(a=None, loc=0, scale=1):
     Then the random vector :math:`(X_1, X_2)` defined by :math:`X_1 = Y_0 + Y_1` and :math:`X_2 = Y_0 + Y_2`
     has a bivariate gamma distribution with shape parameter :math:`a = (a_0, a_1, a_2)`.
 
-    It's density is given by:
+    Its density is given by:
 
     .. math::
-        p_{X_1,X_2}(x_1,x_2) = \frac{\exp(-x_1-x_2)}{\Gamma(a_0)\Gamma(a_1)\Gamma(a_2)} \int_0^{\min(x_1,x_2)} y_0^{a_0-1} (x_1-y_0)^{a_1-1} (x_2-y_0)^{a_2-1} dy_0
+        p_{X_1,X_2}(x_1,x_2) = \frac{\exp(-x_1-x_2)}{\Gamma(a_0)\Gamma(a_1)\Gamma(a_2)} \int_0^{\min(x_1,x_2)} y_0^{a_0-1} (x_1-y_0)^{a_1-1} (x_2-y_0)^{a_2-1} \exp(y_0) dy_0
 
     Note that :math:`X_1` and :math:`X_2` are independent when :math:`a_0 = 0`.
     More specifically, we have that :math:`\text{Cov}(X_1, X_2) = \text{Var}(Y_0) = a_0`.
@@ -2879,7 +2879,8 @@ def mixture(cgfs, weights):
     References
     ----------
     [1] Butler (2007) - Saddlepoint Approximations with Applications
-    [2] Kuonen (2000) - Saddlepoint approximations in resampling methods, Section 5.2
+    [2] Kuonen (2001) - Computer-intensive statistical methods: saddlepoint approximations
+        with applications in bootstrap and robust inference, EPFL thesis 2449, section 5.2
     """
     return _mixture(cgfs, weights)
 
