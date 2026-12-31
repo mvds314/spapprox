@@ -878,6 +878,65 @@ class MixtureSaddlePointApprox:
             y = y + a * q * ((x >= a) if tail == "lower" else (x < a))
         return self._out(y, wrapper, fillna)
 
+    def expected_excess(
+        self, x, tail="upper", order=2, delta=None, fillna=np.nan, **solver_kwargs
+    ):
+        r"""
+        The expected excess :math:`\mathbb{E}[(X-x)^+]` (``tail="upper"``) or the expected
+        shortage :math:`\mathbb{E}[(x-X)^+]` (``tail="lower"``), the components' values, see
+        :meth:`UnivariateSaddlePointApprox.expected_excess`, mixed, plus the atoms. For a credit
+        portfolio of :meth:`from_vasicek` or :meth:`from_gaussian_copula` differences give the
+        expected losses of the tranches of a CDO, Huang and Oosterlee (2011).
+
+        Parameters
+        ----------
+        x : array_like
+            The thresholds.
+        tail : str, optional
+            ``"upper"`` (default) or ``"lower"``.
+        order : int, optional
+            2 (default) or 1.
+        delta : float, optional
+            Span of the lattice on which the variable lies; then so must ``x``.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equations.
+
+        Examples
+        --------
+        The net premium of a stop-loss contract that pays the aggregate claims beyond 10:
+
+        >>> import spapprox as spa
+        >>> approx = spa.MixtureSaddlePointApprox.from_compound(
+        ...     spa.poisson(1), spa.gamma(a=2, scale=3)
+        ... )
+        >>> round(float(approx.expected_excess(10.0)), 2)
+        1.35
+        """
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail should be 'lower' or 'upper'")
+        wrapper = PandasWrapper(x)
+        x = np.asarray(x, dtype=float)
+        flat, sign = x.reshape(-1), 1 if tail == "upper" else -1
+        y = np.where(np.isfinite(flat), 0.0, np.nan)
+        saddle_points = self._component_saddle_points(flat, **solver_kwargs)
+        for p, c, t in zip(self.weights, self.components, saddle_points):
+            lo, hi = self._support(c)
+            # Exact outside the support
+            val = np.maximum(sign * (float(c.cgf.dK0) - flat), 0)
+            inside = (flat > lo) & (flat < hi)
+            solved = inside & np.isfinite(t)
+            for part, kwargs in ((solved, {"t": t[solved]}), (inside & ~solved, solver_kwargs)):
+                if np.any(part):
+                    val[part] = c.expected_excess(
+                        flat[part], tail=tail, order=order, delta=delta, **kwargs
+                    )
+            y += p * val
+        for a, q in self.atoms.items():
+            y += q * np.maximum(sign * (a - flat), 0)
+        return self._out(y.reshape(x.shape), wrapper, fillna)
+
     def expected_shortfall(
         self,
         q,

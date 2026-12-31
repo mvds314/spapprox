@@ -250,7 +250,8 @@ five do not import each other. A helper that two of them need goes in `base.py`.
 
 - `UnivariateSaddlePointApprox(cgf)` -- `pdf`, `cdf`, `ppf`, and for risk measures
   `partial_expectation` (`E[X 1{X <= x}]` or the upper tail; Martin (2006) or Butler-Wood
-  (2004), `backend="BW"`) and `expected_shortfall(q)` (also `backend="Gordy"`: `mu P(L~ > VaR)`
+  (2004), `backend="BW"`), `expected_excess` (`E[(X - x)^+]` or `E[(x - X)^+]`, call or stop-loss; Huang and
+  Oosterlee (2011), lattice via `delta`) and `expected_shortfall(q)` (also `backend="Gordy"`: `mu P(L~ > VaR)`
   with `L~` from `size_biased`; with `delta`, the coherent ES of a lattice loss), and
   `var_contributions` / `es_contributions` from a `tilted_mean` list `[g, g', g'', g''']` of
   parts `Y_j` (e.g. `creditrisk_plus_tilted_mean`; lattice via `delta`, `backend="Gordy"`; `q=` for the

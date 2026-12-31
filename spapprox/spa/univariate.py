@@ -6,6 +6,7 @@ import numpy as np
 import scipy.optimize as spo
 import scipy.stats as sps
 from scipy.integrate import quad
+from scipy.special import erfcx
 
 from ..cgf_base import _size_biased, _tilted_size_biased
 from ..cgfs import UnivariateCumulantGeneratingFunction, univariate_sample_mean
@@ -1548,8 +1549,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             - \frac{\mu}{w} + \frac{\mu}{w^3} - \frac{x}{u^3} - \frac{x\rho_3}{2u^2}
             + \frac{x\kappa}{u} + \frac{1}{tu}\right),
 
-        which the tests check. Kwok and Zheng (2018), (5.22b), presumably the same formula,
-        was not available to us.
+        which the tests check. Kwok and Zheng (2018), (5.22b), print it as well.
 
         Parameters
         ----------
@@ -1944,6 +1944,166 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 coef = np.full((len(nodes),) + values.shape[1:], np.nan)
             retval = np.where(near, np.polyval(coef, t / h), retval)
         return retval
+
+    def expected_excess(
+        self, x=None, t=None, tail="upper", order=2, delta=None, fillna=np.nan, **solver_kwargs
+    ):
+        r"""
+        Saddle point approximation of the expected excess over a threshold,
+        :math:`\mathbb{E}[(X-x)^+]` (``tail="upper"``), or of the expected shortage below it,
+        :math:`\mathbb{E}[(x-X)^+]` (``tail="lower"``).
+
+        This is the payoff of a call option with strike :math:`x` (a put for the lower tail), and
+        the net premium of a stop-loss contract with retention :math:`x`. The difference of two
+        gives a layer: the expected loss of a tranche from :math:`a` to :math:`b` is
+        :math:`\mathbb{E}[(X-a)^+]-\mathbb{E}[(X-b)^+]`.
+
+        With :math:`\mu=K'(0)`, and :math:`w` and the saddle point :math:`t` as in :meth:`cdf`,
+        the approximation of Huang and Oosterlee (2011), (5.16), is
+
+        .. math::
+            \mathbb{E}[(X-x)^+] \approx (\mu-x)\Big(1-\Phi(w)-\frac{\phi(w)}{w}\Big)
+            + \phi(w)\Big(\frac{1}{t^2\sqrt{K''(t)}}+\frac{\mu-x}{w^3}\Big).
+
+        It is exact for the normal distribution, needs no derivative beyond :math:`K''`, and its
+        relative error is :math:`O(n^{-1})` for a sum of :math:`n` variables. It equals
+        ``partial_expectation(x, tail="upper", order=2) - x * cdf(x, tail="upper", order=2)``,
+        in which the third and fourth cumulants cancel, but does not lose digits in the
+        difference far in the tail. With ``order=1`` only the first term, (5.17), which is the
+        same difference at order 1: its relative error does not vanish for large :math:`n`.
+
+        The side of the tail that :math:`t` points to is computed, and the other one follows
+        from :math:`\mathbb{E}[(X-x)^+]-\mathbb{E}[(x-X)^+]=\mu-x`. Around :math:`t=0`, where the
+        terms are singular, they are interpolated through their limits, as in
+        :meth:`partial_expectation`. For a bounded variable the approximation is kept below the
+        bounds :math:`e^{K(t)-tx}/(e|t|)` and
+        :math:`(\mu-l)(h-x)/(h-l)`, with :math:`[l,h]` the support, and at and beyond the ends of
+        the support it is exact. Close to a finite end the relative error of the small side is
+        large: 40% for the shortage of a ``gamma(3)`` variable below 1% of its mean.
+
+        Parameters
+        ----------
+        x : array_like, optional (either x or t must be provided)
+            The thresholds.
+        t : array_like, optional (either x or t must be provided)
+            Solution of the saddle point equation. If not provided, it will be computed using
+            numerical root finding.
+        tail : str, optional
+            ``"upper"`` (default) or ``"lower"``.
+        order : int, optional
+            2 (default) for the approximation above, or 1 for its first term only.
+        delta : float, optional
+            Span of the lattice of :math:`X`, for a discrete variable. Then
+            :math:`1/t^2` becomes :math:`(\delta/2)^2/\sinh^2(t\delta/2)`, Huang and Oosterlee
+            (2011), (6.8), and ``x`` must lie on the lattice: in between, the expected excess is
+            linear in ``x``. There is no continuity correction. Only for ``order=2``, as the
+            first term is the same.
+        fillna : float, optional
+            The value to replace NaNs with.
+        **solver_kwargs
+            Passed on to the solver of the saddle point equation.
+
+        Returns
+        -------
+        float or array_like
+            The approximate expected excess, of the container type of ``x``.
+
+        Examples
+        --------
+        A call on a gamma variable, for which the exact value is 0.366579:
+
+        >>> import spapprox as spa
+        >>> approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3))
+        >>> round(approx.expected_excess(4.0), 4)
+        0.3665
+
+        The expected number of defaults beyond the 20th among 100 loans with a default
+        probability of 15%, exact 0.108096:
+
+        >>> approx = spa.UnivariateSaddlePointApprox(spa.binomial(100, 0.15))
+        >>> round(approx.expected_excess(20, delta=1), 5)
+        0.1081
+
+        References
+        ----------
+        [1] Huang, Oosterlee (2011) - Saddlepoint approximations for expectations and an
+            application to CDO pricing. SIAM Journal on Financial Mathematics 2, 692-714.
+
+        [2] Zheng, Kwok (2014) - Saddlepoint approximation methods for pricing derivatives on
+            discrete realized variance. Applied Mathematical Finance 21(1).
+        """
+        if x is None and t is None:
+            raise ValueError("either x or t should be specified")
+        if tail not in ("lower", "upper"):
+            raise ValueError("tail must be either 'lower' or 'upper'")
+        _check_order(order)
+        if delta is not None and not delta > 0:
+            raise ValueError("delta must be positive")
+        if x is None:
+            x = self.cgf.dK(t)
+        elif t is None:
+            t = self._dK_inv(x, **solver_kwargs)
+        wrapper = PandasWrapper(x)
+        x, t = np.asarray(x, dtype=float), np.asarray(t, dtype=float)
+        mu, (lo, hi) = float(self.cgf.dK0), self._support_ends()
+        y = self._excess_ahead(x, t, order, delta)
+        # The other tail, by put-call parity
+        y = np.where((t >= 0) == (tail == "upper"), y, y + np.abs(x - mu))
+        # The slack is for the rounding of the ends and of x, as in _bound_cdf
+        sign = 1 if tail == "upper" else -1
+        outside = (x <= lo + 1e-14 * abs(lo)) | (x >= hi - 1e-14 * abs(hi))
+        y = np.where(outside, np.maximum(sign * (mu - x), 0), y)
+        y = np.where(np.isnan(y), fillna, y)
+        return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
+
+    def _excess_ahead(self, x, t, order=2, delta=None):
+        r"""
+        The expected excess of :meth:`expected_excess` on the side of ``x`` that ``t`` points
+        to: :math:`\mathbb{E}[(X-x)^+]` for :math:`t\geq 0`, else :math:`\mathbb{E}[(x-X)^+]`.
+        """
+        mu, d2K0 = float(self.cgf.dK0), float(self.cgf.d2K0)
+
+        def exponent(x, t):  # -w^2 / 2
+            return np.minimum(np.asarray(self.cgf.K(t), dtype=float) - t * x, 0)
+
+        def ratio(x, t):
+            return (x - mu) / (np.sign(t) * np.sqrt(-2 * exponent(x, t)))
+
+        def second(x, t):
+            if delta is None:
+                amplitude = 1 / t**2
+            else:
+                amplitude = (delta / 2 / np.sinh(t * delta / 2)) ** 2
+            w = np.sqrt(-2 * exponent(x, t))
+            d2Kt = np.asarray(self.cgf.d2K(t), dtype=float)
+            return amplitude / np.sqrt(d2Kt) - np.abs(x - mu) / w**3
+
+        with np.errstate(all="ignore"):
+            log_bound = exponent(x, t)
+            w = np.sqrt(-2 * log_bound)
+            # (1 - Phi(w)) / phi(w), without underflow
+            mills = np.sqrt(np.pi / 2) * erfcx(w / np.sqrt(2))
+            slope = self._interpolate_cdf_near_zero(ratio, x, t, np.sqrt(d2K0))
+            first = slope * (1 - w * mills)
+            y = first
+            if order == 2:
+                limit = -self._bw_limit()
+                if delta is not None:
+                    limit = limit - delta**2 / 12 / np.sqrt(d2K0)
+                y = first + self._interpolate_near_zero_poly(second, x, t, limit)
+            bound = np.exp(log_bound)
+            y, first = (v * bound / np.sqrt(2 * np.pi) for v in (y, first))
+            # No excess is negative or beyond the bounds, see _bound_partial_expectation. fmin,
+            # as an infinite end gives inf - inf
+            lo, hi = self._support_ends()
+            ahead = np.where(t >= 0, hi - x, x - lo)
+            mean_behind = np.where(t >= 0, mu - lo, hi - mu)
+            largest = np.fmin(bound / (np.e * np.abs(t)), mean_behind)
+            if np.isfinite(lo) and np.isfinite(hi):
+                largest = np.fmin(largest, mean_behind * ahead / (hi - lo))
+            slack = 1e-10 * largest
+            y = np.where((y < -slack) | (y > largest + slack), first, y)
+            return np.where(np.isnan(y), np.nan, np.clip(y, 0, largest))
 
     @type_wrapper(xloc=1)
     def expected_shortfall(

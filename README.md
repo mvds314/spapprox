@@ -97,7 +97,9 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 - **Risk measures:** `partial_expectation` approximates `E[X 1{X <= x}]` (or the upper tail)
   following Martin (2006) or Butler and Wood (2004), and `expected_shortfall(q)` the
   expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`, by default
-  with the more accurate Butler and Wood version.
+  with the more accurate Butler and Wood version. `expected_excess(x)` is `E[(X - x)^+]`, the payoff
+  of a call option or a stop-loss contract, following Huang and Oosterlee (2011), also for lattice
+  variables.
 - **Discrete (lattice) variables:** pass the span of the lattice, e.g. `cdf(x, delta=1)` or
   `pdf(x, delta=1)`, for the continuity-corrected cdf or the probability mass function. The
   mean of `n` counts has span `1/n`, so pass `delta=1/n` to `UnivariateSaddlePointApproxMean`.

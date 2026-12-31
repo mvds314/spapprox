@@ -1736,7 +1736,7 @@ Accuracy and documentation:
       the three ratios become 0.89, -0.36 and -6.7, and the lower tail gets worse too.
 - [ ] `bivariate_gamma` (`spapprox/cgfs.py`): the density in the docstring lacks `exp(y_0)` in the integral. For shapes (2, 1.5, 2.5) at
       (3, 4) it gives 0.0115; with the factor 0.0588, as the direct convolution. Retested.
-- [ ] `spapprox/spa/univariate.py:1449`, "presumably the same formula": it is Kwok and Zheng (2018), (5.22b). Drop "presumably" and
+- [x] (26.12.120) `spapprox/spa/univariate.py:1449`, "presumably the same formula": it is Kwok and Zheng (2018), (5.22b). Drop "presumably" and
       "was not available to us".
 - [ ] McCullagh, _Tensor methods in statistics_, is of 1987, not 1985 (`spapprox/cgf_base.py:664`, also "methdos") or 1995 (`:2794`).
       `:2788`: "Tression". `spapprox/diff.py:35` writes `T = A T A^T A^T A^T`, four matrices for three indices.
@@ -1803,7 +1803,9 @@ Missing features, only if wanted. Searched for in the code, not found:
   - Both tried with `UnivariateSaddlePointApprox`: within 3.3% (secant, `rho = 1`) and 1% (sum of two half logistics) of the exact
     tails. Code: `references/logistic-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
-- [ ] Finance: a stop-loss or call helper `E[(X - K)^+]`; conditional covariances and the systematic part of the shortfall (Martin).
+- [x] Finance: a stop-loss or call helper `E[(X - K)^+]`: `expected_excess` of `UnivariateSaddlePointApprox` and
+      `MixtureSaddlePointApprox`, also for a lattice (26.12.120).
+- [ ] Finance: conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
 - [ ] More than two means in `MarginalSaddlePointApprox` (DiCiccio, Martin and Young); a hazard from the scaled density.
