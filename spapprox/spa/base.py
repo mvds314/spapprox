@@ -380,6 +380,37 @@ def _replace_too_small(y, x, t, Kt, tail, fallback):
     return np.where(np.isfinite(bn) & _lr_too_small(y, x, t, Kt, tail, bn), bn, y)
 
 
+def _bound_by_atoms(y, point, lo, hi, p_lo, p_hi, tail="lower", delta=None):
+    """
+    The probability ``y`` of ``X <= point``, or of ``X > point`` for the upper tail, corrected
+    with the ends ``lo`` and ``hi`` of the support and the probabilities ``p_lo`` and ``p_hi``
+    there: exact at and beyond the ends, for a lattice also one point below the upper one, and
+    bounded by the atoms in between. The arguments broadcast.
+    """
+    lower_tail = tail == "lower"
+
+    def slack(end):  # for the rounding of the ends and of x
+        if delta is not None:
+            return delta / 4
+        return np.where(np.isinf(end), 0.0, 1e-14 * np.abs(np.where(np.isinf(end), 0.0, end)))
+
+    below, above = point < lo - slack(lo), point >= hi - slack(hi)
+    inside = ~below & ~above
+    # In between, the probability includes the atom of one end and excludes that of the other
+    floor, cap = (p_lo, 1 - p_hi) if lower_tail else (p_hi, 1 - p_lo)
+    y = np.where(inside, np.clip(y, floor, cap), y)
+    y = np.where(below, 0.0 if lower_tail else 1.0, y)
+    y = np.where(above, 1.0 if lower_tail else 0.0, y)
+    # An atom of 0 at the end of a lattice was not found, and the approximation is kept
+    at_lo = inside & (point <= lo + slack(lo)) & ((delta is None) | (p_lo > 0))
+    y = np.where(at_lo, p_lo if lower_tail else 1 - p_lo, y)
+    if delta is not None:
+        # P(X > x) is that of the largest lattice point alone
+        at_hi = inside & (point >= hi - 5 * delta / 4) & (p_hi > 0)
+        y = np.where(at_hi, 1 - p_hi if lower_tail else p_hi, y)
+    return y
+
+
 def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     r"""
     The cdf approximation ``y``, or its upper tail, corrected where it is impossible.

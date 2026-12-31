@@ -1697,14 +1697,20 @@ number without a warning come first.
       **Fixed (26.12.118):** a float and a vector are variances; a singular matrix uses its symmetric square root.
 - [x] `binomial` (`spapprox/cgfs.py:3534`): `K` is inf for `t` above 709, `d2K` is 0 at -400 and NaN at -720. Retested.
       **Fixed (26.12.118):** within 1e-13 of 600-digit arithmetic for `t` from -720 to 1e6 and `p` from 1e-9 to 1 - 1e-9.
-- [ ] `_bound_cdf` (`spapprox/spa/univariate.py:703`) uses the exact end atom of a lattice only at the upper end with `correction=1`.
+- [x] `_bound_cdf` (`spapprox/spa/univariate.py:703`) uses the exact end atom of a lattice only at the upper end with `correction=1`.
       Difference of the means of `binomial(10, 0.5)` and `binomial(15, 0.3)`: lower end 7.2e-12, exact 1.40e-11; upper end with
       `correction=2` 2.6e-6, exact 4.6e-6. Retested.
-- [ ] The same at the lower end of a Poisson: `cdf(0, delta=1)` of `poisson(1.8)` is 0.1587, exact 0.1653.
+      **Fixed (26.12.121):** both ends are exact with either correction, `tests/test_cdf_ends.py`.
+- [x] The same at the lower end of a Poisson: `cdf(0, delta=1)` of `poisson(1.8)` is 0.1587, exact 0.1653.
       And of a binomial: `cdf(0, delta=1)` of `binomial(10, 0.5)` is 0.000925, exact 0.000977; `cdf(0)` without `delta` is exact. The `cdf`
       docstring (`spapprox/spa/univariate.py:477`) promises the exact value at the ends. Retested on 26.12.97.
-- [ ] The cdf of a compound Poisson sum can fall below its atom: for `compound_poisson(5, exponential())` `cdf(0)` is 0.00674 but
+      **Fixed (26.12.121):** as the previous item.
+- [x] The cdf of a compound Poisson sum can fall below its atom: for `compound_poisson(5, exponential())` `cdf(0)` is 0.00674 but
       `cdf(0.01)` is 0.00640, exact 0.00708. The atom could serve as a floor.
+      **Fixed (26.12.121):** the atoms at the ends are a floor and a cap, also in `partial_expectation` and for the components of a
+      mixture. `MixtureSaddlePointApprox.cdf` at the lower end of a component ignored its atom: 0 at 0 for a Vasicek portfolio, exact
+      0.990. Not done:
+  - [ ] the cdf still has a hump next to the atom: in the example 0.00775 at 0.001 (exact 0.00677), then 0.00674 at 0.01
 - [x] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
       zero leaves part of the atom in the smooth component. `poisson(2)` with `binomial(1, 0.5)` severities: `cdf(0)` is 0.135,
       exact 0.368. The multivariate version says that severities should have no atom at zero; this docstring does not. Either
