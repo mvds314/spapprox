@@ -1808,19 +1808,22 @@ Missing features, only if wanted. Searched for in the code, not found:
     `references/beta-implementation/examples.md`.
   - **Done (26.12.119):** `beta`. By quadrature instead of `hyp1f1`, which underflows to NaN for large shapes and a large `|t|`, such as
     (200, 300) at -1e5, where the search for the support goes.
-- [ ] Laws around the logistic, from the same skill (Chapter 23). The logistic itself and the generalized types I to IV (EGB2) are
+- [x] Laws around the logistic, from the same skill (Chapter 23). The logistic itself and the generalized types I to IV (EGB2) are
       `loggamma(p) + -1 * loggamma(q)`, checked; the `r`-th order statistic of `n` logistics has `p = r`, `q = n - r + 1`. New would be:
-  - [ ] the generalized hyperbolic secant, characteristic function `sech(theta t)^rho`: `K = -rho log(cos(theta t))` for
+  - [x] the generalized hyperbolic secant, characteristic function `sech(theta t)^rho`: `K = -rho log(cos(theta t))` for
         `|t| < pi / (2 theta)`; with `u = tan(theta t)`: `dK = rho theta u`, `d2K = rho theta^2 (1 + u^2)`,
         `d3K = 2 rho theta^3 u (1 + u^2)`, `d4K = 2 rho theta^4 (1 + u^2) (1 + 3 u^2)`, `dK_inv(x) = arctan(x / (rho theta)) / theta`.
         `rho = 1`, `theta = pi / 2` is the density `sech(y) / pi`. `rho = 1.7`, `theta = 0.8`, `t = -1.2`:
         `(0.9451362393, -1.942566188, 3.307743173, -7.559423582)`
-  - [ ] the half logistic `|Y|`: `K = log(M)`, `M = 1 + t (digamma(1 - t / 2) - digamma((1 - t) / 2))` for `t < 1`; with
+  - [x] the half logistic `|Y|`: `K = log(M)`, `M = 1 + t (digamma(1 - t / 2) - digamma((1 - t) / 2))` for `t < 1`; with
         `d_j = (-1/2)^j (polygamma(j, 1 - t / 2) - polygamma(j, (1 - t) / 2))` the derivatives are `M^(j) = t d_j + j d_(j-1)`.
         `t = 0.5`: `(0.9442157057, 2.647216724, 4.723467725, 17.04938429)`; `t = -3`:
         `(-1.839586672, 0.3053052496, 0.08707218178, 0.04706104966)`
   - Both tried with `UnivariateSaddlePointApprox`: within 3.3% (secant, `rho = 1`) and 1% (sum of two half logistics) of the exact
     tails. Code: `references/logistic-implementation/examples.md`.
+  - **Done (27.1.1):** `hyperbolic_secant(rho, loc, scale)`, with `theta = pi / 2 * scale`, so that `rho = 1` is
+    `scipy.stats.hypsecant`, and `half_logistic(loc, scale)`. The closed form of the half logistic loses its digits for a very
+    negative `t`, so below -19 it uses Gauss-Laguerre quadrature. Tests in `tests/test_logistic_laws.py`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [x] Finance: a stop-loss or call helper `E[(X - K)^+]`: `expected_excess` of `UnivariateSaddlePointApprox` and
       `MixtureSaddlePointApprox`, also for a lattice (26.12.120).
