@@ -3019,7 +3019,12 @@ class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
 
 
 def _default_es_backend(backend, order):
-    """The backend of the expected shortfall: the most accurate one of the given order."""
+    """
+    The backend of the expected shortfall, other than ``"Gordy"``, which the callers handle: by
+    default the most accurate one of the given order.
+    """
+    if backend not in (None, "Martin", "BW"):
+        raise ValueError("backend must be 'Martin', 'BW' or 'Gordy'")
     if backend is not None:
         return backend
     return "Martin" if order == 2 else "BW"

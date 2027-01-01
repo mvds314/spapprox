@@ -41,15 +41,10 @@ def transform_rank3_tensor(T, *A):
     The transformation is given by:
 
     .. math::
-        T_{ijk} = \sum_{l,m,n} A_{il} A_{jm} A_{kn} T_{lmn},
+        \tilde T_{ijk} = \sum_{l,m,n} A_{il} A_{jm} A_{kn} T_{lmn},
 
-    which in matrix notation can be written as:
-
-    .. math::
-        T = A \cdot T \cdot A^T \cdot A^T \cdot A^T.
-
-    With three matrices :math:`A, B, C`, the transformation is
-    :math:`T_{ijk} = \sum_{l,m,n} A_{il} B_{jm} C_{kn} T_{lmn}`.
+    so one matrix for each index. With three matrices :math:`A, B, C`, the transformation is
+    :math:`\tilde T_{ijk} = \sum_{l,m,n} A_{il} B_{jm} C_{kn} T_{lmn}`.
 
     Parameters
     ----------

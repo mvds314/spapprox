@@ -57,3 +57,14 @@ def test_ppf_outside_unit_interval(q):
 def test_wrong_arguments(f, error, match):
     with pytest.raises(error, match=match):
         f()
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_expected_shortfall_names_all_backends(order):
+    approx = spa.UnivariateSaddlePointApprox(spa.gamma(2))
+    mix = spa.MixtureSaddlePointApprox([approx, spa.gamma(3)], [0.5, 0.5])
+    for a in (approx, mix):
+        with pytest.raises(ValueError, match="'Martin', 'BW' or 'Gordy'"):
+            a.expected_shortfall(0.9, backend="x", order=order)
+    with pytest.raises(ValueError, match="either 'Martin' or 'BW'"):
+        approx.partial_expectation(3.0, backend="x", order=order)
