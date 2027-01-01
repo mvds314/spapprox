@@ -122,7 +122,8 @@ jumps down there by up to ~0.1. `ppf` re-solves the affected levels with BN
 (`_correct_quantile_t`, order 1 only), and `expected_shortfall` uses `_mean_beyond` for them. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`); for a lattice also `P(X > x)` one point
 below the upper end. In between, the atoms are a floor and a cap (`_bound_by_atoms`, also applied by
-`partial_expectation` and by the mixtures after `_batched_cdf`); a hump above the atom can remain. Only where the domain of $t$ is
+`partial_expectation` and by the mixtures after `_batched_cdf`); the hump that remains next to an atom is flattened by `_flatten_hump`
+(`delta=None`, and only where a density reaches the atom, `_density_at_atom`: not for discrete variables, whose batched and single cdfs must agree), with the increasing table of `_increasing_cdf` that `_bounded_quantile` inverts; `partial_expectation` still has it. Only where the domain of $t$ is
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
 bounds, not `cdf(t=...)`, which jumps at the ends. The exceptions are
