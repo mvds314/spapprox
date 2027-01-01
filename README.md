@@ -160,7 +160,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   gives the coherent expected shortfall of a lattice loss (`delta=1`).
   `MixtureSaddlePointApprox.from_gaussian_copula` and `from_vasicek` give the loss in the
   (multi-factor) Gaussian copula default model, as a mixture over the factors of
-  `bernoulli_portfolio` losses. Risk contributions of the obligors: `var_contributions`
+  `bernoulli_portfolio` losses; `split="auto"` also mixes over the defaults of a few loans far
+  larger than the others. Risk contributions of the obligors: `var_contributions`
   (`E[X_i | L = VaR]`) and `es_contributions` (`E[X_i | L >= VaR]`, or the contributions to
   the coherent expected shortfall with `q=` and `delta=`), of first or second order, for
   CreditRisk+ (`creditrisk_plus_tilted_mean`), the Gaussian copula and any portfolio with a

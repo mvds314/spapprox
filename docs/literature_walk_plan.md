@@ -52,7 +52,7 @@ One missing piece, `E[(X - K)^+]`, came back in most of these. It is `expected_e
 ### Route 2. Credit portfolios
 
 - [ ] **`gordy-creditrisk-plus`**: B quantiles depend on the unit of money, and a scale of 1e8 raises (fixed, TODO item 101). D risk contributions are credited to this paper, which has none
-- [ ] **`martin-portfolio-theory`**: B `ppf` can return a wrong inner root for uneven portfolios; F conditional covariances, the systematic part of the shortfall
+- [ ] **`martin-portfolio-theory`**: B `ppf` can return a wrong inner root for uneven portfolios (fixed with `split="auto"`, item 92); F conditional covariances, the systematic part of the shortfall
 - [ ] `huang-vasicek-credit`: T a table
 - [ ] `huang-var-contribution`: F the double saddle point VaR contribution (11.6% against 11.7% for `order=2`, exact 11.6%; the gap is larger in portfolio B); T Tables 1-4; retest the default number of nodes at 99.99%
 - [ ] `huang-beta-regression`: F a random loss given default in `from_vasicek` and `from_gaussian_copula`; E

@@ -1739,9 +1739,12 @@ number without a warning come first.
       `q = P(Y = 0)`; for this example that gives the exact 0.368. Retested on 26.12.89.
       **Fixed (26.12.118):** by thinning the count for a `discrete` or empirical severity; for others that can be zero, `S` given
       `S > 0` directly (`_given_positive`), in any unit. The multivariate version still needs severities without an atom at zero.
-- [ ] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
+- [x] Quantiles of a very uneven portfolio (100 names, one 150 times the median): `ppf(0.99)` is 1.88, exact 13;
       `expected_shortfall(0.99)` 143.7, exact 26.9. It warns now, but the warning says to distrust a level next to an atom, not
       that the cdf itself is not monotone there. The cdf is 0.9995 at 2 and 0.9435 at 13. Retested.
+      **Fixed (27.1.3):** `split="auto"` (or indices) in `from_gaussian_copula` and `from_vasicek` mixes over the defaults of the
+      large names: 13 and 26.93 for this portfolio with `delta=1`, 12.7 and 26.93 without. Splitting on the largest name only is not
+      enough (30). Without `split` such a portfolio gives a `RuntimeWarning`, and the one of `ppf` now says that the cdf is wrong.
 - [x] `conditional_cdf(..., t0=vector)` raises `ValueError: cannot broadcast a non-scalar to a scalar array`, also with `t0=np.zeros(2)`: the
       one-dimensional denominator gets the same `t0` (`_conditional_denominator_saddle`, `spapprox/spa/multivariate.py:281`). Retested on 26.12.97.
       **Fixed (26.12.118):** `t0` has one value for each variable, also with a dict `given` and variables that are integrated out.
