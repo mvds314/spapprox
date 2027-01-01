@@ -245,9 +245,9 @@ def test_ppf_loc_scale():
     x = approx.ppf([0.1, 0.6], loc=MU3, scale=sd)
     c = (x - MU3) / sd
     assert c[:, 0] == pytest.approx(c[:, 1]) and c[:, 0] == pytest.approx(c[:, 2])
-    # scipy integrates by quasi Monte Carlo: tighten its tolerance
+    # scipy integrates by quasi Monte Carlo: tighten its tolerance. It still varies by 1.5e-7
     ref = sps.multivariate_normal(MU3, COV3, abseps=1e-9, releps=1e-9, maxpts=10**7)
-    assert ref.cdf(x) == pytest.approx([0.1, 0.6], abs=1e-7)
+    assert ref.cdf(x) == pytest.approx([0.1, 0.6], abs=1e-6)
     with pytest.raises(ValueError, match="positive"):
         approx.ppf(0.5, scale=[1.0, -1.0, 1.0])
 

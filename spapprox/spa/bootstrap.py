@@ -49,6 +49,55 @@ def _warn_flat_score(stacklevel):
     )
 
 
+def _has_jump(score, lo, hi, cells=32, halvings=25, candidates=4):
+    """
+    Whether one of the values of the vector ``score(tau)`` jumps for ``tau`` between ``lo`` and
+    ``hi``. The largest changes between the points of a grid, compared with the typical change of
+    the same value, are followed while the cell is halved: the change of a continuous function
+    vanishes, a jump stays. So a score that is continuous but steep does not count, nor does a
+    pole, where the change grows. False if ``score`` fails somewhere.
+    """
+    try:
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            grid = np.linspace(lo, hi, cells + 1)
+            z = np.array([np.ravel(score(t)) for t in grid], dtype=float)
+            change = np.diff(z, axis=0)
+            typical = np.median(change, axis=0)
+            excess = np.abs(change - typical)
+            excess = np.where(np.isfinite(excess), excess, 0.0)
+            cell = np.argmax(excess, axis=0)
+            largest = np.max(excess, axis=0)
+            for i in np.argsort(-largest)[:candidates]:
+                k = cell[i]
+                a, b, za, zb, slope = grid[k], grid[k + 1], z[k, i], z[k + 1, i], typical[i]
+                start = max(abs(zb - za), largest[i])
+                if not start > 1e-9 * np.max(np.abs(z[:, i])):
+                    continue
+                for _ in range(halvings):
+                    c, slope = (a + b) / 2, slope / 2
+                    zc = float(np.ravel(score(c))[i])
+                    if abs(zc - za - slope) > abs(zb - zc - slope):
+                        b, zb = c, zc
+                    else:
+                        a, za = c, zc
+                if 1e-3 * start < abs(zb - za) < 3 * start:
+                    return True
+    except (ValueError, ArithmeticError, np.linalg.LinAlgError):
+        pass
+    return False
+
+
+def _warn_jumping_score(stacklevel):
+    """Warn that the score jumps, which its numerical derivative does not see."""
+    warnings.warn(
+        "psi has jumps in tau, which its numerical derivative does not see, so the density is wrong, "
+        "also if it is normalized. The density needs a psi that is continuous in tau",
+        RuntimeWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
 class EstimatingEquationSaddlePointApprox:
     r"""
     Saddle point approximation of the distribution of the root :math:`\hat\tau` of an
@@ -95,8 +144,9 @@ class EstimatingEquationSaddlePointApprox:
 
     The density needs an :math:`S(\tau)` that is continuous in :math:`\tau`, as its derivative
     does not see jumps. For a score with jumps, such as :math:`\text{sign}(x-\tau)` for the median,
-    :meth:`pdf` is wrong: zero where the score is constant between the jumps, with a
-    ``RuntimeWarning``. If the score also moves between its jumps, there is no warning.
+    :meth:`pdf` is wrong: zero where the score is constant between the jumps. There is a
+    ``RuntimeWarning`` then, and if a jump is found within ``bracket``, or else within four
+    standard deviations of ``tau``.
     :meth:`cdf` uses no derivative in :math:`\tau`.
 
     Parameters
@@ -209,7 +259,44 @@ class EstimatingEquationSaddlePointApprox:
             kwargs["lattice_point"] = lambda tau: (
                 (0.0 if given is None else given) * float(np.asarray(psi(x, tau), dtype=float)[0])
             )
-        return cls(cgf, given=given, **kwargs)
+        approx = cls(cgf, given=given, **kwargs)
+        approx._psi = lambda tau: psi(x, tau)
+        return approx
+
+    def _score(self, tau):
+        """
+        What is searched for jumps: the scores of the observations, or without these the mean and
+        the variance of :math:`S(\\tau)`.
+        """
+        if hasattr(self, "_psi"):
+            return self._psi(tau)
+        c = self.cgf(tau)
+        return np.array([np.ravel(c.dK0)[-1], np.ravel(c.d2K0)[-1]])
+
+    def _check_jumps(self, taus):
+        """Warn if the score jumps around ``taus``. A range that was searched is not searched again."""
+        taus = taus[np.isfinite(taus)]
+        if taus.size == 0:
+            return
+        lo, hi = np.min(taus), np.max(taus)
+        if self.bracket is not None:
+            lo, hi = min(lo, self.bracket[0]), max(hi, self.bracket[1])
+        done = getattr(self, "_jumps_cache", None)
+        if done is None or lo < done[0] or hi > done[1]:
+            a, b = lo, hi
+            if self.bracket is None:
+                mid = float(np.median(taus))
+                h = 1e-4 * max(1.0, abs(mid))
+                with np.errstate(all="ignore"):
+                    mean = [np.ravel(self.cgf(mid + d).dK0)[-1] for d in (-h, h)]
+                    sd = np.sqrt(np.ravel(self.cgf(mid).d2K0)[-1])
+                    width = 4 * sd * 2 * h / abs(mean[1] - mean[0])
+                if not np.isfinite(width):
+                    width = max(1.0, abs(mid))
+                a, b = lo - width, hi + width
+            done = self._jumps_cache = (lo, hi, _has_jump(self._score, a, b))
+        if done[2]:
+            _warn_jumping_score(stacklevel=3)
 
     def _spa(self, c):
         if self.given is None:
@@ -345,6 +432,7 @@ class EstimatingEquationSaddlePointApprox:
         tau = np.asarray(tau, dtype=float)
         if self.delta is not None:
             raise ValueError("For a lattice, the estimator is discrete: use cdf instead of pdf")
+        self._check_jumps(tau.ravel())
         y = np.array([self._pdf_at(t, **solver_kwargs) for t in tau.ravel()]).reshape(tau.shape)
         if normalize_pdf:
             y = y / self._pdf_normalization
@@ -511,8 +599,8 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         must then be continuous in ``tau``: the differences do not see its jumps. For a score
         with jumps, such as ``sign(x - tau)`` for the median, the density is zero or wrong. There
         is a ``RuntimeWarning`` where the derivative of a component of the estimating equation is
-        exactly zero, but not if the score also moves between its jumps. Kinks, as in Huber's
-        score, are fine.
+        exactly zero, and if a jump is found within ``bracket``, or else within four standard
+        deviations of the estimate. Kinks, as in Huber's score, are fine.
     bracket : sequence of pairs, optional
         For each component of :math:`\tau`, an interval containing (almost all of) the
         distribution. Needed for the normalization and :meth:`fit_pdf`.
@@ -649,6 +737,41 @@ class MultivariateEstimatingEquationSaddlePointApprox:
         """
         if self.dpsi is None and np.any(np.all(J == 0, axis=-1)):
             _warn_flat_score(stacklevel=3)
+
+    def _check_jumps(self, tau):
+        """
+        Warn if the score jumps in a component of :math:`\\tau`, the others fixed at ``tau``: within
+        ``bracket``, or else within four standard deviations by the sandwich formula. Searched
+        once; only for a numerical derivative.
+        """
+        if self.dpsi is not None:
+            return
+        if not hasattr(self, "_jumps_cache"):
+            tau = np.array(tau, dtype=float)
+            p = len(tau)
+            self._jumps_cache = False
+            if not np.all(np.isfinite(tau)):
+                del self._jumps_cache
+                return
+            if self.bracket is not None:
+                lo, hi = np.minimum(self.bracket[:, 0], tau), np.maximum(self.bracket[:, 1], tau)
+            else:
+                with np.errstate(all="ignore"):
+                    z, J = self._psi(tau), np.sum(self._dpsi(tau), axis=0)
+                    influence = z @ np.linalg.pinv(J).T if np.all(np.isfinite(J)) else z
+                    width = 4 * np.sqrt(np.sum(influence**2, axis=0))
+                width = np.where(np.isfinite(width) & (width > 0), width, np.maximum(1, abs(tau)))
+                lo, hi = tau - width, tau + width
+            for j in range(p):
+
+                def score(t, j=j):
+                    return self._psi(np.where(np.arange(p) == j, t, tau))
+
+                if _has_jump(score, lo[j], hi[j]):
+                    self._jumps_cache = True
+                    break
+        if self._jumps_cache:
+            _warn_jumping_score(stacklevel=3)
 
     def _psi_batch(self, taus):
         """``psi`` and ``dpsi`` at each row of ``taus``, shapes ``(m, n, p)``, ``(m, n, p, p)``."""
@@ -897,6 +1020,8 @@ class MultivariateEstimatingEquationSaddlePointApprox:
             f = np.abs(np.linalg.det(J)) * np.exp(logP - exponent)
         ok = (sign > 0) & np.isfinite(f)
         self._check_jacobian(J[ok])
+        if np.any(ok):
+            self._check_jumps(np.median(taus[ok], axis=0))
         return np.where(ok, f, 0.0), exponent, s
 
     def _terms(self, tau):
@@ -941,6 +1066,7 @@ class MultivariateEstimatingEquationSaddlePointApprox:
                 logP += logP_T
             J = np.einsum("i,ijk->jk", dK(a), self._dpsi(tau))
         self._check_jacobian(J)
+        self._check_jumps(tau)
         s_S = s if self.given is None else s[1:]
         # Roundoff can make the exponent slightly negative at the observed estimate
         return max(float(exponent), 0.0), float(logP), J, -J.T @ s_S

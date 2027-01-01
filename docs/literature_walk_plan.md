@@ -114,7 +114,7 @@ Independent variables given their sum: one builder could serve four papers.
 - [ ] `diciccio-double-bootstrap`: F calibrated intervals; needs a fast inner tail
 - [ ] `booth-hall-iterated`: background for the previous one
 - [ ] `wang-general-bootstrap`: F the author's rule for the damping `b`, as an option of `truncated_cgf`
-- [ ] `easton-l-statistics`: E an L-statistic; the warning for kinks is in (item 99), one case left
+- [ ] `easton-l-statistics`: E an L-statistic; the warning for kinks is in (item 99)
 - [ ] `gatto-general-spa`: T `von_mises_cumulants` on the probit example; D cite the paper
 - [ ] `ohman-estimated-spa`: T the error rates with an estimated cgf; F `weibull` cgf
 - [ ] `feuerverger-empirical-spa`: F a warning when the empirical cgf is used outside its safe zone

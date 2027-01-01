@@ -1500,7 +1500,8 @@ number without a warning come first.
 - **Fix:** warn when the Jacobian is exactly zero, and say in the docstring that the score must be differentiable or `dpsi` given.
 - **Fixed (26.12.101):** a `RuntimeWarning` where a row of the numerical Jacobian is exactly zero, and the docstring. The
   one-dimensional `EstimatingEquationSaddlePointApprox.pdf` had the same problem and warns too; its `cdf` is fine. Not done:
-  - [ ] a score that jumps and also moves between its jumps is still wrong without a warning; only the docstrings say so
+  - [x] a score that jumps and also moves between its jumps is still wrong without a warning; only the docstrings say so.
+        **Fixed (27.1.5):** it is searched for jumps, once, by halving the cells of a grid where it changes most (`_has_jump`)
 
 ### [x] 90. `conditional_cdf(backend="Kolassa")` takes minutes in many dimensions
 
@@ -1637,7 +1638,9 @@ number without a warning come first.
   `n = 10` (`step=0.05` gives a mean of 8.27), not `n = 11`, where both steps give the same wrong answer.
 - **Fixed (26.12.101):** the docstring names trimmed means and L statistics, and a `RuntimeWarning` compares the second derivatives at
   `step` and `step / 2`. At a kink they double; for smooth statistics they moved by less than 0.1%. Not done:
-  - [ ] a kink away from the equal weights, as for `n = 11`, still gives no warning
+  - [x] a kink away from the equal weights, as for `n = 11`, still gives no warning. **Fixed (27.1.5):** the slope in the weight of
+        one observation is searched for a jump up to a change of 80%, which always passes the kink of an L statistic (`_largest_kink`).
+        A Huber estimate warns too, as its score has kinks
 - **Source:** `easton-l-statistics` in literature_skills (Easton and Ronchetti 1986).
 
 ### [x] 100. `jensen_multivariate_gamma` declares too small a domain: NaN densities
