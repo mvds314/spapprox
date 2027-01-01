@@ -1,6 +1,6 @@
 # Plan: cdfs with a nonnormal base
 
-Status: done in 27.1.3, except a `ppf(backend=...)` for a lattice. The rest of this document is the plan as it was; see "Outcome".
+Status: done in 27.1.4, except a `ppf(backend=...)` for a lattice. The rest of this document is the plan as it was; see "Outcome".
 
 **Problem.** Lugannani-Rice compares a variable with a normal one. For a very skewed variable it leaves [0, 1], and `cdf` then returns
 the Barndorff-Nielsen value (`_replace_too_small`, `spapprox/spa/base.py`), also normal based and also wrong. First passage of a random

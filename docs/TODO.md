@@ -1697,7 +1697,7 @@ number without a warning come first.
 - **What:** where Lugannani-Rice leaves [0, 1] or is far too small, `cdf` took the Barndorff-Nielsen value, also normal based. No warning.
 - **Repro:** the first passage time of a random walk with `p = 0.51`, `P(X >= 23)`: 0.00026, exact 0.100. The 99% quantile of
   `inverse_gaussian(10)`: 33.9, exact 146.6.
-- **Fixed (27.1.3):** `backend="chi2"`, `"IG"` and `"auto"` in `cdf` and `ppf`, and `"auto"` as the replacement, see
+- **Fixed (27.1.4):** `backend="chi2"`, `"IG"` and `"auto"` in `cdf` and `ppf`, and `"auto"` as the replacement, see
   `docs/nonnormal_base_plan.md`. Exact for gamma and inverse Gaussian variables. Also fixed: the lower expected shortfall at a quantile close
   to the bound of the domain, where the integral of `_mean_beyond` was too coarse. Not done:
   - [ ] the default can still be far off where Lugannani-Rice gives a possible probability, as it is then not replaced:
