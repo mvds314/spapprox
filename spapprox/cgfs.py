@@ -378,7 +378,7 @@ def truncated_gamma(a=1, lower=0, upper=np.inf, scale=1):
     >>> import spapprox as spa
     >>> cgf = spa.truncated_gamma(a=2, upper=3)
     >>> round(float(cgf.dK0), 6)
-    1.440924
+    1.440491
 
     References
     ----------
@@ -2008,6 +2008,220 @@ def laplace(loc=0, scale=1):
         loc=loc,
         scale=scale,
     )
+
+
+def hyperbolic_secant(rho=1, loc=0, scale=1):
+    r"""
+    Generalized hyperbolic secant distribution with shape ``rho``, location ``loc`` and scale
+    ``scale``. The default ``rho=1`` is the hyperbolic secant distribution, with density
+    :math:`\operatorname{sech}(x)/\pi`, as ``scipy.stats.hypsecant(loc, scale)``.
+
+    The characteristic function of the standard variable is
+    :math:`\operatorname{sech}(\pi t/2)^\rho`, so the cgf is exact and in closed form,
+
+    .. math::
+        K(t) = -\rho\log\cos(\pi t/2), \qquad -1<t<1,
+
+    so :math:`|t|<1/\text{scale}` for the scaled variable. The sum of independent variables with
+    the same scale is of the same type, and their shapes add: the sum of :math:`n` hyperbolic
+    secant variables has ``rho=n``. Where the characteristic function is written as
+    :math:`\operatorname{sech}(\theta t)^\rho`, ``scale`` is :math:`2\theta/\pi`.
+
+    Parameters
+    ----------
+    rho : float, optional
+        Shape parameter, positive. Default is 1.
+    loc : float, optional
+        Location, the mean. Default is 0.
+    scale : float, optional
+        Scale. Default is 1, i.e., variance :math:`\rho\pi^2/4`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with analytic derivatives and ``dK_inv``.
+
+    See Also
+    --------
+    loggamma : ``loggamma(1) - loggamma(1)`` is the logistic distribution.
+
+    Examples
+    --------
+    The upper tail at 6, exact :math:`2\arctan(e^{-6})/\pi` = 1.57803e-03:
+
+    >>> import spapprox as spa
+    >>> approx = spa.UnivariateSaddlePointApprox(spa.hyperbolic_secant())
+    >>> print(f"{approx.cdf(6, tail='upper'):.3e}")
+    1.609e-03
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1995) - Continuous Univariate Distributions, Volume 2,
+        Chapter 23
+    """
+    for name, value in (("rho", rho), ("scale", scale)):
+        if not (value > 0 and np.isfinite(value)):
+            raise ValueError(f"{name} should be positive and finite")
+    theta = np.pi / 2
+
+    def K(t):
+        t = np.abs(t)
+        # From the distance to the bound of the domain, where the cosine vanishes
+        far = np.log(np.sin(theta * (1 - np.maximum(t, 0.5))))
+        near = np.log1p(-(np.sin(theta * np.minimum(t, 0.5)) ** 2)) / 2
+        return -rho * np.where(t > 0.5, far, near)
+
+    def tan(t):
+        a = np.abs(t)
+        far = 1 / np.tan(theta * (1 - np.maximum(a, 0.5)))
+        return np.sign(t) * np.where(a > 0.5, far, np.tan(theta * np.minimum(a, 0.5)))
+
+    return UnivariateCumulantGeneratingFunction(
+        K=K,
+        dK=lambda t: rho * theta * tan(t),
+        dK_inv=lambda x: np.arctan(x / (rho * theta)) / theta,
+        d2K=lambda t: rho * theta**2 * (1 + tan(t) ** 2),
+        d3K=lambda t: 2 * rho * theta**3 * tan(t) * (1 + tan(t) ** 2),
+        d4K=lambda t: 2 * rho * theta**4 * (1 + tan(t) ** 2) * (1 + 3 * tan(t) ** 2),
+        domain=Domain(g=-1, l=1),
+        loc=loc,
+        scale=scale,
+    )
+
+
+def half_logistic(loc=0, scale=1):
+    r"""
+    Half logistic distribution, the distribution of :math:`|Y|` for a standard logistic variable
+    :math:`Y`, with location ``loc`` and scale ``scale``, as
+    ``scipy.stats.halflogistic(loc, scale)``.
+
+    The cgf of the standard variable is exact, with :math:`\psi` the digamma function,
+
+    .. math::
+        K(t) = \log\big(1+t\{\psi(1-t/2)-\psi((1-t)/2)\}\big), \qquad t<1,
+
+    so :math:`t<1/\text{scale}` for the scaled variable. For :math:`t<-19`, where the terms
+    cancel, Gauss-Laguerre quadrature of the density is used.
+
+    Parameters
+    ----------
+    loc : float, optional
+        Lower end of the support. Default is 0.
+    scale : float, optional
+        Scale. Default is 1, i.e., mean :math:`2\log 2` and variance
+        :math:`\pi^2/3-4\log^2 2`.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf, with derivatives up to the fourth and ``dK_inv``.
+
+    See Also
+    --------
+    half_normal, folded
+
+    Examples
+    --------
+    The upper tail of the sum of two half logistic variables at 12, exact 2.60855e-04:
+
+    >>> import spapprox as spa
+    >>> approx = spa.UnivariateSaddlePointApprox(spa.half_logistic() + spa.half_logistic())
+    >>> print(f"{approx.cdf(12, tail='upper'):.3e}")
+    2.613e-04
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1995) - Continuous Univariate Distributions, Volume 2,
+        Chapter 23
+    """
+    if not (scale > 0 and np.isfinite(scale)):
+        raise ValueError("scale should be positive and finite")
+
+    def cumulant(k):
+        def f(t):
+            t = np.asarray(t, dtype=float)
+            return _half_logistic_cumulants(1 - t.reshape(-1))[k].reshape(t.shape)
+
+        return f
+
+    return UnivariateCumulantGeneratingFunction(
+        K=cumulant(0),
+        dK=cumulant(1),
+        dK_inv=_half_logistic_dK_inv,
+        d2K=cumulant(2),
+        d3K=cumulant(3),
+        d4K=cumulant(4),
+        domain=Domain(l=1),
+        loc=loc,
+        scale=scale,
+    )
+
+
+_LAGUERRE_NODES, _LAGUERRE_WEIGHTS = np.polynomial.laguerre.laggauss(40)
+
+
+def _half_logistic_cumulants(s, s_max=20):
+    r"""
+    The standard half logistic cgf and its first four derivatives at :math:`t=1-s`, for a 1-d
+    array ``s`` of positive numbers, NaN elsewhere.
+
+    With :math:`d_j` the :math:`j`-th derivative of :math:`\psi(1-t/2)-\psi((1-t)/2)`, those of
+    the mgf are :math:`M^{(j)}=td_j+jd_{j-1}`, plus 1 for :math:`j=0`. For large :math:`s` the
+    terms cancel. Then :math:`M=\frac2s\int_0^\infty e^{-y}(1+e^{-y/s})^{-2}dy` is the integral
+    of a smooth function against :math:`e^{-y}`, and the cumulants are those of the
+    Gauss-Laguerre nodes.
+    """
+    out = np.full((5, s.size), np.nan)
+    near = (s > 0) & (s <= s_max)
+    if np.any(near):
+        u = s[near]
+        t = 1 - u
+        d = [(-0.5) ** j * (polygamma(j, (1 + u) / 2) - polygamma(j, u / 2)) for j in range(5)]
+        M = 1 + t * d[0]
+        m1, m2, m3, m4 = ((t * d[j] + j * d[j - 1]) / M for j in range(1, 5))
+        out[:, near] = [
+            np.log(M),
+            m1,
+            m2 - m1**2,
+            m3 - 3 * m1 * m2 + 2 * m1**3,
+            m4 - 4 * m1 * m3 - 3 * m2**2 + 12 * m1**2 * m2 - 6 * m1**4,
+        ]
+    far = s > s_max
+    if np.any(far):
+        u = s[far]
+        y = _LAGUERRE_NODES
+        w = _LAGUERRE_WEIGHTS / (1 + np.exp(-y / u[:, None])) ** 2
+        mass = w.sum(axis=1)
+        w = w / mass[:, None]
+        mean = w @ y
+        c2, c3, c4 = (np.sum(w * (y - mean[:, None]) ** k, axis=1) for k in (2, 3, 4))
+        out[:, far] = [
+            np.log(2 * mass / u),
+            mean / u,
+            c2 / u**2,
+            c3 / u**3,
+            (c4 - 3 * c2**2) / u**4,
+        ]
+    return out
+
+
+def _half_logistic_dK_inv(x):
+    r"""
+    The saddle point of the standard half logistic cgf, NaN for :math:`x\leq 0`, by Newton's
+    method on :math:`\log K'(1-s)=\log x` in :math:`\log s`. It starts at :math:`s=1/x`, the limit
+    at both ends; 8 steps reach machine precision.
+    """
+    x = np.asarray(x, dtype=float)
+    out = np.full(x.shape, np.nan)
+    ok = (x > 0) & np.isfinite(x)
+    target = x[ok]
+    if target.size:
+        s = 1 / target
+        for _ in range(8):
+            _, mean, var, *_ = _half_logistic_cumulants(s)
+            s = s * np.exp(np.log(mean / target) * mean / (s * var))
+        out[ok] = 1 - s
+    return out
 
 
 def asymmetric_laplace(kappa=1, loc=0, scale=1):
