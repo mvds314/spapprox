@@ -4071,6 +4071,46 @@ def _damping_bound(r3, r4, margin):
     return max(float(np.max(b)), 0.0)
 
 
+def _largest_kink(f, rows, slope, reach=0.8, cells=8, halvings=10, candidates=3):
+    """
+    The largest jump in the slope of ``f`` along one of the ``rows``, for moves of up to ``reach``
+    times the row in both directions, relative to ``slope``; 0 if there is none.
+
+    ``f`` is evaluated on a coarse grid in every direction. Where the slope changes most between two
+    cells, the cells are halved around the largest change: a jump stays as it is, and the change of
+    a smooth function halves every time. Three such places are tried.
+
+    A kink of an L statistic lies where the cumulative weight passes a fixed level. That is at most
+    half the weight of an observation away from the equal weights, so within ``reach``.
+    """
+
+    def value(row, h):
+        try:
+            with np.errstate(all="ignore"):
+                return f(h * row)
+        except (ValueError, ArithmeticError, np.linalg.LinAlgError):
+            return np.nan  # f may not exist that far
+
+    grid, width = np.linspace(-reach, reach, cells + 1, retstep=True)
+    F = np.array([[value(row, h) for h in grid] for row in rows])
+    change = np.abs(np.diff(F, 2, axis=1)) / width
+    change = np.where(np.isfinite(change), change, 0.0)
+    largest = 0.0
+    for k in np.argsort(-change, axis=None)[:candidates]:
+        i, j = np.unravel_index(k, change.shape)
+        start, h, w, y = change[i, j], grid[j : j + 3], width, F[i, j : j + 3]
+        for _ in range(halvings):
+            w /= 2
+            h = np.linspace(h[0], h[-1], 5)
+            y = np.array([y[0], value(rows[i], h[1]), y[1], value(rows[i], h[3]), y[2]])
+            c = np.abs(np.diff(y, 2)) / w
+            m = int(np.argmax(c))
+            h, y = h[m : m + 3], y[m : m + 3]
+        if 0.1 * start < c[m] < 10 * start:  # rounding errors grow
+            largest = max(largest, c[m])
+    return largest / slope
+
+
 def von_mises_cumulants(statistic, x, step=0.01):
     r"""
     Approximate first four cumulants of a statistic, from a sample, for use in
@@ -4105,9 +4145,7 @@ def von_mises_cumulants(statistic, x, step=0.01):
         variances, correlations, regression coefficients, and M-estimates with a smooth
         :math:`\psi`. Quantiles are not, nor are trimmed and Winsorized means and other L
         statistics whose weight function has jumps or kinks: they have kinks in the weights, and
-        the cumulants can be far off. There is a warning for a kink at the equal weights only,
-        e.g., a 10% trimmed mean of 10 observations. For 11 observations the kink lies a little
-        further, and the result is wrong without a warning.
+        the cumulants can be far off. There is a ``RuntimeWarning`` for a kink, see the notes.
     x : array-like
         The sample, with the observations along the first axis. Pandas objects reach
         ``statistic`` as they are, anything else as a numpy array.
@@ -4124,11 +4162,13 @@ def von_mises_cumulants(statistic, x, step=0.01):
 
     Notes
     -----
-    The statistic is evaluated about :math:`n^2+7n` times.
+    The statistic is evaluated about :math:`n^2+16n` times.
 
     There is a ``RuntimeWarning`` if the second derivatives change much when ``step`` is halved. Then
     the statistic has a kink at the equal weights, or its own numerical error is too large for this
-    ``step``.
+    ``step``. There is another if the slope of the statistic jumps anywhere while the weight of a
+    single observation changes by up to 80%. The cumulative weights of a trimmed mean or a quantile always
+    pass their kink then. A kink that only changes of several weights reach gives no warning.
 
     Examples
     --------
@@ -4195,6 +4235,16 @@ def von_mises_cumulants(statistic, x, step=0.01):
             RuntimeWarning,
             stacklevel=2,
         )
+    else:
+        kink = _largest_kink(f, e / step, n * g1_max * eps / step)
+        if kink > 1e-3:
+            warnings.warn(
+                "statistic has a kink within the range of the weights of a resample: its slope in a "
+                f"weight jumps by {kink:.2g} times the largest slope. The cumulants can be far off. "
+                "Trimmed means and quantiles are like this",
+                RuntimeWarning,
+                stacklevel=2,
+            )
     g2 = np.diag(second)
     for i in range(n):
         for j in range(i):

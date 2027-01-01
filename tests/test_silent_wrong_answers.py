@@ -120,6 +120,54 @@ def test_continuous_score_does_not_warn():
         assert flat.pdf([0.4], normalize_pdf=False) == 0
 
 
+def _skipped(u):
+    """Moves between its jumps: a mean without the observations further than 1.5 away."""
+    return u * (np.abs(u) < 1.5)
+
+
+@pytest.mark.parametrize("bracket", [None, (-2, 3)])
+@pytest.mark.parametrize("score", [_skipped, lambda u: u + 0.3 * np.sign(u)])
+def test_score_that_jumps_and_moves_warns(score, bracket):
+    approx = _multivariate(
+        lambda x, tau: score(x[:, None] - tau), bracket=None if bracket is None else [bracket]
+    )
+    with pytest.warns(RuntimeWarning, match="psi has jumps in tau"):
+        assert approx.pdf([0.4], normalize_pdf=False) > 0
+    scalar = EstimatingEquationSaddlePointApprox.from_resampling(
+        lambda x, tau: score(x - tau), SAMPLE, sp.poisson(1), given=len(SAMPLE), bracket=bracket
+    )
+    by_cgf = EstimatingEquationSaddlePointApprox(scalar.cgf, given=len(SAMPLE), bracket=bracket)
+    for approx in (scalar, by_cgf):
+        for _ in range(2):
+            with pytest.warns(RuntimeWarning, match="psi has jumps in tau"):
+                assert approx.pdf(0.4, normalize_pdf=False) > 0
+
+
+@pytest.mark.parametrize(
+    "score",
+    [
+        lambda x, tau: x - tau,
+        lambda x, tau: np.clip(x - tau, -0.2, 0.2),
+        lambda x, tau: np.tanh(50 * (x - tau)),
+        lambda x, tau: (x / tau) ** 2 - 1,
+        lambda x, tau: x - np.exp(tau),
+        lambda x, tau: (x - tau) * np.maximum(1 - (x - tau) ** 2 / 9, 0) ** 2,
+    ],
+    ids=["mean", "huber", "steep", "scale", "log", "biweight"],
+)
+def test_continuous_scores_do_not_warn(score):
+    approx = _multivariate(lambda x, tau: score(x[:, None], tau))
+    scalar = EstimatingEquationSaddlePointApprox.from_resampling(
+        score, SAMPLE, sp.poisson(1), given=len(SAMPLE)
+    )
+    by_cgf = EstimatingEquationSaddlePointApprox(scalar.cgf, given=len(SAMPLE))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="psi has jumps in tau")
+        approx.pdf([0.9], normalize_pdf=False)
+        scalar.pdf(np.array([0.8, 1.0]), normalize_pdf=False)
+        by_cgf.pdf(0.9, normalize_pdf=False)
+
+
 # --- Item 99: statistics with a kink in the weights ---
 
 
@@ -150,3 +198,40 @@ def test_von_mises_cumulants_smooth_does_not_warn(statistic, step):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             sp.von_mises_cumulants(statistic, x, step=step)
+
+
+@pytest.mark.parametrize("n", [11, 15, 35])
+@pytest.mark.parametrize("trim", [0.1, 0.25])
+def test_kink_away_from_the_equal_weights_warns(n, trim):
+    def trimmed_mean(x, w):
+        order = np.argsort(x)
+        x, w = x[order], w[order]
+        W = np.cumsum(w)
+        part = np.minimum(W, 1 - trim) - np.maximum(W - w, trim)
+        return np.clip(part, 0, None) @ x / (1 - 2 * trim)
+
+    x = np.random.default_rng(0).exponential(size=n)
+    with pytest.warns(RuntimeWarning, match="has a kink within the range"):
+        sp.von_mises_cumulants(trimmed_mean, x)
+
+
+def _variance(x, w):
+    return w @ (x - w @ x) ** 2
+
+
+@pytest.mark.parametrize(
+    "statistic",
+    [
+        lambda x, w: w @ x,
+        lambda x, w: np.log(_variance(x, w)),
+        lambda x, w: w @ (x - w @ x) ** 3 / _variance(x, w) ** 1.5,
+        lambda x, w: np.sqrt(_variance(x, w)) / (w @ x),
+    ],
+    ids=["mean", "log variance", "skewness", "coefficient of variation"],
+)
+@pytest.mark.parametrize("n", [6, 15, 35])
+def test_smooth_statistics_do_not_warn(statistic, n):
+    x = np.append(np.random.default_rng(1).exponential(size=n - 1), 12.0)  # with an outlier
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sp.von_mises_cumulants(statistic, x)
