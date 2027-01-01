@@ -541,8 +541,13 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         largest value. For a lattice (``delta``) this holds for :math:`P(X>x)` at the last
         lattice point but one as well, with either continuity correction. Between the ends the
         cdf is at least the atom at the lower end, and at most one minus that at the upper end.
-        Next to an atom of a continuous variable, e.g., a :func:`~spapprox.compound_poisson` sum,
-        the cdf can still have a hump above the atom, and decrease after it.
+        Next to an atom, e.g., that at 0 of a :func:`~spapprox.compound_poisson` sum, the capped
+        formula has a hump: it rises too fast and comes down again. Where a density reaches the
+        atom, the cdf is made increasing, as :meth:`ppf` does, so it is flat across the hump. For
+        a discrete variable, or severities with a positive minimum, the hump remains. The cdf
+        next to an atom is rough in any case: 0.88 times the exact one at worst for a Poisson sum
+        of exponentials with mean count 5. To split the atom off is more accurate, see
+        :meth:`MixtureSaddlePointApprox.from_compound`.
 
         For a very skewed variable the Lugannani-Rice approximation leaves :math:`[0,1]` around
         and above the mean: its limit at :math:`t=0` exceeds 1 for a skewness above 7.52. Far in
@@ -695,6 +700,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         kwargs = {"delta": delta, "correction": correction, "tail": tail}
         y = self._cdf_formula(x, t, backend=backend, order=order, **kwargs)
         y = self._bound_cdf(y, x, t, order=order, backend=backend, **kwargs)
+        if delta is None:
+            y = self._flatten_hump(y, x, t, tail, order, backend)
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
 
@@ -771,6 +778,80 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             return y
         return _bound_by_atoms(y, point, *self._end_atoms(), tail, delta)
 
+    def _flatten_hump(self, y, x, t, tail="lower", order=1, backend="LR"):
+        """
+        Make the cdf, or upper tail, ``y`` of :meth:`_bound_cdf` increase (decrease) in ``x`` for
+        a variable with an atom at an end of its support and a density next to it, such as a
+        compound sum, see :meth:`_density_at_atom`: ``y`` is kept between the neighbouring
+        values of :meth:`_increasing_cdf`, which the quantiles invert too. So it is flat across a
+        hump, and the same as before elsewhere. A discrete variable is left alone: its cdf can
+        have several humps, and the batched cdfs of the mixtures should agree with it.
+        """
+        if not self._density_at_atom():
+            return y
+        lo, hi = self._support_ends()
+        inside = np.isfinite(y) & np.isfinite(t) & (x > lo) & (x < hi) & ~self._at_support_end(x)
+        if not np.any(inside):
+            return y
+        ts, ys = self._increasing_cdf(tail, order, backend)[:2]
+        sign = 1 if tail == "lower" else -1
+        ys = np.concatenate([[-np.inf], ys, [np.inf]])
+        i = np.searchsorted(ts, np.where(inside, t, 0.0))
+        return np.where(inside, sign * np.clip(sign * y, ys[i], ys[i + 1]), y)
+
+    def _density_at_atom(self):
+        r"""
+        Whether an end of the support has both an atom and a density that reaches it. Then
+        :math:`d(t)=K(t)-te-\log P(X=e)` vanishes as a power of :math:`1/|t|`, and every time
+        :math:`t` doubles :math:`\log d` falls by the same amount. With a gap next to the atom,
+        as for a discrete variable, :math:`d` vanishes exponentially, and the fall doubles.
+        """
+        if not hasattr(self, "_density_at_atom_cache"):
+            lo, hi, p_lo, p_hi = self._end_atoms()
+            self._density_at_atom_cache = False
+            for end, sign, p in ((lo, -1, p_lo), (hi, 1, p_hi)):
+                if not p > 0:
+                    continue
+                d = self._log_end_bounds(end, sign) - np.log(p)
+                # Up to the rounding and the error of log(p)
+                d = d[np.logical_and.accumulate(d > 1e-7)]
+                falls = -np.diff(np.log(d[-3:]))
+                if len(falls) == 2 and falls[1] < 1.5 * falls[0]:
+                    self._density_at_atom_cache = True
+        return self._density_at_atom_cache
+
+    def _increasing_cdf(self, tail="lower", order=1, backend="LR"):
+        """
+        A table of the bounded cdf for a variable with an atom at an end of its support: the
+        saddle points ``t``, the cdf there made increasing by :meth:`_remove_humps`, and its
+        running minimum from above and maximum from below, which differ across a hump. The upper
+        tail has a minus sign, so that it increases as well.
+        """
+        if not hasattr(self, "_bounded_cdf_cache"):
+            self._bounded_cdf_cache = {}
+        key = tail, order, backend
+        if key not in self._bounded_cdf_cache:
+            p_lo, p_hi = self._end_atoms()[2:]
+            t = self._t_grid(1e6, 400)
+            y = self._bounded_cdf(t, tail, order, backend)
+            t, y = t[np.isfinite(y)], y[np.isfinite(y)]
+            bounds = (p_lo, 1 - p_hi) if tail == "lower" else (p_lo - 1, -p_hi)
+            z = np.clip(y, *bounds)
+            hump = np.minimum.accumulate(z[::-1])[::-1], np.maximum.accumulate(z)
+            self._bounded_cdf_cache[key] = t, self._remove_humps(t, y), *hump
+        return self._bounded_cdf_cache[key]
+
+    def _bounded_cdf(self, t, tail="lower", order=1, backend="LR"):
+        """
+        The cdf with the bounds of :meth:`_bound_cdf`, humps included, at the saddle points
+        ``t``. The upper tail has a minus sign, so that it increases in ``t`` too.
+        """
+        with np.errstate(all="ignore"):
+            x, t = np.asanyarray(self.cgf.dK(t)), np.asanyarray(t)
+            y = self._cdf_formula(x, t, backend=backend, order=order, tail=tail)
+            y = self._bound_cdf(y, x, t, order=order, backend=backend, tail=tail)
+        return y if tail == "lower" else -y
+
     def _support_ends(self):
         """
         :meth:`support`, but with an infinite bound where the domain of ``t`` is bounded: a
@@ -796,27 +877,36 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         r"""
         The probability :math:`P(X=e)` of the finite end :math:`e` of the support, the limit of
         :math:`e^{K(t)-te}` as :math:`t\to\pm\infty` (``sign``); 0 if :math:`K(t)-te` does not
-        converge, as for a continuous variable. It can converge slowly, e.g., as :math:`1/t` for a
-        compound Poisson sum of exponentials; then the steps shrink by a constant factor for a
-        :math:`t` that doubles, and their sum is extrapolated.
+        converge, as for a continuous variable. It can converge slowly, e.g., as :math:`|t|^{-a}`
+        for a compound Poisson sum of gamma variables with shape :math:`a`; then the steps shrink
+        by a constant factor for a :math:`t` that doubles, and their sum is extrapolated.
         """
+        logs = self._log_end_bounds(end, sign, max_iter, tol)
+        if len(logs) < 2:
+            return 0.0
+        limit, step = logs[-1], logs[-1] - logs[-2]
+        if abs(step) > tol:
+            steps = np.diff(logs[-4:])
+            with np.errstate(all="ignore"):
+                ratios = steps[1:] / steps[:-1]
+            # The steps of a density that is a power of the distance to the end do not shrink
+            if len(ratios) < 2 or not 0 < ratios[-1] < 0.9 or abs(ratios[1] - ratios[0]) > 0.01:
+                return 0.0
+            rest = step * ratios[-1] / (1 - ratios[-1])
+            if abs(rest) > 0.1:
+                return 0.0
+            limit += rest
+        return float(np.exp(min(limit, 0.0)))
+
+    def _log_end_bounds(self, end, sign, max_iter=60, tol=1e-8):
+        """:math:`K(t)-te` for :meth:`_end_atom`, at a :math:`t` that doubles every step."""
         ts = sign * 2.0 ** np.arange(max_iter) / np.sqrt(float(self.cgf.d2K0))
         # Beyond this t, rounding dominates: of t * end, and of the t * loc inside K(t)
         size = max(abs(end), abs(float(self.cgf.dK0)))
         ts = ts[np.abs(ts) * size * np.finfo(float).eps < tol / 10]
         with np.errstate(all="ignore"):
             logs = np.asarray(self.cgf.K(ts), dtype=float) - ts * end
-        logs = logs[: np.argmin(np.isfinite(logs))] if not np.all(np.isfinite(logs)) else logs
-        if len(logs) < 2:
-            return 0.0
-        limit, step = logs[-1], logs[-1] - logs[-2]
-        if abs(step) > tol:
-            before = logs[-2] - logs[-3] if len(logs) > 2 else 0.0
-            # The steps of a density that is a power of the distance to the end do not shrink
-            if abs(step) > 1e-4 or not 0 < step / before < 0.75:
-                return 0.0
-            limit += step * step / (before - step)
-        return float(np.exp(min(limit, 0.0)))
+        return logs if np.all(np.isfinite(logs)) else logs[: np.argmin(np.isfinite(logs))]
 
     def _end_atoms(self):
         """The ends of the support, see :meth:`_support_ends`, and the probabilities there."""
@@ -1134,7 +1224,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             self._ppf_backend_cache[key] = backend
         return self._ppf_backend_cache[key]
 
-    def _increase_from_mean(self, t, y):
+    def _remove_humps(self, t, y):
         """
         Make ``y``, a lower tail cdf at the increasing ``t`` (or minus the upper tail, below 0),
         increasing: going away from ``t = 0``, a value is kept until the cdf passes it. If the
@@ -1159,29 +1249,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`cdf`, for a variable with an atom at an end of its support.
 
         An end is the quantile of all levels that its atom covers, with :math:`t=\pm\infty`. In
-        between, the bounded cdf can still have a hump next to the atom, so that it passes a level
-        more than once. The crossing nearest to the mean is taken, see :meth:`_increase_from_mean`,
-        which increases in ``q``. It is found on a grid, and refined by Brent's method. The levels of a hump give a warning.
+        between, the formula with its bounds can have a hump next to the atom, so that it passes a
+        level more than once. The crossing nearest to the mean is taken, see
+        :meth:`_remove_humps`, which increases in ``q``. It is found on the grid of
+        :meth:`_increasing_cdf`, and refined by Brent's method. The levels of a hump give a warning.
         """
         lo, hi, p_lo, p_hi = self._end_atoms()
         sign = 1 if tail == "lower" else -1
-
-        def cdf(t):  # increasing in t, the upper tail with a minus sign
-            with np.errstate(all="ignore"):
-                return sign * np.asarray(self.cdf(t=t, order=order, tail=tail), dtype=float)
-
-        if not hasattr(self, "_bounded_cdf_cache"):
-            self._bounded_cdf_cache = {}
-        if (tail, order) not in self._bounded_cdf_cache:
-            t = self._t_grid(1e6, 400)
-            y = cdf(t)
-            t, y = t[np.isfinite(y)], y[np.isfinite(y)]
-            bounds = (p_lo, 1 - p_hi) if tail == "lower" else (p_lo - 1, -p_hi)
-            z = np.clip(y, *bounds)
-            hump = np.minimum.accumulate(z[::-1])[::-1], np.maximum.accumulate(z)
-            table = t, self._increase_from_mean(t, y), *hump
-            self._bounded_cdf_cache[tail, order] = table
-        ts, ys, low, high = self._bounded_cdf_cache[tail, order]
+        ts, ys, low, high = self._increasing_cdf(tail, order)
         xtol = 1e-15 / np.sqrt(float(self.cgf.d2K0))  # in the unit of t
         q = np.asarray(q, dtype=float)
         level = sign * q.ravel()
@@ -1195,13 +1270,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             t = np.interp(level, self._cdf_cache, self._ppf_t_cache)
             t = np.where(at_lo, -np.inf, np.where(at_hi, np.inf, t))
         else:
+            def f(t, level):
+                return float(self._bounded_cdf(t, tail, order)) - level
+
             # The first point of the table at or above the level
             i = np.searchsorted(ys, level)
             at_lo, at_hi = at_lo | (i == 0), ~at_lo & (at_hi | (i == len(ys)))
             t = np.where(at_lo, -np.inf, np.inf)
             for j in np.flatnonzero(~at_lo & ~at_hi):
                 a, b = ts[i[j] - 1], ts[i[j]]
-                t[j] = spo.brentq(lambda t: float(cdf(t)) - level[j], a, b, xtol=xtol, rtol=1e-13)
+                t[j] = spo.brentq(f, a, b, args=(level[j],), xtol=xtol, rtol=1e-13)
         inside = np.isfinite(t)
         x = np.where(at_lo, lo, hi)
         x[inside] = self.cgf.dK(t[inside])
@@ -2009,19 +2087,19 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         Examples
         --------
-        A call on a gamma variable, for which the exact value is 0.366579:
+        A call on a gamma variable, for which the exact value is 0.347997:
 
         >>> import spapprox as spa
         >>> approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3))
         >>> round(approx.expected_excess(4.0), 4)
-        0.3665
+        0.3478
 
         The expected number of defaults beyond the 20th among 100 loans with a default
-        probability of 15%, exact 0.108096:
+        probability of 15%, exact 0.151095:
 
         >>> approx = spa.UnivariateSaddlePointApprox(spa.binomial(100, 0.15))
         >>> round(approx.expected_excess(20, delta=1), 5)
-        0.1081
+        0.15109
 
         References
         ----------
@@ -2913,7 +2991,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if backend == "bounded":
             ok = np.isfinite(cdf)
             t = t[ok]
-            cdf = self._increase_from_mean(t, cdf[ok])
+            cdf = self._remove_humps(t, cdf[ok])
         elif backend == "BN" or np.any(np.diff(self._smooth_cdf(t)) < -1e-6):  # > rounding
             # For a very skewed variable the formula decreases, and it cannot be interpolated.
             # Where only cdf jumps down, to BN, the levels it passes twice belong to the first
