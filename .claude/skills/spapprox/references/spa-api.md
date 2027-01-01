@@ -595,7 +595,10 @@ $$f(\tau) \approx \Big|\det \textstyle\sum_i K_W'(a_i)\,\partial\psi_i/\partial\
   `P(> x)` without the cancellation of `1 - cdf`. `"laplace"` and `"integrate"` integrate a spline
   of the log density from `x` on (`_marginal_tail`), over the marginal grid continued to the right
   as far as `x` needs (`_upper_nodes`, cached). The lower tail still ends with the grid, at about
-  1e-10. Tests: `tests/test_marginal_upper_tail.py`.
+  1e-10. Tests: `tests/test_marginal_upper_tail.py`. The `ppf`s of these classes take `tail="upper"` too,
+  solved on the log scale (`_upper_quantile`), and so do `EstimatingEquationSaddlePointApprox.cdf` and,
+  for one variable of interest, `conditional_cdf` (there `P(X_i > x)`, not the orthant's `>=`). Tests:
+  `tests/test_tail_arguments.py`.
 
 **Marginals without the grid** (`docs/studentized_bootstrap_plan.md`). `_terms(tau)` splits the
 density into `|det J| exp(logP - E)`: the exponent `E >= 0` (zero at `tau_hat`), the log

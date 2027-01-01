@@ -701,7 +701,7 @@ class MixtureSaddlePointApprox:
         y = np.where(np.isnan(y), fillna, y)
         return float(y) if y.ndim == 0 else wrapper.wrap(y)
 
-    def pdf(self, x, normalize_pdf=True, fillna=np.nan, **solver_kwargs):
+    def pdf(self, x, normalize_pdf=None, fillna=np.nan, **solver_kwargs):
         r"""
         Density of the continuous part, :math:`\sum_ip_i\hat f_i(x)`; atoms are left out.
 
@@ -711,10 +711,12 @@ class MixtureSaddlePointApprox:
             Points at which to evaluate.
         normalize_pdf : bool, optional
             Normalize each component's density, see :meth:`UnivariateSaddlePointApprox.pdf`.
+            As there, the default is ``True``, but ``False`` with ``delta``, for a lattice.
         fillna : float, optional
             The value to replace NaNs with.
         **solver_kwargs
-            Passed on to the components' ``pdf``.
+            Passed on to the components' ``pdf``, e.g., ``order``, or ``delta`` for the
+            probabilities of a lattice.
         """
         wrapper = PandasWrapper(x)
         x = np.asarray(x, dtype=float)
