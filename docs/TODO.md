@@ -2533,6 +2533,34 @@ derivatives from Taylor-mode automatic differentiation of a numpy `K`.
       and `Domain` algebra, pandas round-trip
 - [x] mention the package in the README (section "Related software")
 
+## Compare with two R packages of Kolassa for two variables
+
+Checked on 2027-01-01 (version 27.1.2), by reading the R code.
+
+- [ ] Minor, only for a real case: joint quantiles, one component after the other, as `cornish2` of
+      [bivcornish](https://github.com/kolassa-dev/bivcornish) 1.2 (GPL-2, do not copy code). Given
+      `(a1, a2)`, find `x1` with `P(X1 >= x1) = a1`, then `x2` with `P(X1 >= x1, X2 >= x2) = a2`.
+      `MultivariateSaddlePointApprox.ppf` solves another problem: one `q`, along a line. Their
+      two-dimensional Cornish-Fisher expansion is not needed: take `x1 = approx[0].ppf(1 - a1)`,
+      and search for the root `x2` of `approx.cdf(x=[x1, x2], tail="upper") - a2`. For
+      `bivariate_gamma(a=[n, n, n])` and `(0.05, 0.01)`, the exact joint tail at our `x2`, which
+      should be 0.01:
+
+      | n  | `KL`    | `Kolassa`, `order=2` |
+      |----|---------|----------------------|
+      | 1  | 0.01058 | 0.01012              |
+      | 5  | 0.01014 | 0.01001              |
+      | 20 | 0.01003 | 0.01000              |
+
+- not planned: `bivtail` of the same package, an Edgeworth tail for two variables (Edgeworth
+  expansions are outside the scope of the package)
+- not planned: `twodsp` 1.2 (Kolassa and Lee, 2024; not on CRAN), a Lugannani-Rice type upper tail
+  for two variables. It is close to `backend="KL"`, but replaces the curved boundary by a secant
+  plus a curvature term, where `KL` uses the tangent at the saddlepoint. In a Python port, not
+  checked against the package, it was less accurate than `KL` at most points for
+  `bivariate_gamma(a=[n, n, n])`, and than `backend="Kolassa", order=2` at all of them. Look again
+  when the method is published
+
 ## Literature to review
 
 - Find complete version of Alya Omar's master thesis (2015)
