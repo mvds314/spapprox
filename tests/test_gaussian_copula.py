@@ -336,12 +336,14 @@ def test_batched_cdf_matches_components(kw):
 
 
 def test_mixture_cdf_at_support_bound():
-    """At the lower bound of the support the continuous cdf is 0, not the component's value
-    at a failed saddle point (it was 737)."""
+    """At the lower bound of the support the cdf is the probability of no default, not the
+    component's value at a failed saddle point (it was 737), and not 0 either."""
     mix = MSA.from_vasicek(np.arange(1.0, 6.0), np.full(5, 0.05), 0.3, nodes=8)
-    assert mix.cdf(np.array([0.0]))[0] == 0.0
+    no_default = mix.weights @ np.prod(1 - mix.conditional_pd, axis=1)
+    assert mix.cdf(np.array([0.0]))[0] == pytest.approx(no_default)
+    assert mix.cdf(np.array([-1.0]))[0] == 0.0
     assert mix.cdf(np.array([15.0]))[0] == pytest.approx(1.0)
-    assert 0 < mix.cdf(np.array([0.0]), delta=1)[0] < 1  # P(no default)
+    assert mix.cdf(np.array([0.0]), delta=1)[0] == pytest.approx(no_default)
 
 
 @pytest.mark.parametrize(

@@ -30,6 +30,7 @@ from ..cgfs import (
 from ..util import PandasWrapper
 from .base import (
     _barndorff_nielsen,
+    _bound_by_atoms,
     _chernoff_cap,
     _check_correction,
     _check_order,
@@ -585,6 +586,10 @@ class MixtureSaddlePointApprox:
             if np.any(by_x):
                 v = getattr(c, method)(x=flat[by_x], **kwargs)
                 val[by_x] = np.asarray(v, dtype=float).reshape(-1)
+            if method == "cdf":
+                # For the batched values, and at an end of the support, which can carry an atom
+                tail, delta = kwargs.get("tail", "lower"), kwargs.get("delta")
+                val = c._bound_by_atoms(val, flat, tail, delta)
             total += p * val
         return total.reshape(x.shape)
 
@@ -601,7 +606,9 @@ class MixtureSaddlePointApprox:
         :math:`t=0` included (:meth:`UnivariateSaddlePointApprox._interpolate_cdf_near_zero`
         and, for order 2, :meth:`UnivariateSaddlePointApprox._interpolate_near_zero_poly`),
         and the corrections of :func:`_order2_unreliable`, :func:`_replace_too_small` and
-        :func:`_chernoff_cap`, but for all components in one go. ``None``
+        :func:`_chernoff_cap`, but for all components in one go. The bounds by the atoms at the
+        ends of the support are left to the caller, see
+        :meth:`UnivariateSaddlePointApprox._bound_by_atoms`. ``None``
         for other options (e.g., ``backend="BN"``) or without ``_batch_derivatives``.
         ``derivatives`` replaces ``_batch_derivatives``, for other cgfs of the same structure, see
         :meth:`_batched_gordy_parts`.
@@ -1171,13 +1178,16 @@ class MixtureSaddlePointApprox:
         points = below + shift
 
         def tails(pd):  # P(L >= x) of the portfolios with default probabilities pd
-            lo = _bernoulli_portfolio_support(v, pd)[0]
+            lo, hi = (end[:, None] for end in _bernoulli_portfolio_support(v, pd))
+            # The probabilities of the smallest and of the largest loss
+            p_lo = np.where((v > 0) & (pd < 1), 1 - pd, 1.0).prod(-1)[:, None]
+            p_hi = np.where((v > 0) & (pd > 0), pd, 1.0).prod(-1)[:, None]
             with np.errstate(all="ignore"):
                 T = _bernoulli_portfolio_saddle_points(v, pd, points)
                 derivatives = functools.partial(_bernoulli_portfolio_derivatives, v, pd)
                 y = self._batched_cdf(T, derivatives=derivatives, **lattice)
             # Below the support the tail is 1; points the solver left unsolved stay NaN
-            return np.where(below[None, :] < lo[:, None], 1.0, y)
+            return _bound_by_atoms(y, below[None, :], lo, hi, p_lo, p_hi, "upper", delta)
 
         p = tails(pz)
         num = np.empty((nk, xs.size, n))

@@ -660,11 +660,18 @@ def test_univariate_lattice_cdf_first_correction():
     spa = UnivariateSaddlePointApprox(poisson(1))
     k = np.array([1, 3, 5, 7, 9])
     expected = [0.6330, 0.08045, 0.003667, 8.339e-5, 1.127e-6]
-    np.testing.assert_allclose(1 - spa.cdf(k - 1, delta=1, correction=1), expected, rtol=5e-4)
+    # The formula itself; at the end of the support, k - 1 = 0, cdf is exact instead
+    lattice = {"delta": 1, "correction": 1}
+    table = 1 - np.asarray(spa._smooth_cdf(spa.cgf.dK_inv(k.astype(float)), **lattice))
+    np.testing.assert_allclose(table, expected, rtol=5e-4)
+    np.testing.assert_allclose(1 - spa.cdf(k[1:] - 1, **lattice), expected[1:], rtol=5e-4)
+    assert np.isclose(spa.cdf(0, **lattice), np.exp(-1))
     spa5 = UnivariateSaddlePointApprox(poisson(5))
     expected = [0.006812, 0.04053, 0.1248, 0.2651, 0.4405]
+    table = spa5._smooth_cdf(spa5.cgf.dK_inv(np.arange(5) + 1.0), **lattice)
+    np.testing.assert_allclose(table, expected, rtol=5e-4)
     got = spa5.cdf(np.arange(5), delta=1, correction=1)
-    np.testing.assert_allclose(got, expected, rtol=5e-4)
+    np.testing.assert_allclose(got, [np.exp(-5), *expected[1:]], rtol=5e-4)
     # t solves the saddle point equation at x + delta, and a lattice with span 2 is the same
     np.testing.assert_allclose(
         spa5.cdf(t=spa5.cgf.dK_inv(np.arange(5) + 1.0), delta=1, correction=1), got
@@ -802,7 +809,9 @@ def test_conditional_lattice_first_correction():
     # Butler (2007) (4.15)-(4.16). For independent components it is the univariate Pr1
     indep = MultivariateSaddlePointApprox(_poisson_sum([3.0, 4.0], [[1, 0], [0, 1]]))
     n = np.arange(0, 9)
-    expected = UnivariateSaddlePointApprox(poisson(3)).cdf(n, delta=1, correction=1)
+    # The formula itself, as the univariate cdf is exact at the end of the support, n = 0
+    marginal = UnivariateSaddlePointApprox(poisson(3))
+    expected = marginal._smooth_cdf(marginal.cgf.dK_inv(n + 1.0), delta=1, correction=1)
     for i in [0, [0]]:
         got = indep.conditional_cdf(n, [4.0], i=i, delta=1.0, correction=1)
         np.testing.assert_allclose(got, expected, atol=1e-6)
@@ -1552,7 +1561,8 @@ def test_bvar_lattice_cdf_mixed():
         assert np.allclose(got, exact, rtol=rtol)
         # Independent: the product of the marginal approximations
         prod = [spa[0].cdf(a, delta=1, correction=correction) * spa[1].cdf(b) for a, b in x]
-        assert np.allclose(got, prod, rtol=1e-5)
+        # except at the end of the support, x1 = 0, where only the univariate cdf is exact
+        assert np.allclose(got[:3], prod[:3], rtol=1e-5)
         # The order of the components does not matter
         swapped = BivariateSaddlePointApprox(cgf[[1, 0]])
         assert np.allclose(swapped.cdf(x=x[:, ::-1], delta=[0, 1], backend=backend), got)

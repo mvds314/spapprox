@@ -14,6 +14,7 @@ from ..util import PandasWrapper, fib, root_with_fallback, type_wrapper
 from .base import (
     SaddlePointApprox,
     _barndorff_nielsen,
+    _bound_by_atoms,
     _chernoff_cap,
     _check_correction,
     _check_order,
@@ -537,7 +538,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`t` is capped at the Chernoff bound :math:`e^{K(t)-tx}`, which holds for every
         variable and tends to the atom. At and beyond the ends of the support, see
         :meth:`support`, the exact probability is returned, e.g., :math:`P(X>x)=0` at the
-        largest value.
+        largest value. For a lattice (``delta``) this holds for :math:`P(X>x)` at the last
+        lattice point but one as well, with either continuity correction. Between the ends the
+        cdf is at least the atom at the lower end, and at most one minus that at the upper end.
+        Next to an atom of a continuous variable, e.g., a :func:`~spapprox.compound_poisson` sum,
+        the cdf can still have a hump above the atom, and decrease after it.
 
         For a very skewed variable the Lugannani-Rice approximation leaves :math:`[0,1]` around
         and above the mean: its limit at :math:`t=0` exceeds 1 for a skewness above 7.52. Far in
@@ -732,9 +737,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         First-order values that are far too small in the tail, or outside [0, 1], are
         replaced by those of the Barndorff-Nielsen formula, see :func:`_lr_too_small`, and the
         tail in the direction of ``t`` is capped, see :func:`_chernoff_cap`. At and beyond
-        an end the probability is exact: 0, 1, or determined by the atom there.
+        an end the probability is exact: 0, 1, or determined by the atom there. For a lattice
+        it is also exact one point below the upper end. In between, the atoms bound it.
         """
-        lower_tail = tail == "lower"
 
         def formula(backend):
             return lambda: self._cdf_formula(
@@ -752,33 +757,19 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         elif backend == "LR":
             y = _replace_too_small(y, x, t, Kt, tail, formula("BN"))
         y = _chernoff_cap(y, x, t, Kt, tail, first, formula("BN"))
-
-        lo, hi = self._support_ends()
-        if np.isinf(lo) and np.isinf(hi):
-            return y
         # x is where the saddle point equation is solved; the probability is that of X <= point
         point = x if delta is None else x - _saddle_point_offset("lower", delta, correction)
+        return self._bound_by_atoms(y, point, tail, delta)
 
-        def slack(end):  # for the rounding of the ends and of x
-            if np.isinf(end):
-                return 0.0
-            return 1e-14 * abs(end) if delta is None else delta / 4
-
-        below, above = point < lo - slack(lo), point >= hi - slack(hi)
-        y = np.where(below, 0.0 if lower_tail else 1.0, y)
-        y = np.where(above, 1.0 if lower_tail else 0.0, y)
-        if delta is None:
-            at_lo = ~below & ~above & (point <= lo + slack(lo))
-            if np.any(at_lo):
-                atom = self._end_atom(lo, -1)
-                y = np.where(at_lo, atom if lower_tail else 1 - atom, y)
-        elif correction == 1:
-            # P(X > x) is that of the largest lattice point alone, where K' has no solution
-            at_hi = ~below & ~above & (point >= hi - 5 * delta / 4)
-            if np.any(at_hi):
-                atom = self._end_atom(hi, 1)
-                y = np.where(at_hi, 1 - atom if lower_tail else atom, y)
-        return y
+    def _bound_by_atoms(self, y, point, tail="lower", delta=None):
+        """
+        Correct the probability ``y`` of ``X <= point``, or of ``X > point`` for the upper tail,
+        with the atoms at the ends of the support, see :meth:`_bound_cdf`. Also for the cdfs that
+        a mixture computes for all its components at once.
+        """
+        if np.all(np.isinf(self._support_ends())):
+            return y
+        return _bound_by_atoms(y, point, *self._end_atoms(), tail, delta)
 
     def _support_ends(self):
         """
@@ -1153,9 +1144,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         n = min(np.searchsorted(t, 0.0), len(t) - 1)
         p_lo, p_hi = self._end_atoms()[2:]
         shift = 1.0 if y[-1] <= 0 else 0.0
-        if y[n] + shift < p_lo:
+        slack = 1e-12  # the cdf is bounded by the atoms, up to rounding
+        if p_lo > 0 and y[n] + shift <= p_lo + slack:
             n = len(t) - 1
-        elif y[n] + shift > 1 - p_hi:
+        elif p_hi > 0 and y[n] + shift >= 1 - p_hi - slack:
             n = 0
         y[n:] = np.maximum.accumulate(y[n:])
         y[: n + 1] = np.minimum.accumulate(y[: n + 1][::-1])[::-1]
@@ -1678,8 +1670,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         with :math:`p=P(X\geq x)` and :math:`[l,h]` the support. The first holds as
         :math:`z^+\leq e^{tz-1}/t`, the others keep the means of :math:`X` on both sides of
-        :math:`x` inside the support. For :math:`t<0` the same holds for the lower tail and
-        :math:`\mathbb{E}[(x-X)^+]`; the tail against the direction of ``t`` is :math:`\mu` minus
+        :math:`x` inside the support. The atoms at the ends bound the probability too.
+        For :math:`t<0` the same holds for the lower tail and :math:`\mathbb{E}[(x-X)^+]`; the tail against the direction of ``t`` is :math:`\mu` minus
         the other. An impossible probability of order 2 is replaced by that of order 1, one
         outside [0, 1] by the Barndorff-Nielsen one, as in :meth:`cdf`, and an impossible
         excess by the first-order one,
@@ -1716,6 +1708,13 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 bn = np.where(other, 1 - bn, bn)
                 prob = np.where(outside & np.isfinite(bn), bn, prob)
             prob = np.where(bad_prob, np.clip(np.fmin(prob, bound), 0, 1), prob)
+            if bound_prob:
+                # The atoms at the ends bound it as well, as in _bound_by_atoms
+                p_lo, p_hi = self._end_atoms()[2:]
+                floor, cap = np.where(s > 0, p_hi, p_lo), 1 - np.where(s > 0, p_lo, p_hi)
+                beyond_atom = valid & ((prob < floor) | (prob > cap))
+                prob = np.where(beyond_atom, np.clip(prob, floor, cap), prob)
+                bad_prob = bad_prob | beyond_atom
 
             # The distances of x and the mean to the end ahead of x, and to the one behind it
             ahead = np.where(s > 0, hi - x, x - lo)

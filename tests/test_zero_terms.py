@@ -82,4 +82,6 @@ def test_no_atom_is_unchanged():
 def test_unresolved_warns():
     with pytest.warns(RuntimeWarning, match="Thin the count"):
         approx = from_compound(spa.poisson(2), 1 - spa.bernoulli(0.5))
-    assert np.isclose(approx.cdf(0), np.exp(-2))
+    # P(N = 0) alone is split off as an atom, but the cdf at 0 has the atom of the rest too
+    assert np.isclose(approx.atoms[0.0], np.exp(-2))
+    assert np.isclose(approx.cdf(0), np.exp(-1))
