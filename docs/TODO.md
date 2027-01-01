@@ -1695,6 +1695,20 @@ number without a warning come first.
   bracket search run forever (`compound_poisson(20, exponential()).ppf(1e-20)`); it stops now.
 - **Source:** `gordy-creditrisk-plus` in literature_skills (Gordy 2002), which found the first fault on a CreditRisk+ portfolio.
 
+### [x] 102. Very skewed variables: the cdf that replaces Lugannani-Rice is far off
+
+- **What:** where Lugannani-Rice leaves [0, 1] or is far too small, `cdf` took the Barndorff-Nielsen value, also normal based. No warning.
+- **Repro:** the first passage time of a random walk with `p = 0.51`, `P(X >= 23)`: 0.00026, exact 0.100. The 99% quantile of
+  `inverse_gaussian(10)`: 33.9, exact 146.6.
+- **Fixed (27.1.4):** `backend="chi2"`, `"IG"` and `"auto"` in `cdf` and `ppf`, and `"auto"` as the replacement, see
+  `docs/nonnormal_base_plan.md`. Exact for gamma and inverse Gaussian variables. Also fixed: the lower expected shortfall at a quantile close
+  to the bound of the domain, where the integral of `_mean_beyond` was too coarse. Not done:
+  - [ ] the default can still be far off where Lugannani-Rice gives a possible probability, as it is then not replaced:
+    `cdf(10, tail="upper", delta=1)` of `negative_binomial(0.05, 0.05)` is 0.00054, exact 0.0264, `"auto"` 0.0264. Perhaps make
+    `"auto"` the default for a large skewness
+  - [ ] `"auto"` with `order=2`, and in `partial_expectation` other than as the replacement
+- **Source:** `wood-nonnormal-base` in literature_skills (Wood, Booth and Butler 1993).
+
 ### [ ] 92. Smaller bugs
 
 - [x] `multivariate_norm(cov=...)` (`spapprox/cgfs.py:139`) is documented for a float and a vector; both raise `LinAlgError`. A
@@ -2310,8 +2324,8 @@ in the text; Theorem 3.2 has `1 - e^{t0}`, Wang (1990) has `1 - e^{-t0}`; (44) s
 `K_t'(t0, 0) = j`; (48) should use the offset saddlepoint `(t~, u~)` in the Hessian; in (32)
 `u0^T x` should be `t0^T x`.
 
-Mentioned in the survey but not implemented, candidate applications: non-normal base
-distributions (Wood, Booth and Butler 1993), saddlepoint approximations from a truncated CGF
+Mentioned in the survey, candidate applications: non-normal base
+distributions (Wood, Booth and Butler 1993; done, item 102), and not implemented: saddlepoint approximations from a truncated CGF
 for general statistics (Easton and Ronchetti 1986; Gatto and Ronchetti 1996), empirical and
 extended empirical saddlepoint (Feuerverger 1989; Fasiolo et al. 2018), and saddlepoint
 smoothers for discrete data (Davison and Wang 2002); these are listed under "Applications"

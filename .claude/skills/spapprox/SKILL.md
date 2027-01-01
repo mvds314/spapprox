@@ -340,8 +340,9 @@ five do not import each other. A helper that two of them need goes in `base.py`.
 
 `cdf(tail="upper")` and `ppf(q, tail="upper")` give the univariate upper tail directly (no `1 - cdf`
 cancellation; `_isf_t` solves in log scale). `cdf` has two interchangeable backends selected by `backend=`: `"LR"`
-(Lugannani-Rice, the default) and `"BN"` (Barndorff-Nielsen). Both are singular
-at $t=0$ and both special-case it with a $K'''(0)$-based expression -- which is
+(Lugannani-Rice, the default) and `"BN"` (Barndorff-Nielsen), and for very skewed variables `"chi2"`, `"IG"`
+and `"auto"` (nonnormal base, needs `d4K`). All are singular
+at $t=0$ and all special-case it with a $K'''(0)$-based expression -- which is
 why `d3K0` must be obtainable for any CGF you intend to take a cdf of.
 
 `pdf(..., normalize_pdf=True)` is the default and triggers numerical integration

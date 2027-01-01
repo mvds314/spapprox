@@ -35,7 +35,8 @@ def test_ppf_increases_within_support(name, order):
     assert approx._ppf_backend(order) == "bounded"
     x = np.asarray(approx.ppf(QS, order=order))
     lo, hi = approx.support()
-    assert np.all(np.diff(x) >= 0), x
+    # Levels within a jump of the cdf have the same quantile, up to rounding
+    assert np.all(np.diff(x) >= -1e-12), x
     assert np.all((x >= lo) & (x <= hi)), x
     upper = np.asarray(approx.ppf(1 - QS, order=order, tail="upper"))
     np.testing.assert_allclose(upper, x, rtol=1e-6, atol=1e-8)
@@ -104,7 +105,10 @@ def test_ambiguous_level_warns():
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
         assert approx.ppf(0.99) == pytest.approx(1000)
-        assert 1 < approx.ppf(0.5) < 2
+        assert approx.ppf(0.25) == pytest.approx(0.77, abs=0.05)
+    # The cdf jumps within the bulk, so this warns too; the median of the sample is 1.54
+    with pytest.warns(RuntimeWarning, match="more than once"):
+        assert approx.ppf(0.5) == pytest.approx(1.54, abs=0.06)
 
 
 @pytest.mark.filterwarnings("ignore:The saddle point cdf passes the level")

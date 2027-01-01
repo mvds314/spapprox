@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import scipy.optimize as spo
 import scipy.stats as sps
-from scipy.special import gammaln
+from scipy.special import erfcx, gammainc, gammaincc, gammaln
 
 from ..cgfs import MultivariateCumulantGeneratingFunction, UnivariateCumulantGeneratingFunction
 from ..util import PandasWrapper, type_wrapper
@@ -313,6 +313,106 @@ def _barndorff_nielsen(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
         return sps.norm.cdf(sign * (w + np.log(u / w) / w))
 
 
+def _chi2_base_point(w, k):
+    r"""
+    :math:`v` and :math:`v-1` for the point :math:`kv` of a gamma variable with shape ``k`` and scale 1 that has
+    the signed root ``w``: the solution of :math:`v-1-\log v=w^2/(2k)` on the side of the sign of
+    ``w``. By Newton's method, on :math:`e=v-1` to the right, and on :math:`z=-\log v` to the left.
+    """
+    m = w**2 / (2 * k)
+    r = np.sqrt(2 * m)
+    # Both equations are convex, so Newton's method converges from a point beyond the root
+    e, z = r + m, np.minimum(r + m, 1 + m)
+    for _ in range(50):
+        de = (e - np.log1p(e) - m) * (1 + e) / e
+        dz = (np.expm1(-z) + z - m) / -np.expm1(-z)
+        e, z = e - np.where(e > 0, de, 0), z - np.where(z > 0, dz, 0)
+        if not np.any((np.abs(de) > 1e-15 * e) | (np.abs(dz) > 1e-15 * z)):
+            break
+    e = np.where(w < 0, np.expm1(-z), np.where(w > 0, e, 0.0))
+    return np.where(w < 0, np.exp(-z), 1 + e), e
+
+
+def _nonnormal_base(w, du, rho3, rho4, base="auto", tail="lower", fallback=None):
+    r"""
+    The cdf of Wood, Booth and Butler (1993), or its upper tail, with a chi-square or inverse
+    Gaussian base instead of the normal one of Lugannani and Rice, see
+    :meth:`UnivariateSaddlePointApprox.cdf`. Elementwise.
+
+    Parameters
+    ----------
+    w : numpy.ndarray
+        The signed root.
+    du : numpy.ndarray
+        :math:`1/w-1/u`; at :math:`w=0` its limit.
+    rho3, rho4 : numpy.ndarray
+        The standardized third and fourth cumulants at the saddle point; ``rho4`` is for
+        ``"auto"`` only. Without it, e.g., where it overflows, the base is ``"chi2"``.
+    base : str
+        ``"chi2"``, ``"IG"`` or ``"auto"``, the mixture of the two with weight
+        :math:`6\rho_4/\rho_3^2-9` on the second, clipped to :math:`[0,1]`. If that ratio is below
+        1.45 the result goes over to ``fallback``, which it is below 1.35. These numbers are
+        empirical: they are from compound Poisson sums and samples with an outlier.
+    tail : str
+        ``"lower"`` or ``"upper"``.
+    fallback : numpy.ndarray
+        The values where neither base gives a probability.
+
+    Notes
+    -----
+    A chi-square base with the tilted skewness :math:`\rho_3` is a gamma variable with shape
+    :math:`k=4/\rho_3^2`. With :math:`kv` its point with the same signed root, its density times the
+    standard deviation of the tilted variable is :math:`A\phi(w)`, with
+    :math:`A=\sqrt{2\pi}k^{k-1/2}e^{-k}/\Gamma(k)`, and
+    :math:`P(X>x)\approx Q(k,kv)+A\phi(w)\{1/u-1/(\sqrt k(v-1))\}`. At :math:`w=0` the two
+    fractions differ by :math:`\rho_3/6`, as :math:`1/u` and :math:`1/w` do, which ``du`` contains.
+
+    The inverse Gaussian base has a closed form, derived from (7) and (20) of the paper: it adds
+    :math:`\phi(w)\{1/B-M(B)\}` to the upper tail of Lugannani and Rice, with
+    :math:`B=w+6/\rho_3` and :math:`M` the ratio of Mills. It exists for :math:`w\rho_3>-3`.
+    For a negative :math:`\rho_3` the bases are reflected.
+    """
+    w, du, rho3, rho4, fallback = np.broadcast_arrays(w, du, rho3, rho4, fallback)
+    sign = 1 if tail == "lower" else -1
+    with np.errstate(all="ignore"):
+        phi = sps.norm.pdf(w)
+        lr = sps.norm.cdf(sign * w) + sign * phi * du
+        s = np.where(rho3 < 0, -1.0, 1.0)
+        # Where the skewness vanishes, both bases are normal
+        skewed = np.abs(rho3) > 3e-4
+        B = np.abs(w + 6 / rho3)
+        ig = lr - sign * s * phi * (1 / B - np.sqrt(np.pi / 2) * erfcx(B / np.sqrt(2)))
+        ig = np.where(skewed, np.where(w * rho3 > -3, ig, np.nan), lr)
+        if base != "IG":
+            k = np.where(skewed, 4 / rho3**2, 1.0)
+            v, e = _chi2_base_point(s * w, k)
+            log_a = np.log(2 * np.pi) / 2 + (k - 0.5) * np.log(k) - k - gammaln(k)
+            # 1 / w - 1 / (sqrt(k) (v - 1)), for the base after reflection
+            diff = np.where(w == 0, s * 1 / (3 * np.sqrt(k)), 1 / w - s / (np.sqrt(k) * e))
+            upper = (sign < 0) == (s > 0)
+            gamma_tail = np.where(upper, gammaincc(k, k * v), gammainc(k, k * v))
+            chi2 = gamma_tail + sign * np.exp(log_a) * phi * (du - diff)
+            chi2 = np.where(skewed, chi2, lr)
+        if base == "IG":
+            y = ig
+        elif base == "chi2":
+            y = chi2
+        else:
+            ratio = rho4 / rho3**2
+            weight = np.clip(6 * ratio - 9, 0, 1)
+            weight = np.where(np.isfinite(weight), weight, 0.0)
+            ok_ig, ok_chi2 = ((v >= 0) & (v <= 1) for v in (ig, chi2))
+            weight = np.where(ok_ig & ok_chi2, weight, np.where(ok_ig, 1.0, 0.0))
+            y = np.where(weight == 0, chi2, (1 - weight) * chi2 + weight * ig)
+            y = np.where(weight == 1, ig, y)
+            # Towards a variable with two values, for which the ratio is 1, neither base fits
+            fits = np.clip(10 * (ratio - 1.35), 0, 1)
+            fits = np.where(np.isfinite(fits), fits, 1.0)
+            mixed = (1 - fits) * fallback + fits * y
+            y = np.where(skewed & (fits < 1), np.where(fits == 0, fallback, mixed), y)
+        return np.where((y >= 0) & (y <= 1), y, fallback)
+
+
 def _order2_unreliable(y, first, x, t, Kt, kappa, max_ratio=0.5):
     r"""
     Where the second-order cdf ``y``, or its upper tail, is not to be trusted, and the
@@ -369,15 +469,20 @@ def _lr_too_small(y, x, t, Kt, tail="lower", bn=None, max_ratio=0.7, min_w=1.0):
         return too_small | (y < 0) | (y > 1)
 
 
-def _replace_too_small(y, x, t, Kt, tail, fallback):
+def _replace_too_small(y, x, t, Kt, tail, barndorff_nielsen, replacement):
     """
-    The first-order Lugannani-Rice values ``y``, replaced by the Barndorff-Nielsen ones, which the
-    callable ``fallback`` returns, where :func:`_lr_too_small`.
+    The first-order Lugannani-Rice values ``y``, replaced by the ones with a nonnormal base, see
+    :func:`_nonnormal_base`, where :func:`_lr_too_small`. The callables ``barndorff_nielsen`` and
+    ``replacement`` return the values to compare with and the new ones.
     """
     if not np.any(_lr_too_small(y, x, t, Kt, tail)):
         return y
-    bn = fallback()
-    return np.where(np.isfinite(bn) & _lr_too_small(y, x, t, Kt, tail, bn), bn, y)
+    bn = barndorff_nielsen()
+    bad = np.isfinite(bn) & _lr_too_small(y, x, t, Kt, tail, bn)
+    if not np.any(bad):
+        return y
+    new = replacement()
+    return np.where(bad, np.where(np.isfinite(new), new, bn), y)
 
 
 def _bound_by_atoms(y, point, lo, hi, p_lo, p_hi, tail="lower", delta=None):
@@ -425,8 +530,8 @@ def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     The bound says nothing about the other tail, and nothing at :math:`t=0`, but the
     Lugannani-Rice formula leaves :math:`[0,1]` there too if the variable is very skewed: at
     the mean it is :math:`1/2+\rho_3/(6\sqrt{2\pi})`. ``fallback`` is a callable that returns
-    the Barndorff-Nielsen values, which are probabilities by construction. They replace ``y``
-    where it is outside :math:`[0,1]`, before the cap. Elementwise, as :func:`_lugannani_rice`.
+    the values with a nonnormal base, see :func:`_nonnormal_base`, which are probabilities. They
+    replace ``y`` where it is outside :math:`[0,1]`, before the cap. Elementwise, as :func:`_lugannani_rice`.
     """
     with np.errstate(all="ignore"):
         bound = np.exp(Kt - t * x)
@@ -440,8 +545,8 @@ def _chernoff_cap(y, x, t, Kt, tail="lower", first=None, fallback=None):
     if fallback is not None:
         bad = (y < 0) | (y > 1)
         if np.any(bad):
-            bn = fallback()
-            y = np.where(bad & np.isfinite(bn), bn, y)
+            new = fallback()
+            y = np.where(bad & np.isfinite(new), new, y)
     y = np.where(same & (y > bound), bound, y)
     y = np.where(other & (y < 1 - bound), 1 - bound, y)
     return np.clip(y, 0, 1)

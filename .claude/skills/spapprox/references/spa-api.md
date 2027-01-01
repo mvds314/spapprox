@@ -91,7 +91,12 @@ $$F(x) \approx \Phi(w) + \phi(w)\left(\frac{1}{w} - \frac{1}{u}\right)$$
 
 $$F(x) \approx \Phi\!\left(w + \frac{\log(u/w)}{w}\right)$$
 
-Both expressions are singular at $t = 0$ (where $w = u = 0$) but the singularity
+**`"chi2"`, `"IG"`, `"auto"` -- nonnormal base, Wood, Booth and Butler (1993)** (`_nonnormal_base` in `spa/base.py`,
+`_spapprox_cdf_base`): the normal is replaced by a chi-square or inverse Gaussian variable with the same exponent and tilted
+skewness. Exact for a gamma and an inverse Gaussian variable. `"auto"` weighs them by $6\rho_4/\rho_3^2-9$, clipped to
+[0, 1]; BN where neither exists, and for $\rho_4/\rho_3^2<1.35$, blended in up to 1.45, where neither fits (a sample with an outlier has 1). `docs/nonnormal_base_plan.md`, `tests/test_nonnormal_base.py`.
+
+The first two expressions are singular at $t = 0$ (where $w = u = 0$) but the singularity
 is removable, and both are patched with the same limit:
 
 $$F(x) \approx \frac{1}{2} + \frac{K'''(0)}{6\sqrt{2\pi}\,K''(0)^{3/2}}$$
@@ -114,11 +119,11 @@ diverge, so the tail in the direction of $t$ is capped at the Chernoff bound $e^
 (order 2 first falls back to order 1 where it is outside [0, 1] or above the bound, and where
 its extra term is not small: `_order2_unreliable`, also in `partial_expectation` and the
 mixtures' `_batched_cdf`). LR values
-that give the tail in the direction of $t$ less than 0.7 times the BN one, for $|w|>1$, are first replaced by BN (`_lr_too_small`,
+that give the tail in the direction of $t$ less than 0.7 times the BN one, for $|w|>1$, are first replaced by `"auto"` (`_lr_too_small`,
 `_replace_too_small`). So are values outside [0, 1], which LR gives around and above the
 mean of a very skewed variable ($|\rho_3|>7.52$ at the mean itself), and the far tail of e.g. an
 inverse Gaussian, where LR has relative error $-u/w^3\to-1/(2\varphi)$, $\varphi$ = shape/mean. The cdf
-jumps down there by up to ~0.1. `ppf` re-solves the affected levels with BN
+jumps down there by up to ~0.1. `ppf` re-solves the affected levels with `"auto"`
 (`_correct_quantile_t`, order 1 only), and `expected_shortfall` uses `_mean_beyond` for them. At and beyond a
 finite end the value is exact: 0, 1, or the atom (`_end_atom`); for a lattice also `P(X > x)` one point
 below the upper end. In between, the atoms are a floor and a cap (`_bound_by_atoms`, also applied by
@@ -127,7 +132,7 @@ below the upper end. In between, the atoms are a floor and a cap (`_bound_by_ato
 unbounded on that side: a finite limit of $K'$ at a finite bound (a cgf that is not steep) is no
 support end. Searches over $t$ (`ppf`, `infer_t_range`) must use `_smooth_cdf`, without these
 bounds, not `cdf(t=...)`, which jumps at the ends. The exceptions are
-`_tail_t_bn` and `_bounded_quantile`, for very skewed variables and atoms, see `ppf`.
+`_tail_t_of_backend` and `_bounded_quantile`, for very skewed variables and atoms, see `ppf`.
 
 **Lattice (`delta=span`):** `cdf(x, delta=...)` and `pdf(x, delta=...)` handle a discrete
 variable; `x` must lie on the lattice. The cdf is the second continuity correction of Daniels
@@ -207,8 +212,8 @@ solves the formula for the probability, not the bound.
 **Very skewed variables:** `_ppf_backend(order, delta, correction)` (cached) checks with
 `_cdf_failure` whether the raw formula is increasing within [0, 1] on a grid of `t`. If LR fails and
 BN does not (`inverse_gaussian(3)`, `gamma(0.08)` and beyond), `_ppf_t` and `_isf_t` solve the
-bounded BN cdf by `_tail_t_bn`, with a `RuntimeWarning` that the quantile is rough, `fit_ppf`
-tabulates BN, and `expected_shortfall` (Martin and BW) is `_mean_beyond`, the average of the quantiles
+bounded `"auto"` cdf by `_tail_t_of_backend` (`"BN"` if `"auto"` is not increasing), with a `RuntimeWarning` that the quantile can be rough, `fit_ppf`
+tabulates it, and `expected_shortfall` (Martin and BW) is `_mean_beyond`, the average of the quantiles
 beyond `q`, as the partial expectation there gives negative values. 
 **Atoms at an end of the support:** there both formulas turn around, and `_ppf_backend` is
 `"bounded"` (only without `delta`). `_bounded_quantile` returns `(x, t)`: the end itself, with
