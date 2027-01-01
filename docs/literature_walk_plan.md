@@ -43,7 +43,7 @@ One missing piece, `E[(X - K)^+]`, came back in most of these. It is `expected_e
 - [ ] **`huang-spa-expectations`**: F `E[(X - K)^+]`, also for a lattice: done, `expected_excess`, with a CDO test; P the CDO table
 - [ ] **`rogers-option-prices`**: F an exponential tilt of a cgf (`K(t + s) - K(s)`, with its domain); P option prices as two tails
 - [ ] `glasserman-affine-jumps`: E a Heston price from a cgf known only through ODEs; follows from the tilt
-- [ ] **`wood-nonnormal-base`**: F a chi-square or inverse Gaussian base in the cdf. For the paper's second example spapprox gives 0.00026 where 0.100 is right
+- [x] **`wood-nonnormal-base`**: F a chi-square or inverse Gaussian base in the cdf: done, `backend="auto"`, TODO item 102. Conditional cdfs with a base: not done
 - [ ] `zhang-tail-expectations`: F the same bases for `E[(X - K)^+]`; only after the previous visit
 - [ ] `broda-expected-shortfall`: F `expected_shortfall` for `MarginalSaddlePointApprox` (heavy tails, Student's t); P
 - [ ] `aitsahalia-hawkes-risk`: E short-horizon jump risk with the atom at zero split off

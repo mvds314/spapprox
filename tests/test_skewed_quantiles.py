@@ -22,9 +22,9 @@ SKEWED = [
 
 @pytest.mark.parametrize("cgf", SKEWED)
 @pytest.mark.parametrize("order", [1, 2])
-def test_ppf_inverts_barndorff_nielsen(cgf, order):
+def test_ppf_inverts_nonnormal_base(cgf, order):
     approx = spa.UnivariateSaddlePointApprox(cgf())
-    if approx._ppf_backend(order) != "BN":
+    if approx._ppf_backend(order) != "auto":
         pytest.skip("the second-order formula is increasing here")
     with pytest.warns(RuntimeWarning, match=ROUGH):
         x = approx.ppf(QS, order=order)
@@ -33,7 +33,7 @@ def test_ppf_inverts_barndorff_nielsen(cgf, order):
     end = next(e for e in approx.support() if np.isfinite(e))
     inside = np.abs(x - end) > 1e-6
     assert np.sum(inside) >= 2
-    np.testing.assert_allclose(approx.cdf(x=x[inside], backend="BN"), QS[inside], atol=1e-6)
+    np.testing.assert_allclose(approx.cdf(x=x[inside], backend="auto"), QS[inside], atol=1e-6)
     with pytest.warns(RuntimeWarning, match=ROUGH):
         upper = approx.ppf(1 - QS, tail="upper", order=order)
     np.testing.assert_allclose(upper, x, rtol=1e-6)
@@ -42,11 +42,11 @@ def test_ppf_inverts_barndorff_nielsen(cgf, order):
 
 
 def test_ppf_inverse_gaussian():
-    """The Lugannani-Rice formula gave 4.97, below the mean of 10."""
+    """Lugannani-Rice gave 4.97, below the mean of 10, and Barndorff-Nielsen 33.9."""
     approx = spa.UnivariateSaddlePointApprox(spa.inverse_gaussian(10))
     with pytest.warns(RuntimeWarning, match=ROUGH):
         x = approx.ppf(0.99)
-    assert x == pytest.approx(33.95, abs=0.01)  # exact 146.6
+    assert x == pytest.approx(sps.invgauss(10).ppf(0.99), rel=1e-6)
     approx.fit_ppf()
     with pytest.warns(RuntimeWarning, match=ROUGH):
         assert approx.ppf(0.99) == pytest.approx(x, rel=0.01)
@@ -61,7 +61,7 @@ def test_expected_shortfall_averages_quantiles(cgf):
     t = np.concatenate([-np.geomspace(1e60, 1e-9, 60001), grid * ub, ub * (1 - grid)])
     t = np.unique(t)
     x = np.asarray(approx.cgf.dK(t))
-    sf = np.asarray(approx.cdf(t=t, backend="BN", tail="upper"))
+    sf = np.asarray(approx.cdf(t=t, backend="auto", tail="upper"))
     qs = np.array([0.05, 0.9, 0.99])
     with pytest.warns(RuntimeWarning, match=ROUGH):
         var = np.asarray(approx.ppf(qs))
@@ -117,10 +117,10 @@ def test_lattice_ppf_very_skewed():
     ],
 )
 @pytest.mark.parametrize("order", [1, 2])
-def test_barndorff_nielsen_not_used(cgf, kwargs, order):
+def test_nonnormal_base_not_used(cgf, kwargs, order):
     """Also near an atom at an end of the support, where both formulas turn around."""
     approx = spa.UnivariateSaddlePointApprox(cgf())
-    assert approx._ppf_backend(order, **kwargs) != "BN"
+    assert approx._ppf_backend(order, **kwargs) not in ("BN", "auto")
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=f".*{ROUGH}")
         warnings.filterwarnings("ignore", message=".*more than once")

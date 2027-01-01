@@ -2618,4 +2618,4 @@ def test_fit_ppf_very_skewed():
     assert np.all(np.diff(approx._cdf_cache) >= 0)
     x = approx.ppf(np.array([0.1, 0.5, 0.9, 0.99]))
     assert np.all(np.diff(x) > 0)
-    np.testing.assert_allclose(approx.cdf(x=x, backend="BN"), [0.1, 0.5, 0.9, 0.99], atol=1e-2)
+    np.testing.assert_allclose(sps.invgauss(10).cdf(x), [0.1, 0.5, 0.9, 0.99], atol=1e-2)
