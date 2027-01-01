@@ -1712,7 +1712,12 @@ number without a warning come first.
       **Fixed (26.12.121):** the atoms at the ends are a floor and a cap, also in `partial_expectation` and for the components of a
       mixture. `MixtureSaddlePointApprox.cdf` at the lower end of a component ignored its atom: 0 at 0 for a Vasicek portfolio, exact
       0.990. Not done:
-  - [ ] the cdf still has a hump next to the atom: in the example 0.00775 at 0.001 (exact 0.00677), then 0.00674 at 0.01
+  - [x] the cdf still has a hump next to the atom: in the example 0.00775 at 0.001 (exact 0.00677), then 0.00674 at 0.01
+    **Fixed (27.1.2):** `cdf` is kept within the increasing table that `ppf` inverts, so it is flat across the hump: 0.00674 at 0.001.
+    `_end_atom` also missed the atom of sums whose severity has a shape of about 0.4 or less, as its limit converges too slowly:
+    `cdf(0)` of `compound_poisson(1, gamma(0.3))` was 0, exact 0.368. Tests in `tests/test_atom_hump.py`. Not done:
+    - [ ] the hump is still there in `partial_expectation`, for discrete variables without `delta`, and for severities with a
+          positive minimum, where no density reaches the atom (`_density_at_atom`)
 - [x] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
       zero leaves part of the atom in the smooth component. `poisson(2)` with `binomial(1, 0.5)` severities: `cdf(0)` is 0.135,
       exact 0.368. The multivariate version says that severities should have no atom at zero; this docstring does not. Either
