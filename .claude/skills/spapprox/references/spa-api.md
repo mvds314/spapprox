@@ -801,11 +801,13 @@ is meant for further algebra (sums, means, compound sums).
   NaN parts of components with negligible tail mass are dropped. Vasicek Table 5.1, 99% VaR:
   VaR 1%, ES 0.01% (lattice). `docs/mixture_contributions_plan.md`,
   `tests/test_mixture_contributions.py`, `examples/example_credit_portfolio_es.py`.
-- `from_gaussian_copula(exposures, pd, loadings, factor_corr=None, nodes=None, prune=1e-14)`:
+- `from_gaussian_copula(exposures, pd, loadings, factor_corr=None, nodes=None, prune=1e-14, split=None)`:
   Kwok and Zheng 5.1.2. `p_i(x) = Phi((Phi^-1(p_i) + w_i x) / gamma_i)`, `gamma_i^2 = 1 - w_i
   Omega w_i`; tensor Gauss-Hermite (64/24/12 per factor for M = 1/2/3) through the Cholesky
   factor of `Omega`, or `nodes=(points, weights)`; components `bernoulli_portfolio(v, p(x_k))`.
-  Sets `tilted_mean`, `factor_nodes`, `conditional_pd`. `from_vasicek(exposures, pd, rho)`:
+  `split="auto"` (or indices) also mixes over the defaults of a few exposures far above the rest
+  (`_dominant_exposures`, `_split_obligors`: their pd becomes 0 or 1 in each component); without it
+  such a portfolio warns. Sets `tilted_mean`, `factor_nodes`, `conditional_pd`, `split_obligors`. `from_vasicek(exposures, pd, rho)`:
   loadings `sqrt(rho)`. `_mix` (pdf, cdf, partial_expectation) solves the components through
   `_component_saddle_points` and passes `t` (lattice cdf at `x + delta` or `x + delta / 2`).
   Sets `_batch_saddle_points` (`cgfs._bernoulli_portfolio_saddle_points`: one vectorized

@@ -1297,7 +1297,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             warnings.warn(
                 "The saddle point cdf passes the level of the quantile more than once, next to an "
                 "atom at an end of the support or between two peaks of the density. The quantile "
-                "is one of the crossings, and is only a rough approximation",
+                "is one of the crossings, and can be far off: the cdf itself is wrong there. If a "
+                "few large terms of a sum cause this, condition on them, e.g., with split='auto' in "
+                "MixtureSaddlePointApprox.from_gaussian_copula for a loan portfolio",
                 RuntimeWarning,
                 stacklevel=4,
             )

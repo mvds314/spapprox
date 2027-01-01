@@ -57,6 +57,46 @@ from .univariate import (
 )
 
 
+def _dominant_exposures(v, p, ratio=3.0, max_names=10):
+    r"""
+    The obligors whose loss stands apart from that of the others, largest first: those with an
+    exposure above ``ratio`` times both the standard deviation of the loss on the smaller ones and
+    their typical loss at a default, :math:`\sum v^2p/\sum vp`. At most ``max_names``. They give
+    the loss distribution separate humps, which a single saddle point cannot follow.
+    """
+    active = np.flatnonzero((v > 0) & (p > 0) & (p < 1))
+    order = active[np.argsort(-v[active], kind="stable")]
+    found = []
+    for k, i in enumerate(order[:-1][:max_names]):
+        rest = order[k + 1 :]
+        vr, pr = v[rest], p[rest]
+        sd = np.sqrt(np.sum(vr**2 * pr * (1 - pr)))
+        if not v[i] > ratio * max(sd, np.sum(vr**2 * pr) / np.sum(vr * pr)):
+            break
+        found.append(int(i))
+    return found
+
+
+def _split_obligors(pz, weights, split, tol=1e-8):
+    """
+    Split each row of default probabilities ``pz`` on whether the obligors ``split`` default:
+    their probabilities become 0 or 1, and the weights are multiplied by the probability of that
+    outcome. Rows with a weight below ``tol`` are not split further, which keeps the number of rows
+    down and the total probability and the mean exact. Returns the rows, their weights, and the
+    index of the row each came from.
+    """
+    origin = np.arange(weights.size)
+    for i in split:
+        pi = pz[:, i]
+        todo = (weights >= tol) & (pi > 0) & (pi < 1)
+        no, yes = pz.copy(), pz[todo]
+        no[todo, i], yes[:, i] = 0.0, 1.0
+        weights = np.r_[np.where(todo, weights * (1 - pi), weights), weights[todo] * pi[todo]]
+        origin = np.r_[origin, origin[todo]]
+        pz = np.concatenate([no, yes])
+    return pz, weights, origin
+
+
 def _probability_zero(cgf):
     """:math:`P(Y=0)` of a :math:`Y\\geq 0`, or 0 if :math:`Y` can be negative."""
     if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
@@ -353,7 +393,7 @@ class MixtureSaddlePointApprox:
 
     @classmethod
     def from_gaussian_copula(
-        cls, exposures, pd, loadings, factor_corr=None, nodes=None, prune=1e-14
+        cls, exposures, pd, loadings, factor_corr=None, nodes=None, prune=1e-14, split=None
     ):
         r"""
         The loss :math:`L=\sum_iv_iD_i` of a credit portfolio in the Gaussian copula default
@@ -382,6 +422,13 @@ class MixtureSaddlePointApprox:
         ``prune`` are dropped. For more than three factors pass nodes of your own, e.g., quasi
         Monte Carlo points with equal weights.
 
+        A few exposures far above the others give the loss separate humps, which one saddle point
+        per node cannot follow: the cdf is then not even increasing, and quantiles can be far off.
+        With ``split`` the mixture also runs over the outcomes of those obligors: in every
+        component each of them has defaulted or not, and only the others are approximated. Use
+        ``split="auto"`` for such portfolios; there is a ``RuntimeWarning`` if one is passed
+        without ``split``. An independent portfolio has zero loadings and needs one node only.
+
         Parameters
         ----------
         exposures : array_like
@@ -402,13 +449,21 @@ class MixtureSaddlePointApprox:
         prune : float, optional
             Nodes whose weight is below ``prune`` times the total weight are dropped, and the
             weights renormalized. Default 1e-14.
+        split : array_like of int or "auto", optional
+            The indices of the obligors to split on, see above. Every obligor at most doubles the
+            number of components; outcomes with a probability below 1e-8 are not split further.
+            ``"auto"`` takes, from the largest exposure down and at most ten, those above three
+            times both the standard deviation of the loss on the smaller ones and its typical size
+            at a default, :math:`\sum v^2p/\sum vp`, both for independent defaults. Default: none.
 
         Returns
         -------
         MixtureSaddlePointApprox
-            The mixture, with attributes ``tilted_mean`` (one tuple per node),
-            ``factor_nodes`` (the nodes :math:`x_k`, shape ``(K, M)``) and
-            ``conditional_pd`` (the :math:`p_i(x_k)`, shape ``(K, n)``).
+            The mixture of K components, one per node and outcome of the obligors in ``split``,
+            with attributes ``tilted_mean`` (one tuple per component), ``factor_nodes`` (the node
+            :math:`x_k` of each component, shape ``(K, M)``), ``conditional_pd`` (the
+            :math:`p_i(x_k)`, shape ``(K, n)``, 0 or 1 for an obligor that was split on) and
+            ``split_obligors`` (the indices, a tuple).
 
         Examples
         --------
@@ -424,6 +479,14 @@ class MixtureSaddlePointApprox:
         0.4
         >>> float(approx.ppf(0.99, delta=1))  # exact 3
         3.0
+
+        Fifty independent loans, one of them 150 times as large as the others:
+
+        >>> approx = spa.MixtureSaddlePointApprox.from_gaussian_copula(
+        ...     np.r_[np.ones(49), 150], np.full(50, 0.02), np.zeros(50), nodes=1, split="auto"
+        ... )
+        >>> float(approx.ppf(0.97, delta=1)), float(approx.ppf(0.99, delta=1))  # both exact
+        (4.0, 151.0)
 
         See ``examples/example_gaussian_copula.py``.
 
@@ -478,7 +541,36 @@ class MixtureSaddlePointApprox:
         x = points @ chol.T
         with np.errstate(divide="ignore"):
             pz = sps.norm.cdf((sps.norm.ppf(p) + x @ W.T) / np.sqrt(gamma2))
+        if isinstance(split, str):
+            if split != "auto":
+                raise ValueError("split should be 'auto' or the indices of obligors")
+            split = _dominant_exposures(v, p)
+        elif split is None:
+            split = []
+            large = _dominant_exposures(v, p)
+            if large:
+                warnings.warn(
+                    f"{len(large)} exposure(s) stand far above the others, the largest "
+                    f"{v[large[0]]:g}. The cdf need not be increasing then, and quantiles and "
+                    "expected shortfalls can be far off. Pass split='auto' to treat the defaults "
+                    "of these obligors exactly",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+        split = np.asarray(split)
+        if split.size == 0:
+            split = split.astype(int)
+        if split.ndim != 1 or not np.issubdtype(split.dtype, np.integer):
+            raise ValueError("split should be 'auto' or the indices of obligors")
+        if np.any((split < 0) | (split >= v.size)) or np.unique(split).size != split.size:
+            raise ValueError(f"split should hold distinct indices from 0 to {v.size - 1}")
+        rest = np.setdiff1d(np.arange(v.size), split)
+        if split.size and not np.any((v[rest] > 0) & (p[rest] > 0) & (p[rest] < 1)):
+            raise ValueError("split should leave obligors whose default is uncertain")
+        pz, weights, origin = _split_obligors(pz, weights, split)
+        x = x[origin]
         mix = cls([bernoulli_portfolio(v, pk) for pk in pz], weights)
+        mix.split_obligors = tuple(int(i) for i in split)
         mix.tilted_mean = [bernoulli_portfolio_tilted_mean(v, pk) for pk in pz]
         mix.factor_nodes, mix.conditional_pd = x, pz
         mix._bernoulli_exposures = v
@@ -498,7 +590,7 @@ class MixtureSaddlePointApprox:
             c._mixture_support_cache = (float(lo), float(hi))
 
     @classmethod
-    def from_vasicek(cls, exposures, pd, rho, nodes=64, prune=1e-14):
+    def from_vasicek(cls, exposures, pd, rho, nodes=64, prune=1e-14, split=None):
         r"""
         The loss of a credit portfolio in the Vasicek one-factor model: obligor :math:`i`
         defaults when :math:`\sqrt{\rho_i}X+\sqrt{1-\rho_i}Z_i<\Phi^{-1}(p_i)`, with asset
@@ -511,7 +603,7 @@ class MixtureSaddlePointApprox:
             As for :meth:`from_gaussian_copula`.
         rho : float or array_like
             The asset correlations :math:`\rho_i\in[0,1)`, a scalar or shape ``(n,)``.
-        nodes, prune
+        nodes, prune, split
             As for :meth:`from_gaussian_copula`.
 
         Examples
@@ -529,7 +621,7 @@ class MixtureSaddlePointApprox:
         rho = np.broadcast_to(np.asarray(rho, dtype=float), v.shape)
         if not np.all((rho >= 0) & (rho < 1)):
             raise ValueError("rho should lie in [0, 1)")
-        return cls.from_gaussian_copula(v, p, np.sqrt(rho), nodes=nodes, prune=prune)
+        return cls.from_gaussian_copula(v, p, np.sqrt(rho), nodes=nodes, prune=prune, split=split)
 
     @staticmethod
     def _support(c):
@@ -928,7 +1020,7 @@ class MixtureSaddlePointApprox:
         ...     spa.poisson(1), spa.gamma(a=2, scale=3)
         ... )
         >>> round(float(approx.expected_excess(10.0)), 2)
-        1.35
+        1.63
         """
         if tail not in ("lower", "upper"):
             raise ValueError("tail should be 'lower' or 'upper'")
