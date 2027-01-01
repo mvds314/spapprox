@@ -339,10 +339,12 @@ def test_cdf_of_very_skewed_variable(make_cgf, dist, kwargs):
     for y in (lower, upper):
         assert np.all((y >= 0) & (y <= 1)), y
     np.testing.assert_allclose(lower + upper, 1, atol=1e-10)
-    # Around the mean it is the Barndorff-Nielsen cdf, without a jump at the mean
+    # Around the mean it has a nonnormal base, exact for these, without a jump at the mean
     near = np.abs(AROUND_MEAN - 1) < 0.01
-    np.testing.assert_allclose(lower[near], dist.cdf(x[near]), atol=0.13)
-    np.testing.assert_allclose(lower[near], approx.cdf(x=x[near], backend="BN"), atol=1e-10)
+    exact = kwargs.get("backend") != "BN"
+    np.testing.assert_allclose(lower[near], dist.cdf(x[near]), atol=1e-6 if exact else 0.13)
+    backend = "auto" if exact else "BN"
+    np.testing.assert_allclose(lower[near], approx.cdf(x=x[near], backend=backend), atol=1e-10)
     assert approx.cdf(x=float(dist.mean()), **kwargs) == lower[4]
 
 

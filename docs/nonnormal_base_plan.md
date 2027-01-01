@@ -1,6 +1,6 @@
 # Plan: cdfs with a nonnormal base
 
-Status: proposed. Prototype only; no code in the package yet.
+Status: done in 27.1.3, except a `ppf(backend=...)` for a lattice. The rest of this document is the plan as it was; see "Outcome".
 
 **Problem.** Lugannani-Rice compares a variable with a normal one. For a very skewed variable it leaves [0, 1], and `cdf` then returns
 the Barndorff-Nielsen value (`_replace_too_small`, `spapprox/spa/base.py`), also normal based and also wrong. First passage of a random
@@ -51,5 +51,16 @@ One base for everything is no option: the chi-square one is up to 8 times too sm
 - The default still jumps where the formulas change over. `backend="auto"` does not.
 - Regression tests of `tests/test_skewed_upper_tail.py` and the expected shortfall may move. Compare each with the exact value first.
 - Not checked yet: lower tails, and variables with `rho3 < 0`.
+
+## Outcome
+
+- Lower tails and `rho3 < 0`, on log-gamma, Gumbel, Laplace, noncentral chi-square, binomial, negative binomial and compound Poisson
+  variables: `"auto"` typically is as good as the default or better, e.g. a noncentral chi-square lower tail is off by 0.3% instead of 16%.
+  The largest error was a factor 1.85, next to the atom of a compound Poisson sum; the default has 6.4 there.
+- Neither base fits a variable with nearly two values, such as a sample with an outlier, where `R` is about 1: between the bulk and the
+  outlier the cdf was 0.78, exact 0.976, and Barndorff-Nielsen right. On 2500 points of compound Poisson sums and samples the bases are
+  the better choice from `R` of about 1.4. So `"auto"` is Barndorff-Nielsen below 1.35 and goes over to the bases up to 1.45.
+- The default improves only where it replaced a value before. It keeps Lugannani-Rice at points where that is possible but wrong, by a
+  factor of 49 in the worst case seen. See TODO item 102.
 
 Not in this plan: conditional and multivariate cdfs with a base, and a base for `E[(X - K)^+]` (`zhang-tail-expectations`).

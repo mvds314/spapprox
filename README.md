@@ -91,7 +91,7 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   an affine transformation, `mcgf[i]` a marginal, and `mcgf.ldot(A)` the linear transformation
   `A X` of a random vector.
 - **Univariate approximations** (`UnivariateSaddlePointApprox`): pdf, cdf (Lugannani-Rice or
-  Barndorff-Nielsen) and ppf. `logpdf` stays finite far in the tails and gives a likelihood
+  Barndorff-Nielsen, or with a nonnormal base for very skewed variables, `backend="auto"`) and ppf. `logpdf` stays finite far in the tails and gives a likelihood
   for fitting the parameters of a cgf. `UnivariateSaddlePointApproxMean` approximates the
   distribution of a sample mean.
 - **Risk measures:** `partial_expectation` approximates `E[X 1{X <= x}]` (or the upper tail)
@@ -412,6 +412,9 @@ with its index.
 - Wang, S. (1990b). Saddlepoint approximations in resampling analysis. *Annals of the
   Institute of Statistical Mathematics*, 42, 115-131. A different paper: the bootstrap
   distribution of a mean, with the first continuity correction (`correction=1`).
+- Wood, A. T. A., Booth, J. G., & Butler, R. W. (1993). Saddlepoint approximations to the CDF
+  of some statistics with nonnormal limit distributions. *Journal of the American Statistical
+  Association*, 88(422), 680-686.
 
 ## Citation
 

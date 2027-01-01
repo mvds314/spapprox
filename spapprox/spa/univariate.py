@@ -23,6 +23,7 @@ from .base import (
     _lattice_u,
     _lr_too_small,
     _lugannani_rice,
+    _nonnormal_base,
     _order2_unreliable,
     _replace_too_small,
     _saddle_point_offset,
@@ -185,6 +186,32 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
     def _barndorff_nielsen(self, x, t, delta=None, correction=2, tail="lower"):
         return _barndorff_nielsen(x, t, self.cgf.K(t), self.cgf.d2K(t), delta, correction, tail)
+
+    def _spapprox_cdf_base(self, x, t, base="auto", delta=None, correction=2, tail="lower"):
+        """
+        The cdf, or its upper tail, with a nonnormal base, see :func:`_nonnormal_base`. Where
+        there is none it is that of Barndorff-Nielsen.
+        """
+
+        def cumulants(d2K, d3K, d4K):
+            with np.errstate(all="ignore"):
+                return d3K / np.power(d2K, 3 / 2), d4K / np.square(d2K)
+
+        def formula(x, t):
+            d2Kt = self.cgf.d2K(t)
+            d4Kt = self.cgf.d4K(t) if base == "auto" else np.nan
+            with np.errstate(all="ignore"):
+                w = np.sign(t) * np.sqrt(2 * (t * x - self.cgf.K(t)))
+                du = 1 / w - 1 / _lattice_u(t, d2Kt, delta, correction)
+            bn = self._barndorff_nielsen(x, t, delta, correction, tail)
+            return _nonnormal_base(w, du, *cumulants(d2Kt, self.cgf.d3K(t), d4Kt), base, tail, bn)
+
+        du = self._cdf_limit_term(delta, correction)
+        d4K0 = self.cgf.d4K0 if base == "auto" else np.nan
+        rhos = cumulants(self.cgf.d2K0, self.cgf.d3K0, d4K0)
+        bn = sps.norm.cdf(du if tail == "lower" else -du)
+        limit = _nonnormal_base(0.0, du, *rhos, base, tail, bn)
+        return self._interpolate_cdf_near_zero(formula, x, t, limit)
 
     def _singular_width(self, width):
         r"""
@@ -553,12 +580,31 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         and above the mean: its limit at :math:`t=0` exceeds 1 for a skewness above 7.52. Far in
         the tail it can also stay within :math:`[0,1]` and yet be far too small, as nearly all of
         it cancels: for an inverse Gaussian variable with a ratio of shape to mean of 0.51 it is
-        0.09 times the exact upper tail of 3e-7. So the Barndorff-Nielsen approximation, always a
-        probability, is used where the Lugannani-Rice one leaves :math:`[0,1]`, or gives the tail
-        in the direction of :math:`t` less than 0.7 times as much for :math:`|w|>1`. It is still rough for such a variable, 0.75 times the exact tail in the
-        example, and the result jumps where the formulas change over: the cdf down by up to
-        about 0.1, and a small tail up by a factor of about 1.4. ``backend="BN"`` has no such
-        jump.
+        0.09 times the exact upper tail of 3e-7. So ``backend="auto"`` below is used where the
+        Lugannani-Rice approximation leaves :math:`[0,1]`, or gives the tail in the direction of
+        :math:`t` less than 0.7 times as much as the Barndorff-Nielsen one for :math:`|w|>1`. The
+        result jumps where the formulas change over; ``backend="auto"`` has no such jump.
+
+        Both approximations compare the variable with a normal one. Wood, Booth and Butler (1993)
+        replace the normal by another base with the same exponent :math:`w^2/2` and the same
+        skewness :math:`\rho_3` at the saddle point. ``backend="chi2"`` has a chi-square base with
+        :math:`8/\rho_3^2` degrees of freedom, and is exact for a gamma variable. ``backend="IG"``
+        has an inverse Gaussian base and is exact for such a variable. It equals
+
+        .. math::
+            P(X>x) \approx \Phi(-w) - \phi(w)\left(\frac{1}{w}-\frac{1}{u}\right)
+            + \phi(w)\left(\frac{1}{B}-\frac{\Phi(-B)}{\phi(B)}\right),
+            \qquad B=w+\frac{6}{\rho_3},
+
+        for :math:`\rho_3>0`, and exists for :math:`w\rho_3>-3`. For :math:`\rho_3<0` both bases are
+        reflected. The wrong one of the two can be several times off. ``backend="auto"`` mixes them
+        with weight :math:`6\rho_4/\rho_3^2-9`, clipped to :math:`[0,1]`, on the inverse Gaussian one:
+        :math:`\rho_4/\rho_3^2` is 3/2 for every gamma and 5/3 for every inverse Gaussian variable.
+        This choice is ours, and it is exact for both. Below 1.45 neither base fits, e.g., for a
+        sample with an outlier, where the ratio is about 1 as for a variable with two values, and it
+        goes over to the Barndorff-Nielsen approximation, used below 1.35. It needs
+        :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`. Where a base does not exist or
+        gives no probability, the other one is used, and else the Barndorff-Nielsen approximation.
 
         Close to :math:`t=0` both approximations suffer from catastrophic cancellation,
         so they are quadratically interpolated between the limit and the values at
@@ -624,7 +670,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             The value to replace NaNs with.
         backend : str, optional
             The backend to use for the computation. Either 'LR' for Lugannani-Rice approximation
-            or 'BN' for Barndorff-Nielsen approximation. Default is 'LR'.
+            'BN' for Barndorff-Nielsen approximation, or 'chi2', 'IG' or 'auto' for a nonnormal
+            base, see above. Default is 'LR'.
         delta : float, optional
             Span of the lattice, for a discrete random variable. Default is ``None``:
             continuous. Otherwise ``x`` must lie on the lattice and the second continuity
@@ -676,6 +723,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         [5] Reid (1988) - Saddlepoint methods and statistical inference
         [6] Wang (1990) - Saddlepoint approximations in resampling analysis. Annals of the
             Institute of Statistical Mathematics 42(1)
+        [7] Wood, Booth, Butler (1993) - Saddlepoint approximations to the CDF of some statistics
+            with nonnormal limit distributions. JASA 88(422)
         """
         if x is None and t is None:
             raise ValueError("either x or t should be specified")
@@ -713,8 +762,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         kwargs = {"delta": delta, "correction": correction}
         if backend == "BN":
             return np.asanyarray(self._spapprox_cdf_BN(x, t, tail=tail, **kwargs))
+        if backend in ("chi2", "IG", "auto"):
+            return np.asanyarray(self._spapprox_cdf_base(x, t, backend, tail=tail, **kwargs))
         if backend != "LR":
-            raise ValueError("backend must be either 'LR' or 'BN'")
+            raise ValueError("backend must be 'LR', 'BN', 'chi2', 'IG' or 'auto'")
         y = np.asanyarray(self._spapprox_cdf_LR(x, t, tail=tail, **kwargs))
         if order == 2:
             term = self._cdf_order2_term(x, t, **kwargs)
@@ -742,7 +793,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         A second-order value is replaced by the first-order one where the second-order term is
         not small, see :func:`_order2_unreliable`.
         First-order values that are far too small in the tail, or outside [0, 1], are
-        replaced by those of the Barndorff-Nielsen formula, see :func:`_lr_too_small`, and the
+        replaced by those with a nonnormal base, see :func:`_lr_too_small`, and the
         tail in the direction of ``t`` is capped, see :func:`_chernoff_cap`. At and beyond
         an end the probability is exact: 0, 1, or determined by the atom there. For a lattice
         it is also exact one point below the upper end. In between, the atoms bound it.
@@ -759,11 +810,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             first = formula("LR")()
             kappa = self._second_order_terms(t)[1]
             bad = _order2_unreliable(y, first, x, t, Kt, kappa)
-            first = _replace_too_small(first, x, t, Kt, tail, formula("BN"))
+            first = _replace_too_small(first, x, t, Kt, tail, formula("BN"), formula("auto"))
             y = np.where(bad, first, y)
         elif backend == "LR":
-            y = _replace_too_small(y, x, t, Kt, tail, formula("BN"))
-        y = _chernoff_cap(y, x, t, Kt, tail, first, formula("BN"))
+            y = _replace_too_small(y, x, t, Kt, tail, formula("BN"), formula("auto"))
+        y = _chernoff_cap(y, x, t, Kt, tail, first, formula("auto"))
         # x is where the saddle point equation is solved; the probability is that of X <= point
         point = x if delta is None else x - _saddle_point_offset("lower", delta, correction)
         return self._bound_by_atoms(y, point, tail, delta)
@@ -983,6 +1034,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         delta=None,
         correction=None,
         tail="lower",
+        backend="LR",
         **kwargs,
     ):
         r"""
@@ -997,10 +1049,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         For a very skewed variable the Lugannani-Rice approximation rises above 1 around the
         mean, or even decreases, and its inverse can be far below the quantile. If so, all
-        quantiles of the variable are those of the Barndorff-Nielsen approximation, see
-        :meth:`cdf`, whatever the ``order``, and a ``RuntimeWarning`` says that they are rough:
-        for ``inverse_gaussian(10)`` the 99% quantile is 33.9, exact 146.6. If only the far tail is
-        too small, just the quantiles there are those of the Barndorff-Nielsen approximation, as
+        quantiles of the variable are those of the cdf with a nonnormal base, ``backend="auto"`` in
+        :meth:`cdf`, whatever the ``order``, and a ``RuntimeWarning`` says that they can be rough.
+        They are exact for a gamma and an inverse Gaussian variable. If only the far tail is
+        too small, just the quantiles there are those of ``backend="auto"``, as
         in :meth:`cdf`, without a warning; not for ``order=2``.
 
         A variable with an atom at an end of its support, e.g., the mean of a small sample, has
@@ -1039,6 +1091,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             such as 1e-20, which one minus a probability cannot represent, keep their relative
             accuracy. With ``delta``, the smallest lattice point :math:`x` with
             :math:`\hat P(X>x)\leq q`.
+        backend : str, optional
+            The cdf that is inverted, see :meth:`cdf`. Default is ``"LR"``, with the exceptions
+            above. Another one is solved in :math:`\log` scale as for ``tail="upper"``, ignores the
+            fit, and does not combine with ``order=2`` or ``delta``.
         **kwargs
             Passed on to the root finder, e.g., ``method``; not with ``tail="upper"``. The
             quantiles of a very skewed variable, and of one with an atom at an end of its
@@ -1060,6 +1116,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("delta must be positive")
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
+        if backend not in ("LR", "BN", "chi2", "IG", "auto"):
+            raise ValueError("backend must be 'LR', 'BN', 'chi2', 'IG' or 'auto'")
+        if backend != "LR" and (order != 1 or delta is not None):
+            raise ValueError("order=2 and delta require backend='LR'")
         correction = _check_correction(correction, delta)
         edge = (q == 0) | (q == 1)
         if np.any(edge):
@@ -1079,9 +1139,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     delta=delta,
                     correction=correction if delta is not None else None,
                     tail=tail,
+                    backend=backend,
                     **kwargs,
                 )
             return out
+        if backend != "LR":
+            return self.cgf.dK(self._tail_t_of_backend(q, tail, backend))
         if delta is not None:
             return self._lattice_ppf(q, delta, correction, t0, ttol, order, tail, **kwargs)
         if self._ppf_backend(order) == "bounded":
@@ -1187,14 +1250,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
     def _ppf_backend(self, order=1, delta=None, correction=None):
         r"""
-        What the quantiles invert: ``"LR"``, ``"BN"`` or ``"bounded"``.
+        What the quantiles invert: ``"LR"``, ``"auto"``, ``"BN"`` or ``"bounded"``.
 
         ``"LR"`` is the formula itself, if it is increasing within :math:`[0,1]`, see
         :meth:`_cdf_failure`.
 
         For a very skewed variable the Lugannani-Rice formula rises above 1 before or around the
         mean and comes down again, so that it has a root far below the quantile. The
-        Barndorff-Nielsen formula is increasing there, ``"BN"``. It is used for all quantiles of
+        cdf with a nonnormal base usually is increasing there, ``"auto"``, and else the
+        Barndorff-Nielsen formula, ``"BN"``. It is used for all quantiles of
         the variable, as they would not increase in ``q`` if the formula depended on ``q``.
 
         Near an end of the support with an atom, both formulas turn around, see
@@ -1220,7 +1284,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     and (order == 1 or self._cdf_failure(**kwargs) > 1e-4)
                     and self._cdf_failure(backend="BN", **kwargs) < 1e-2
                 ):
-                    backend = "BN"
+                    increasing = self._cdf_failure(backend="auto", **kwargs) < 1e-2
+                    backend = "auto" if increasing else "BN"
             self._ppf_backend_cache[key] = backend
         return self._ppf_backend_cache[key]
 
@@ -1307,8 +1372,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
     def _warn_rough_quantile():
         warnings.warn(
             "The variable is so skewed that the Lugannani-Rice cdf is not increasing within "
-            "[0, 1]. The quantile inverts the Barndorff-Nielsen cdf instead, and is only a rough "
-            "approximation: it can be several times too small",
+            "[0, 1]. The quantile inverts a cdf with a nonnormal base instead, which is exact for "
+            "gamma and inverse Gaussian variables, but can be only a rough approximation for others",
             RuntimeWarning,
             stacklevel=5,
         )
@@ -1320,9 +1385,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`ppf`.
         """
         cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
-        if self._ppf_backend(order, **cdf_kwargs) == "BN":
+        backend = self._ppf_backend(order, **cdf_kwargs)
+        if backend in ("BN", "auto"):
             self._warn_rough_quantile()
-            return self._tail_t_bn(q, "upper", **cdf_kwargs)
+            return self._tail_t_of_backend(q, "upper", backend, **cdf_kwargs)
         t = self._tail_t(
             q, "upper", lambda t: self._smooth_cdf(t, order=order, tail="upper", **cdf_kwargs)
         )
@@ -1342,7 +1408,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
     def _correct_quantile_t(self, t, q, tail, order=1, **cdf_kwargs):
         """
         The roots ``t`` of the Lugannani-Rice formula at the levels ``q``, replaced by those of the
-        Barndorff-Nielsen one where :meth:`cdf` uses that, so that the quantile inverts
+        one with a nonnormal base where :meth:`cdf` uses that, so that the quantile inverts
         :meth:`cdf`. They still increase in the level: the replaced ones lie farther from the
         mean. Not for ``order=2``, whose quantiles invert the formula itself.
         """
@@ -1352,18 +1418,18 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if not np.any(bad):
             return t
         t, q = np.array(t, dtype=float), np.asarray(q, dtype=float)
-        t[bad] = self._tail_t_bn(q[bad], tail, **cdf_kwargs)
+        t[bad] = self._tail_t_of_backend(q[bad], tail, "auto", **cdf_kwargs)
         return t
 
-    def _tail_t_bn(self, q, tail, **cdf_kwargs):
+    def _tail_t_of_backend(self, q, tail, backend, **cdf_kwargs):
         r"""
-        :meth:`_tail_t` of the Barndorff-Nielsen cdf with the bounds of :meth:`cdf`, for the
+        :meth:`_tail_t` of the cdf with the given ``backend`` and the bounds of :meth:`cdf`, for the
         quantiles where :meth:`_ppf_backend` picks it. The search can go far, as a density that
         is infinite at the end of its support has :math:`|t|` up to the largest float.
         """
 
         def prob(t):
-            return self.cdf(t=t, backend="BN", tail=tail, **cdf_kwargs)
+            return self.cdf(t=t, backend=backend, tail=tail, **cdf_kwargs)
 
         return self._tail_t(q, tail, prob, max_iter=2000, at_jump=True)
 
@@ -1427,7 +1493,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         backend = self._ppf_backend(order, **cdf_kwargs)
         if backend == "bounded":
             return self._bounded_quantile(q, order=order)[1]
-        if backend == "BN":
+        if backend in ("BN", "auto"):
             self._warn_rough_quantile()
 
         if (
@@ -1437,8 +1503,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             and hasattr(self, "_ppf_t_cache")
         ):
             t = np.interp(q, self._cdf_cache, self._ppf_t_cache)
-        elif backend == "BN":
-            t = self._tail_t_bn(q, "lower", **cdf_kwargs)
+        elif backend in ("BN", "auto"):
+            t = self._tail_t_of_backend(q, "lower", backend, **cdf_kwargs)
         else:
             t = self._solve_quantile_t(q, t0, ttol, order, cdf_kwargs, **kwargs)
             t = self._correct_quantile_t(t, q, "lower", order, **cdf_kwargs)
@@ -1751,7 +1817,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`x` inside the support. The atoms at the ends bound the probability too.
         For :math:`t<0` the same holds for the lower tail and :math:`\mathbb{E}[(x-X)^+]`; the tail against the direction of ``t`` is :math:`\mu` minus
         the other. An impossible probability of order 2 is replaced by that of order 1, one
-        outside [0, 1] by the Barndorff-Nielsen one, as in :meth:`cdf`, and an impossible
+        outside [0, 1] by the one with a nonnormal base, as in :meth:`cdf`, and an impossible
         excess by the first-order one,
         :math:`|x-\mu|(\phi(w)/|w|-\Phi(-|w|))`, before the bounds apply. Possible values are
         not changed.
@@ -1782,9 +1848,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 prob = np.where(bad_prob, np.where(other, 1 - first, first), prob)
             outside = bad_prob & ((prob < 0) | (prob > 1))
             if np.any(outside):
-                bn = np.asarray(self._spapprox_cdf_BN(x, t, tail=tail), dtype=float)
-                bn = np.where(other, 1 - bn, bn)
-                prob = np.where(outside & np.isfinite(bn), bn, prob)
+                new = np.asarray(self._spapprox_cdf_base(x, t, tail=tail), dtype=float)
+                new = np.where(other, 1 - new, new)
+                prob = np.where(outside & np.isfinite(new), new, prob)
             prob = np.where(bad_prob, np.clip(np.fmin(prob, bound), 0, 1), prob)
             if bound_prob:
                 # The atoms at the ends bound it as well, as in _bound_by_atoms
@@ -2308,15 +2374,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         if self._ppf_backend(order) == "bounded":
             return self._expected_shortfall_bounded(q, tail, backend, order, fillna)
         t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
-        if self._ppf_backend(order) == "BN":
+        formula = self._ppf_backend(order)
+        if formula in ("BN", "auto"):
             return np.reshape(
-                [self._mean_beyond(tt, qq, tail) for tt, qq in zip(t.ravel(), np.ravel(q))],
+                [self._mean_beyond(tt, qq, tail, formula) for tt, qq in zip(t.ravel(), np.ravel(q))],
                 t.shape,
             )
         pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order, bound_prob=False)
         y = pe / (1 - q) if tail == "upper" else pe / q
         if order == 1:
-            # The quantile inverts the Barndorff-Nielsen cdf there, see _correct_quantile_t
+            # The quantile inverts the cdf with a nonnormal base there, see _correct_quantile_t
             ahead = t > 0 if tail == "upper" else t < 0
             y, qs = np.array(y, dtype=float), np.asarray(q, dtype=float)
             for i in np.argwhere(ahead & self._lr_too_small_at(t, tail)):
@@ -2360,7 +2427,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         low = np.maximum(lo, (mu - (1 - q) * hi) / q)
         return low, np.maximum(x, low)
 
-    def _mean_beyond(self, t0, q, tail, backend="BN"):
+    def _mean_beyond(self, t0, q, tail, backend="auto"):
         r"""
         Expected shortfall at level ``q`` as the average of the quantiles beyond that level,
 
@@ -2372,15 +2439,23 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         given ``backend``. For the variables of :meth:`_ppf_backend`, where the partial
         expectation is not consistent with the quantile and can be negative. The integral over
         :math:`x=K'(t)` is computed over :math:`t`, by Gauss-Legendre quadrature on panels that
-        grow geometrically away from :math:`t=0` and shrink towards a bound of the domain.
+        grow geometrically away from :math:`t=0` and shrink towards the bounds of the domain.
         """
         sign = 1 if tail == "upper" else -1
         bound = self._t_domain_bounds()[1 if sign > 0 else 0]
         h = self._singular_width(self._cdf_singular_width)
         edges = [np.array([t0])]
         if sign * t0 < -h:  # towards t = 0, where the panels have to be small
-            n = int(np.ceil(np.log(abs(t0) / h))) + 1
-            edges.append(-sign * np.geomspace(abs(t0), h, num=n)[1:])
+            start = abs(t0)
+            behind = abs(self._t_domain_bounds()[0 if sign > 0 else 1])
+            if np.isfinite(behind):  # and away from a bound of the domain, where K' can diverge
+                gap = behind - start
+                steps = behind - gap * 2.0 ** np.arange(1, 1100)
+                steps = steps[steps > max(behind / 2, h)]
+                edges.append(-sign * steps)
+                start = min(start, *steps) if len(steps) else start
+            n = int(np.ceil(np.log(start / h))) + 1
+            edges.append(-sign * np.geomspace(start, h, num=n)[1:])
         if sign * t0 < h:
             edges.append(np.array([sign * h]))
         start = edges[-1][-1]
@@ -2475,7 +2550,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 F, tail = F.reshape(np.shape(var)), tail.reshape(np.shape(var))
                 y = (mu * tail - var * (q - F)) / (1 - q)
             formula = self._ppf_backend(order, delta, correction if delta is not None else None)
-            if formula == "BN":
+            if formula in ("BN", "auto"):
                 y = np.maximum(y, var)  # it can come out below the rough quantile
             elif formula == "bounded":
                 low, high = self._shortfall_limits(q, var, "upper")
@@ -2992,11 +3067,12 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             ok = np.isfinite(cdf)
             t = t[ok]
             cdf = self._remove_humps(t, cdf[ok])
-        elif backend == "BN" or np.any(np.diff(self._smooth_cdf(t)) < -1e-6):  # > rounding
+        elif backend != "LR" or np.any(np.diff(self._smooth_cdf(t)) < -1e-6):  # > rounding
             # For a very skewed variable the formula decreases, and it cannot be interpolated.
-            # Where only cdf jumps down, to BN, the levels it passes twice belong to the first
+            # Where only cdf jumps down, to the other formula, the levels it passes twice belong to the first
             # crossing, as without a fit
-            cdf = np.asarray(self.cdf(x=x_range, t=t, backend="BN"))
+            other = "auto" if backend == "LR" else backend
+            cdf = np.asarray(self.cdf(x=x_range, t=t, backend=other))
         t, cdf = t[np.isfinite(cdf)], cdf[np.isfinite(cdf)]
         cdf = np.maximum.accumulate(cdf)
         self._cdf_cache = cdf

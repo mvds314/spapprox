@@ -36,7 +36,9 @@ from .base import (
     _check_order,
     _check_tilted_mean,
     _contributions_output,
+    _lattice_u,
     _lugannani_rice,
+    _nonnormal_base,
     _order2_unreliable,
     _outlier_counts,
     _outlier_indices,
@@ -640,7 +642,7 @@ class MixtureSaddlePointApprox:
             return _cdf_order2_term(X, t, Kt, d2Kt, d3Kt, d4Kt, *lattice)
 
         with np.errstate(all="ignore"):
-            _, _, d2K0, d3K0, _ = (d[:, 0] for d in derivatives(np.zeros((T.shape[0], 1))))
+            _, _, d2K0, d3K0, d4K0 = (d[:, 0] for d in derivatives(np.zeros((T.shape[0], 1))))
             rho3 = d3K0 / np.power(d2K0, 3 / 2)
             UA = UnivariateSaddlePointApprox
 
@@ -655,11 +657,14 @@ class MixtureSaddlePointApprox:
             limit = (limit if tail == "lower" else -limit)[:, None]
 
             def interpolated(formula, limit, h=h):
-                fm, fp = (at(formula, s * h) for s in (-1, 1))
+                fm, fp = (formula(s * h) for s in (-1, 1))
                 quad = limit + (fp - fm) / (2 * h) * T + (fp - 2 * limit + fm) / (2 * h**2) * T**2
-                return np.where(np.abs(T) < h, quad, at(formula, T))
+                return np.where(np.abs(T) < h, quad, formula(T))
 
-            y = first = interpolated(_lugannani_rice, 1 / 2 + limit / np.sqrt(2 * np.pi))
+            def lr(t):
+                return at(_lugannani_rice, t)
+
+            y = first = interpolated(lr, 1 / 2 + limit / np.sqrt(2 * np.pi))
             if order == 2:
                 # the cubic through t = -2h, -h, h, 2h
                 h = width(UA._pe_singular_width)
@@ -674,17 +679,30 @@ class MixtureSaddlePointApprox:
                 y = y - sign * np.where(np.abs(T) < 2 * h, cubic, term(T))
             Kt, X, d2Kt, d3Kt, d4Kt = derivatives(T)
 
-            def fallback():
-                return interpolated(_barndorff_nielsen, sps.norm.cdf(limit))
+            def bn():
+                return interpolated(lambda t: at(_barndorff_nielsen, t), sps.norm.cdf(limit))
+
+            def replacement():  # as UnivariateSaddlePointApprox._spapprox_cdf_base
+                def formula(t):
+                    Kt, X, *d = derivatives(t)
+                    w = np.sign(t) * np.sqrt(2 * (t * X - Kt))
+                    du = 1 / w - 1 / _lattice_u(t, d[0], *lattice)
+                    rhos = d[1] / np.power(d[0], 3 / 2), d[2] / np.square(d[0])
+                    return _nonnormal_base(w, du, *rhos, "auto", tail, at(_barndorff_nielsen, t))
+
+                du = limit if tail == "lower" else -limit
+                rhos = rho3[:, None], (d4K0 / np.square(d2K0))[:, None]
+                y0 = _nonnormal_base(0.0, du, *rhos, "auto", tail, sps.norm.cdf(limit))
+                return interpolated(formula, y0)
 
             if order == 2:
                 kappa = _second_order_terms(d2Kt, d3Kt, d4Kt)[1]
                 bad = _order2_unreliable(y, first, X, T, Kt, kappa)
                 # interpolated uses its own h, not that of the cubic above
-                first = _replace_too_small(first, X, T, Kt, tail, fallback)
+                first = _replace_too_small(first, X, T, Kt, tail, bn, replacement)
                 y = np.where(bad, first, y)
             else:
-                y = _replace_too_small(y, X, T, Kt, tail, fallback)
+                y = _replace_too_small(y, X, T, Kt, tail, bn, replacement)
             y = _chernoff_cap(
                 y,
                 X,
@@ -692,7 +710,7 @@ class MixtureSaddlePointApprox:
                 Kt,
                 tail,
                 first=first if order == 2 else None,
-                fallback=fallback,
+                fallback=replacement,
             )
         return y
 

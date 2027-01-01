@@ -1,6 +1,6 @@
 """
 The far tail of a very skewed variable: the Lugannani-Rice formula gives a possible probability that
-is far too small, and the Barndorff-Nielsen one replaces it (TODO item 94).
+is far too small, and the one with a nonnormal base replaces it (TODO item 94).
 """
 
 import numpy as np
@@ -33,16 +33,17 @@ def test_upper_tail_of_inverse_gaussian(phi):
     """At phi = 0.51 the default was 0.086 times the exact tail of 3e-7."""
     approx, dist = _inverse_gaussian(phi)
     ratio = approx.cdf(x=dist.isf(TAILS), tail="upper") / TAILS
-    assert np.all((ratio > 0.5) & (ratio < 1)), ratio
+    assert np.all((ratio > 0.5) & (ratio < 1 + 1e-9)), ratio
 
 
-@pytest.mark.parametrize("phi, p, expected", [(0.51, 1e-3, 0.679), (0.51, 3e-7, 0.748)])
-def test_upper_tail_is_barndorff_nielsen(phi, p, expected):
+@pytest.mark.parametrize("phi, p", [(0.51, 1e-3), (0.51, 3e-7)])
+def test_upper_tail_has_nonnormal_base(phi, p):
+    """Exact for an inverse Gaussian variable; Barndorff-Nielsen gives 0.68 and 0.75 times it."""
     approx, dist = _inverse_gaussian(phi)
     x = dist.isf(p)
     y = approx.cdf(x=x, tail="upper")
-    assert y == approx.cdf(x=x, tail="upper", backend="BN")
-    assert y / p == pytest.approx(expected, abs=1e-3)
+    assert y == approx.cdf(x=x, tail="upper", backend="auto")
+    assert y == pytest.approx(p, rel=1e-9)
 
 
 @pytest.mark.parametrize("sign", [1, -1])
