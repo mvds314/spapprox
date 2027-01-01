@@ -2087,19 +2087,19 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         Examples
         --------
-        A call on a gamma variable, for which the exact value is 0.366579:
+        A call on a gamma variable, for which the exact value is 0.347997:
 
         >>> import spapprox as spa
         >>> approx = spa.UnivariateSaddlePointApprox(spa.gamma(a=3))
         >>> round(approx.expected_excess(4.0), 4)
-        0.3665
+        0.3478
 
         The expected number of defaults beyond the 20th among 100 loans with a default
-        probability of 15%, exact 0.108096:
+        probability of 15%, exact 0.151095:
 
         >>> approx = spa.UnivariateSaddlePointApprox(spa.binomial(100, 0.15))
         >>> round(approx.expected_excess(20, delta=1), 5)
-        0.1081
+        0.15109
 
         References
         ----------
