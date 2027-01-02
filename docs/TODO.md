@@ -1882,15 +1882,36 @@ Missing features, only if wanted. Searched for in the code, not found:
   - Tried with `UnivariateSaddlePointApprox`, upper tails from 0.5 to `1e-5`: within 1.1% for `theta = 1.7`, 3.3% for `theta = 0`.
   - Birnbaum-Saunders and the reciprocal of an inverse Gaussian need no factory: they follow from `inverse_gaussian`, `gamma(0.5)` and
     `mixture`. Code: the skill's `references/invgauss-implementation/examples.md`.
+- [ ] A truncated normal factory, as `scipy.stats.truncnorm`, from the `johnson-continuous-vol1` skill (Johnson, Kotz and Balakrishnan
+      1994, Chapter 13). Only `truncated_gamma` exists. The book gives no cgf; the formula is derived in the skill.
+  - Normal `(xi, sigma)` cut to `(A, B)`, `a = (A - xi) / sigma`, `b = (B - xi) / sigma`, all real `t`, one end may be infinite:
+    `K = xi t + sigma^2 t^2 / 2 + log((Phi(b - sigma t) - Phi(a - sigma t)) / (Phi(b) - Phi(a)))`. `dK` runs over `(A, B)`.
+  - `dK = xi + sigma^2 t + sigma m` and `d2K = sigma^2 v`, with `m`, `v` the mean and variance of a standard normal cut to
+    `(a - sigma t, b - sigma t)`; `d3K` and `d4K` are its third and fourth cumulant times `sigma^3` and `sigma^4`. The closed forms
+    cancel in the tail. Gauss-Legendre quadrature from the mode does not: `trunc_cum` in the skill's `jkb_normal.py`.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `xi = 0.5`, `sigma = 1.2`:
+    - `(-1, 2)`, `t = -1`: `(-0.210508498629, -0.054018291909, 0.462612624421, 0.228671632538, -0.037746213656)`
+    - `(-1, 2)`, `t = 1.5`: `(1.369547706376, 1.256761415752, 0.349767867178, -0.212770148802, 0.081638846839)`
+    - `(1, inf)`, `t = 1.5`: `(3.366391394802, 2.860594890990, 1.066774170664, 0.480432622772, -0.193967463867)`
+  - Tried with `UnivariateSaddlePointApprox`: the tail of a sum of four is within 1.3% of the exact one down to `5e-4`.
+  - It also gives the absolute value of a normal with a mean other than 0, which `folded` refuses: a `mixture` of two truncated ones.
+    Code: the skill's `references/normal-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [x] Finance: a stop-loss or call helper `E[(X - K)^+]`: `expected_excess` of `UnivariateSaddlePointApprox` and
       `MixtureSaddlePointApprox`, also for a lattice (26.12.120).
 - [ ] Finance: conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
-- [x] More than two means (DiCiccio, Martin and Young): `SmoothFunctionSaddlePointApprox` (27.1.11), see
+- [x] More than two means (DiCiccio, Martin and Young): `SmoothFunctionSaddlePointApprox` (27.1.12), see
       `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, a second constrained maximum (not detected),
       conditioning.
+- [ ] **Next:** let `SmoothFunctionSaddlePointApprox` notice a second constrained maximum (phase 3 of
+      `docs/smooth_function_cdf_plan.md`). Two sets of means can be about equally likely to give the same `g(x) = w`. The class
+      follows one of them from the centre, so its cdf can then be wrong without a warning. Seen for the studentized, z-transformed
+      correlation (14 means), not for a plain correlation (5 means).
+  - Search from several starts, e.g. resamples with `g` near `w`, as `branches(w)` in the `diciccio-bootstrap-distributions` skill
+    (`references/implementation/examples.md`). Then at least warn or return NaN; adding the contributions may come later.
+  - Test on a case with two known maxima, and check that a plain correlation gives no false alarm.
 - [ ] A hazard from the scaled density.
 - [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
       Wilks and related MANOVA statistics (Butler and Wood); the null distribution of Wilks' lambda is a sum of `logbeta`s. The
