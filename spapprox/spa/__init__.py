@@ -32,6 +32,9 @@ Classes
 :class:`RatioSaddlePointApprox`
     distribution of a ratio :math:`X/Y` whose denominator may take both signs (Broda and
     Kan, 2016).
+:class:`SmoothFunctionSaddlePointApprox`
+    distribution of a smooth function of a random vector, e.g., the bootstrap distribution of a
+    correlation (DiCiccio, Martin and Young, 1994).
 :class:`MixtureSaddlePointApprox`
     a finite mixture of approximations and atoms, e.g., a multimodal mixture or a compound
     sum with an atom at zero.
@@ -55,6 +58,8 @@ Modules
     roots of estimating equations and studentized bootstrap statistics.
 :mod:`spapprox.spa.ratio`
     ratios, and marginals after a nonlinear transformation.
+:mod:`spapprox.spa.smooth`
+    a smooth function of a random vector of any dimension.
 :mod:`spapprox.spa.mixture`
     finite mixtures with atoms, univariate and multivariate.
 :mod:`spapprox.spa.empirical`
@@ -107,6 +112,7 @@ from .multivariate import BivariateSaddlePointApprox, MultivariateSaddlePointApp
 from .ratio import MarginalSaddlePointApprox, RatioSaddlePointApprox
 from .compound import compound_sensitivity
 from .ruin import RuinProbability
+from .smooth import SmoothFunctionSaddlePointApprox
 from .univariate import UnivariateSaddlePointApprox, UnivariateSaddlePointApproxMean
 
 __all__ = [
@@ -123,6 +129,7 @@ __all__ = [
     "RuinProbability",
     "compound_sensitivity",
     "SaddlePointApprox",
+    "SmoothFunctionSaddlePointApprox",
     "StudentizedHuberSaddlePointApprox",
     "StudentizedMeanSaddlePointApprox",
     "UnivariateSaddlePointApprox",

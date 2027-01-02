@@ -1867,7 +1867,10 @@ Missing features, only if wanted. Searched for in the code, not found:
 - [ ] Finance: conditional covariances and the systematic part of the shortfall (Martin).
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
-- [ ] More than two means in `MarginalSaddlePointApprox` (DiCiccio, Martin and Young); a hazard from the scaled density.
+- [x] More than two means (DiCiccio, Martin and Young): `SmoothFunctionSaddlePointApprox` (27.1.11), see
+      `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, a second constrained maximum (not detected),
+      conditioning.
+- [ ] A hazard from the scaled density.
 - [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
       Wilks and related MANOVA statistics (Butler and Wood); the null distribution of Wilks' lambda is a sum of `logbeta`s. The
       logarithm of a Weibull variable is `-1 * gumbel(...)` or `loggamma(1, loc, scale)`.

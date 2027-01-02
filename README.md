@@ -177,6 +177,10 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   `Y_1` where `X = g(Y)` has a bivariate cgf (Daniels and Young, 1991), e.g., the noncentral
   and doubly noncentral t, which have no moment generating function themselves. By the Laplace
   approximation or, where that fails, by numerical integration (`backend="integrate"`).
+- **Smooth functions of several means** (`SmoothFunctionSaddlePointApprox`): the cdf and quantiles
+  of `g(X)` for a random vector `X` of any dimension (DiCiccio, Martin and Young, 1994), e.g., the
+  bootstrap distribution of a correlation or a regression slope without resampling. It assumes
+  one most likely point per value of `g`, and does not notice a second one.
 - **Quadratic forms in normal variables:** `quadratic_form` and `weighted_chi2`, with
   `imhof_sf`, Imhof's (1961) exact tail, as a reference.
 - **Shape of a gamma distribution** (`GammaShapeInference`): tests, confidence intervals and a
@@ -282,6 +286,7 @@ needs `statsmodels`.
 | [`example_likelihood.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_likelihood.py) | maximum likelihood with the saddle point density: fit a compound Poisson-gamma model to yearly totals, against the exact likelihood, and compute its tail |
 | [`example_correlation_coefficient.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_correlation_coefficient.py) | distribution of a correlation coefficient from its first four cumulants (`truncated_cgf`), against exact values |
 | [`example_von_mises_cumulants.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_von_mises_cumulants.py) | bootstrap distribution of a correlation coefficient without resampling (`von_mises_cumulants`), against a simulated bootstrap |
+| [`example_bootstrap_correlation.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_bootstrap_correlation.py) | bootstrap distribution of a correlation as a smooth function of five means, against all 77,558,760 resamples (DiCiccio, Martin and Young, 1994, Table 1) |
 | [`example_coupon_collector.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_coupon_collector.py) | coupon collector's problem: the number of draws needed to collect all coupons, a sum of geometric variables, against exact values |
 | [`example_parametric_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_parametric_bootstrap.py) | distribution of a sample mean |
 | [`example_nonparametric_bootstrap.py`](https://github.com/mvds314/spapprox/blob/main/examples/example_nonparametric_bootstrap.py) | bootstrap of the mean without resampling |

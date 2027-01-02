@@ -1,0 +1,104 @@
+# Plan: the distribution of a smooth function of several means
+
+Status: phase 1 done in 27.1.11, phases 2-5 open.
+
+**Goal.** The cdf and the quantiles of `W = g(X)`, for a random vector `X` of any dimension `k` with
+a known joint cgf `K` and a smooth scalar function `g`. The leading case is the bootstrap: `X` is a
+vector of resampled means, and `W` a correlation (`k = 5`), a regression slope (`k = 4`) or a variance
+(`k = 2`). `MarginalSaddlePointApprox` covers `k = 2` only, and needs an inverse map.
+
+**Sources.** DiCiccio and Martin (1991), Biometrika 78, the tail formula; DiCiccio, Martin and Young
+(1994), Statistica Sinica 4, 281-295, its use for the bootstrap, formulas (1)-(6) and Table 1. The
+skill `diciccio-bootstrap-distributions` has a checked implementation and the exact bootstrap cdf.
+
+## Math
+
+The saddle point density of `X` is `b(x) exp(l(x))`, up to a constant, with `K'(t) = x`,
+`l(x) = K(t) - <t, x>` and `b(x) = |K''(t)|^(-1/2)`. So `l' = -t` and `l'' = -K''(t)^(-1)`. Its
+maximum is the mean `mu`, where `t = 0`; write `w0 = g(mu)`.
+
+For each `w`, maximize `l(x)` subject to `g(x) = w`. With the multiplier `lam`:
+
+    t + lam g'(x) = 0,    x = K'(t),    g(x) = w        k + 1 equations in (t, lam)
+
+With `S = K''(t)^(1/2)`, `a = S g'(x)` and `B = I + lam S g''(x) S`, both at the solution, and `B_T`
+the restriction of `B` to the space orthogonal to `a`:
+
+    r = sign(w - w0) sqrt(2 (<t, x> - K(t)))
+    q = -lam |a| sqrt(det B_T)
+    P(W <= w) = Phi(r) + phi(r) (1/r - 1/q)             formula (3)
+    P(W <= w) = Phi(r)                                  formula (2)
+    f(w)      = phi(r) / (|a| sqrt(det B_T))            the density by Laplace's method
+
+The paper has `q = -lam sqrt(Q |J| / |J(w0)|) b(mu) / b(x)`, `J = K''(t)^(-1) + lam g''(x)`,
+`Q = g'^T J^(-1) g'`. The determinants at the mean cancel, `|J| |K''(t)| = |B|`, and
+`|B| a^T B^(-1) a = |a|^2 det B_T`. This form needs no inverse and says more: the solution is a
+constrained maximum exactly if `B_T` is positive definite.
+
+Special cases: for linear `g`, `B = I` and (3) is Lugannani-Rice for `<c, X>`. For `k = 2` it is the
+Temme formula of `MarginalSaddlePointApprox`. (3) does not change under an increasing transformation
+of `g`, nor under a linear map of `X`.
+
+## API
+
+    SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support=(-inf, inf))
+        .cdf(w, tail="lower", backend="LR", fillna=nan)
+        .ppf(q, tail="lower", backend="LR", fillna=nan)
+        .pdf(w, fillna=nan)
+
+- `g` maps a vector of length `k` to a number; `dg` and `d2g` give its gradient and Hessian.
+- `backend="LR"` is (3). `"BN"` is the `r*` form `Phi(r + log(q/r)/r)`. `"signed_root"` is (2).
+- `support` holds known bounds of `W`, such as `(-1, 1)`: the cdf is 0 and 1 from there on.
+- No `t` argument: a point is a `w`, not a saddle point. Not a `SaddlePointApprox` subclass, as `W`
+  has no cgf. Module `spa/smooth.py`, which needs only `cgf_base`, `util` and scipy.
+
+## Solving the constrained problem
+
+- **Standardize.** `X` is replaced by `y = P^T (X - mu)` with covariance `I`, and `g` by
+  `(g - w0) / sd`, `sd = |g'|` in these coordinates: the delta-method standard deviation of `W`. So no
+  step or tolerance depends on a unit.
+- **Newton** on the symmetric system `[[B, a], [a^T, 0]]`, with step halving.
+- **Derivatives of `g`**, if not given, by fourth-order central differences along the columns of `S`,
+  so the steps follow the spread of the tilted distribution. No complex step: it gives wrong results
+  without an error for a `g` that uses `abs` or casts to float. No optional package is needed.
+- **Continuation.** Start at `w0`, where `t = 0`, and walk outwards with steps of about a third of a
+  (local) standard deviation, each solve starting from the tangent of the last. The nodes of the walk
+  do not depend on the `w` that are asked for, so the result does not depend on earlier calls.
+- **The centre.** `1/r - 1/q` is 0/0 at `w0`. Within 0.05 standard deviations it is interpolated by
+  the cubic through the points at 0.05 and 0.1 on both sides. In units of `sd`, never of `w`.
+
+## Folds and double maxima
+
+- **Fold.** The path can end at some `w`: there `det B_T = 0`, and the constrained maximum we follow
+  disappears. The walk shrinks its step, stops, and the result beyond it is NaN. The same happens at the
+  edge of what `X` can reach, e.g. at a correlation of 1.
+- **A jump** to another solution is refused: a step much longer than the tangent predicts, or a
+  solution where `B_T` is not positive definite, counts as a failure.
+- **Two maxima.** Before the fold, another constrained maximum can already be higher. Formula (3)
+  has no single peak then, and the path from the centre does not notice. The paper's 14-dimensional
+  statistic has such a case. Phase 1 documents it; phase 3 is to detect it.
+- **Out of [0, 1].** (3) is not bounded. Where it leaves `[0, 1]`, the `r*` form replaces it.
+
+## Tests
+
+1. `k = 1` and linear `g` of any `k`: `UnivariateSaddlePointApprox(cgf.ldot(c))`, `backend="LR"`.
+2. Ratio of means, `k = 2`: Lugannani-Rice for `Y - w X`. Studentized mean: `MarginalSaddlePointApprox`.
+   Both fail if a Jacobian is missing.
+3. Invariance under `tanh^(-1)`, and under a shift and a scale of `g` by `1e-6` and `1e6`.
+4. Law school data: (2) and (3) against Table 1, and (3) against the exact bootstrap cdf from all
+   77 558 760 resamples (computed in the skill).
+5. Near the centre: smooth, no jump at the border of the interpolation.
+6. Beyond the reachable range: NaN. Result independent of the order of the calls.
+7. Both tails sum to 1; a small upper tail keeps its digits; `ppf` inverts `cdf`.
+
+## Phases
+
+1. [x] The class above, an example with the law school correlation, documentation.
+2. [ ] A wrapper for the bootstrap: data and a function of the observations in, e.g.
+   `from_sample(z, g)`, with percentile intervals.
+3. [ ] Two maxima: search from several starts, warn, or add the contributions. Needed before the
+   studentized, z-transformed correlation (`k = 14`, Section 4) can be trusted.
+4. [ ] Conditioning on other functions of the means: DiCiccio, Martin and Young (1993) and Wang (1993),
+   phase G of `conditional_cdf_plan.md`. The same system with more multipliers, but the 1993 paper
+   loses a Jacobian in its written-out example (see the skill `diciccio-conditional-cdf`).
+5. [ ] A normalized density, and lattice variables. Not before someone needs them.
