@@ -70,7 +70,7 @@ Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `beta`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `bivariate_gamma`,
-`jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
+`jensen_multivariate_gamma`, `chi` (Rayleigh, Maxwell; quadrature around the mode in `log y`, `_chi_tilted`, own `dK_inv`), `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `half_normal`, `half_logistic` (closed form, Gauss-Laguerre below `t = -19`, where it cancels), `hyperbolic_secant`, `folded` (`|X|` of any symmetric density, by quadrature), `two_piece` (kappa-skewed version of any symmetric distribution, `docs/two_piece_plan.md`), `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
 `discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
