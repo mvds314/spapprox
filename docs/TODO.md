@@ -1903,15 +1903,12 @@ Missing features, only if wanted. Searched for in the code, not found:
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
 - [x] More than two means (DiCiccio, Martin and Young): `SmoothFunctionSaddlePointApprox` (27.1.12), see
-      `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, a second constrained maximum (not detected),
+      `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, adding up two constrained maxima,
       conditioning.
-- [ ] **Next:** let `SmoothFunctionSaddlePointApprox` notice a second constrained maximum (phase 3 of
-      `docs/smooth_function_cdf_plan.md`). Two sets of means can be about equally likely to give the same `g(x) = w`. The class
-      follows one of them from the centre, so its cdf can then be wrong without a warning. Seen for the studentized, z-transformed
-      correlation (14 means), not for a plain correlation (5 means).
-  - Search from several starts, e.g. resamples with `g` near `w`, as `branches(w)` in the `diciccio-bootstrap-distributions` skill
-    (`references/implementation/examples.md`). Then at least warn or return NaN; adding the contributions may come later.
-  - Test on a case with two known maxima, and check that a plain correlation gives no false alarm.
+- [x] `SmoothFunctionSaddlePointApprox` searches for a second constrained maximum and warns (27.1.17, `starts=`).
+- [ ] Add the contribution of the second maximum to the cdf of `SmoothFunctionSaddlePointApprox` (phase 3 of
+      `docs/smooth_function_cdf_plan.md`). `_others(node)` already finds it. In a first check the sum matched 2,000,000 resamples where
+      the first alone was 30 times too small, but near the centre, with a weight of 0.13, it was worse than the first alone.
 - [ ] A hazard from the scaled density.
 - [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
       Wilks and related MANOVA statistics (Butler and Wood); the null distribution of Wilks' lambda is a sum of `logbeta`s. The

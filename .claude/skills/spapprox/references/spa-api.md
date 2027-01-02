@@ -753,7 +753,7 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
 
 ## `SmoothFunctionSaddlePointApprox`
 
-`SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support)`, `spa/smooth.py`: `P(g(X) <= w)`
+`SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support, starts=10)`, `spa/smooth.py`: `P(g(X) <= w)`
 for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan.md`.
 
 - Works in standardized coordinates throughout: `s` with `t = _to_t @ s`, `X = E[X] + _from_y @ y` of
@@ -766,7 +766,12 @@ for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan
 - Numerical derivatives of `g` are fourth-order central differences along the columns of the root
   of the tilted covariance matrix: about `2 k^2` calls of `g` per Hessian. About 20 ms per point for `k = 5`.
 - `_central_correction`: within 0.05 `std` of the centre `1/r - 1/q` is a cubic through four points.
-- Not noticed: a second constrained maximum (phase 3 of the plan). Lognormal samples of 50 gave errors up
+- A second constrained maximum: `_warn` (from `cdf`, `pdf`, `ppf`) looks at the nodes around each `w`.
+  `_others(node)` climbs (`_climb`, SLSQP, then `_newton(either_sign=True)`) from where the rays of
+  `_rays` cross `g = w`; `_weight(node)` is its tail probability over that of the node, cached, and over
+  `_weight_tol` (5%) gives a `RuntimeWarning`. The result itself is unchanged. First use costs a few
+  times the path; `starts=0` turns it off.
+- Lognormal samples of 50 gave errors up
   to 0.05 for a correlation; normal samples of 15 at most 0.015, of 30 at most 0.005.
 
 ## Mixtures of approximations

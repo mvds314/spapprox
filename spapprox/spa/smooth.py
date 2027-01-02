@@ -3,6 +3,7 @@ Distribution of a smooth scalar function of a random vector, such as the bootstr
 of a correlation coefficient, which is a function of five means.
 """
 
+import warnings
 from itertools import combinations
 from typing import NamedTuple
 
@@ -26,6 +27,10 @@ class _Solution(NamedTuple):
     r: float
     q: float
     volume: float  # |a| sqrt(det B_T)
+
+
+class _KnownMaximum(ArithmeticError):
+    """The search came close to a maximum that was found before."""
 
 
 class SmoothFunctionSaddlePointApprox:
@@ -65,10 +70,13 @@ class SmoothFunctionSaddlePointApprox:
     **Where there is no solution the result is NaN**: beyond the values that :math:`g(X)` can
     take, and where the path of solutions ends in a fold.
 
-    **What is not detected**: the formula assumes one most likely point per :math:`w`. Where
-    there is a second one about as likely, the result is wrong without a warning. This happens
-    with outliers in small samples, and with a complicated :math:`g` of many means. A cdf that
-    decreases somewhere is a sign of it. When in doubt, compare a few points with a simulation.
+    **A second maximum**: the formula assumes one most likely point per :math:`w`, and follows
+    the one that starts at the centre. Where there is a second one about as likely, the result
+    is wrong. This happens with outliers in small samples, and with a complicated :math:`g` of
+    many means. The class searches for a second one from several starting points, and gives a
+    ``RuntimeWarning`` if its tail probability is over 5% of that of the first. It does not
+    change the result. The search can miss one: when in doubt, compare a few points with a
+    simulation.
 
     For the correlation of Efron's 15 law schools, the cdf is within 3% of the exact
     bootstrap distribution, down to probabilities of 0.002, and within 0.011 everywhere, see
@@ -89,6 +97,10 @@ class SmoothFunctionSaddlePointApprox:
     support : tuple of float, optional
         Known bounds of :math:`W`, e.g., ``(-1, 1)`` for a correlation. The cdf is 0 up to the
         lower and 1 from the upper bound on. Default the real line.
+    starts : int, optional
+        The largest number of starting points of the search for a second maximum, at each step
+        of the path. Default 10. The search takes a few times as long as the path itself, but
+        its result is kept, so only the first points asked for are slower. 0 turns it off.
 
     Attributes
     ----------
@@ -126,13 +138,20 @@ class SmoothFunctionSaddlePointApprox:
     _max_step, _min_fraction, _max_nodes = 0.35, 1e-4, 400
     # Within this many standard deviations of the centre the correction term is interpolated
     _window = 0.05
+    # A second maximum counts from this fraction of the tail probability of the first
+    _weight_tol = 0.05
+    # The rays of the search for it: how many, and the lengths of the saddle point along them
+    _num_rays, _radii = 200, np.arange(0.5, 10.1, 0.5)
 
-    def __init__(self, cgf, g, dg=None, d2g=None, support=(-np.inf, np.inf)):
+    def __init__(self, cgf, g, dg=None, d2g=None, support=(-np.inf, np.inf), starts=10):
         if not isinstance(cgf, MultivariateCumulantGeneratingFunction):
             raise TypeError("cgf should be a MultivariateCumulantGeneratingFunction")
         lower, upper = (float(b) for b in support)
         if not lower < upper:
             raise ValueError("support should be an interval (lower, upper)")
+        if int(starts) != starts or starts < 0:
+            raise ValueError("starts should be a nonnegative integer")
+        self.starts = int(starts)
         self.cgf, self.g, self.dg, self.d2g, self.support = cgf, g, dg, d2g, (lower, upper)
         k = cgf.dim
         self._mean = np.asarray(cgf.dK0, dtype=float).reshape(k)
@@ -167,6 +186,8 @@ class SmoothFunctionSaddlePointApprox:
         self._nodes = {-1: [start], 1: [start]}
         self._fraction = {-1: 1.0, 1: 1.0}
         self._correction_cache = {}
+        self._rays_cache = None
+        self._weight_cache = {}
 
     # ------------------------------------------------------------------------------------
     # The standardized statistic (g - center) / std and its derivatives along the columns of E
@@ -250,7 +271,7 @@ class SmoothFunctionSaddlePointApprox:
             return None
         return step if np.all(np.isfinite(step)) else None
 
-    def _newton(self, w, s, lam, max_iter=40):
+    def _newton(self, w, s, lam, max_iter=40, either_sign=False):
         """Newton's method with step halving for the constrained maximum at ``w``."""
         now = self._residual(w, s, lam)
         for _ in range(max_iter):
@@ -261,7 +282,7 @@ class SmoothFunctionSaddlePointApprox:
             if not np.all(np.isfinite(B)):
                 return None
             if size < 1e-11:
-                return self._solution(w, s, lam, a, B)
+                return self._solution(w, s, lam, a, B, either_sign)
             step = self._bordered(B, a, res, gap)
             if step is None:
                 return None
@@ -274,16 +295,18 @@ class SmoothFunctionSaddlePointApprox:
                 scale = scale / 2 if size > 1e-8 else 0.0
             else:
                 # Rounding errors of g and its numerical derivatives stop the decrease
-                return self._solution(w, s, lam, a, B) if size < 1e-6 else None
+                return self._solution(w, s, lam, a, B, either_sign) if size < 1e-6 else None
             s, lam, now = s + scale * ds, lam + scale * step[-1], new
         return None
 
-    def _solution(self, w, s, lam, a, B):
-        """The parts of the formulas; None if this is no constrained maximum."""
+    def _solution(self, w, s, lam, a, B, either_sign=False):
+        """The parts of the formulas; None if this is no constrained maximum. On the path from the
+        centre, g moves away from the centre where the density falls; a second maximum can also
+        have the other sign of ``lam``."""
         slope = float(np.linalg.norm(a))
         T = np.linalg.qr(a[:, None], mode="complete")[0][:, 1:]
         val = np.linalg.eigvalsh(T.T @ B @ T)
-        if np.any(val <= 1e-10) or lam * w > 0:
+        if np.any(val <= 1e-10) or (lam * w > 0 and not either_sign):
             return None
         t = self._to_t @ s
         x = np.asarray(self.cgf.dK(t, loc=self._loc), dtype=float).reshape(len(s))
@@ -291,7 +314,7 @@ class SmoothFunctionSaddlePointApprox:
         if not np.isfinite(r2):
             return None
         volume = slope * float(np.sqrt(np.prod(val)))
-        r = float(np.sign(w) * np.sqrt(max(r2, 0.0)))
+        r = float((1 if w >= 0 else -1) * np.sqrt(max(r2, 0.0)))
         return _Solution(w, s, lam, slope, r, -lam * volume, volume)
 
     def _move(self, start, w):
@@ -339,6 +362,157 @@ class SmoothFunctionSaddlePointApprox:
                 return True
             self._fraction[side] /= 4
         return False
+
+    # ------------------------------------------------------------------------------------
+    # The search for a second constrained maximum
+    # ------------------------------------------------------------------------------------
+
+    def _rays(self):
+        """Random directions of the saddle point, the standardized ``g`` along each of them and
+        the signed root of the likelihood ratio there, of shape (rays, radii); NaN where ``g`` or
+        the cgf is not defined. The seed is fixed, so results can be repeated."""
+        if self._rays_cache is None:
+            k = len(self._mean)
+            u = np.random.default_rng(0).standard_normal((self._num_rays // 2, k))
+            u = np.concatenate([np.eye(k), u])
+            u = np.concatenate([u, -u]) / np.tile(np.linalg.norm(u, axis=1), 2)[:, None]
+            s = (u[:, None, :] * self._radii[:, None]).reshape(-1, k)
+            t = s @ self._to_t.T
+            x = np.asarray(self.cgf.dK(t, loc=self._loc), dtype=float).reshape(-1, k)
+            r2 = 2 * (np.sum(t * x, axis=1) - np.asarray(self.cgf.K(t, loc=self._loc)))
+            values = np.full(len(s), np.nan)
+            for i in np.flatnonzero(np.isfinite(r2) & np.all(np.isfinite(x), axis=1)):
+                try:
+                    values[i] = self._g(self._mean + x[i])
+                except (ArithmeticError, ValueError):
+                    pass  # g is not defined everywhere
+            shape = len(u), len(self._radii)
+            r = np.sqrt(np.maximum(r2, 0))
+            # All rays start at the centre
+            values, r = (np.c_[np.zeros(len(u)), v.reshape(shape)] for v in (values, r))
+            self._rays_cache = u, values, r
+        return self._rays_cache
+
+    def _starting_points(self, w):
+        """Points where a ray crosses ``g = w``, the likeliest first, and not close together."""
+        u, values, r = self._rays()
+        gap = values - w
+        i, j = np.nonzero(gap[:, :-1] * gap[:, 1:] <= 0)
+        if not len(i):
+            return []
+        change = gap[i, j] - gap[i, j + 1]
+        part = np.divide(gap[i, j], change, out=np.zeros(len(i)), where=change != 0)
+        radii = np.r_[0.0, self._radii]
+        s = u[i] * (radii[j] + part * (radii[j + 1] - radii[j]))[:, None]
+        s = s[np.argsort(r[i, j] + part * (r[i, j + 1] - r[i, j]), kind="stable")]
+        out = []
+        while len(s) and len(out) < self.starts:
+            out.append(s[0])
+            s = s[np.linalg.norm(s - s[0], axis=1) > 0.5 * np.linalg.norm(s[0]) + 1e-6]
+        return out
+
+    def _climb(self, w, s, is_new):
+        """The point and multiplier of the constrained maximum at ``w`` uphill from ``s``, to a few
+        digits, or None. Most searches end at the same maximum, so they stop close to one that
+        is not new, and the gradient of ``g`` is only of second order."""
+        known, h = {}, 2e-3
+
+        def gradient(x):
+            if self.dg is not None:
+                return self._gradient(x, self._from_y)
+            steps = h * self._from_y.T
+            return np.array([self._g(x + e) - self._g(x - e) for e in steps]) / (2 * h)
+
+        def parts(s):
+            key = s.tobytes()
+            if key not in known:
+                if not is_new(s):
+                    raise _KnownMaximum
+                t = self._to_t @ s
+                x = np.asarray(self.cgf.dK(t, loc=self._loc), dtype=float).reshape(len(s))
+                C = np.asarray(self.cgf.d2K(t), dtype=float).reshape(len(s), len(s))
+                C = self._to_t.T @ C @ self._to_t
+                rate = t @ x - float(np.squeeze(self.cgf.K(t, loc=self._loc)))
+                x = self._mean + x
+                known[key] = rate, C, self._g(x) - w, gradient(x)
+            return known[key]
+
+        res = spo.minimize(
+            lambda s: (parts(s)[0], parts(s)[1] @ s),
+            s,
+            jac=True,
+            method="SLSQP",
+            constraints={
+                "type": "eq",
+                "fun": lambda s: parts(s)[2],
+                "jac": lambda s: parts(s)[1] @ parts(s)[3],
+            },
+            options={"maxiter": 50, "ftol": 1e-6},
+        )
+        if not (res.success and np.all(np.isfinite(res.x))):
+            return None
+        a = parts(res.x)[3]
+        return res.x, -(res.x @ a) / (a @ a)
+
+    def _others(self, node):
+        """The constrained maxima at the same ``w`` as ``node``, other than ``node``."""
+        found = [node]
+
+        def is_new(s):
+            return all(np.linalg.norm(s - o.s) > 1e-2 * (1 + np.linalg.norm(o.s)) for o in found)
+
+        for s in self._starting_points(node.w):
+            try:
+                top = self._climb(node.w, s, is_new)
+                if top is None:
+                    continue
+                sol = self._newton(node.w, *top, either_sign=True)
+            except (ArithmeticError, ValueError, np.linalg.LinAlgError):
+                continue
+            if sol is not None and is_new(sol.s):
+                found.append(sol)
+        return found[1:]
+
+    def _weight(self, node):
+        """The tail probability beyond the other maxima at a node of the path, as a fraction of
+        that beyond the node itself."""
+        if node.w not in self._weight_cache:
+            total = 0.0
+            for o in self._others(node):
+                r, q = abs(o.r), abs(o.q)
+                total += norm.sf(r + np.log(q / r) / r) if r > 0 and q > 0 else 0.5
+            own = self._cdf_at(node.w, "LR", node.w >= 0) if total > 0 else 1.0
+            own = own if own > 0 else norm.sf(abs(node.r))
+            self._weight_cache[node.w] = total / max(own, np.finfo(float).tiny)
+        return self._weight_cache[node.w]
+
+    def _warn(self, w, stacklevel):
+        """Warn if there is a second maximum at one of the standardized points ``w``. The search
+        is at the nodes of the path on both sides of each point, and is kept."""
+        if not self.starts:
+            return
+        bad, weight = [], 0.0
+        for v in w:
+            nodes = self._nodes[1 if v >= 0 else -1]
+            i = next((i for i, n in enumerate(nodes) if abs(n.w) >= abs(v)), None)
+            if i is None:
+                continue  # No solution, the result is NaN
+            with np.errstate(all="ignore"):
+                here = max(self._weight(n) for n in nodes[max(i - 1, 0) : i + 1])
+            if here > self._weight_tol:
+                bad.append(self.center + self.std * v)
+                weight = max(weight, here)
+        if bad:
+            where = f"w = {bad[0]:.6g}"
+            if len(bad) > 1:
+                where = f"{len(bad)} points between w = {min(bad):.6g} and {max(bad):.6g}"
+            warnings.warn(
+                f"There is a second constrained maximum at {where}, which the result leaves "
+                f"out. Its tail probability is up to {weight:.2g} times that of the first. "
+                "Compare with a simulation.",
+                RuntimeWarning,
+                stacklevel=stacklevel,
+            )
 
     # ------------------------------------------------------------------------------------
     # Distribution function, density and quantiles
@@ -395,14 +569,18 @@ class SmoothFunctionSaddlePointApprox:
         """``f`` at the standardized points, with the values outside the support given."""
         wrapper = PandasWrapper(w)
         wa = np.asarray(w, dtype=float)
-        out = np.empty(wa.shape)
+        out, inside = np.empty(wa.shape), []
         for idx, v in np.ndenumerate(wa):
             if v <= self.support[0]:
                 out[idx] = below
             elif v >= self.support[1]:
                 out[idx] = above
             else:
-                out[idx] = f((v - self.center) / self.std)
+                v = (v - self.center) / self.std
+                out[idx] = f(v)
+                if not np.isnan(out[idx]):
+                    inside.append(v)
+        self._warn(inside, 4)
         out = np.where(np.isnan(out), fillna, out)
         return float(out) if out.ndim == 0 else wrapper.wrap(out)
 
@@ -491,7 +669,9 @@ class SmoothFunctionSaddlePointApprox:
             raise ValueError("q must lie in (0, 1)")
         out = np.empty(qa.shape)
         for idx, v in np.ndenumerate(qa):
-            out[idx] = self.center + self.std * self._ppf_at(v, backend, tail == "upper")
+            out[idx] = self._ppf_at(v, backend, tail == "upper")
+        self._warn(out[~np.isnan(out)], 3)
+        out = self.center + self.std * out
         out = np.where(np.isnan(out), fillna, out)
         return float(out) if out.ndim == 0 else wrapper.wrap(out)
 
