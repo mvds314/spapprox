@@ -1,6 +1,6 @@
 # Plan: the distribution of a smooth function of several means
 
-Status: phase 1 done in 27.1.12, the warning of phase 3 in 27.1.17, the rest open.
+Status: phase 1 done in 27.1.12, phase 3 in 27.1.17 (a warning) and 27.1.18 (adding up), the rest open.
 
 **Goal.** The cdf and the quantiles of `W = g(X)`, for a random vector `X` of any dimension `k` with
 a known joint cgf `K` and a smooth scalar function `g`. The leading case is the bootstrap: `X` is a
@@ -76,25 +76,48 @@ of `g`, nor under a linear map of `X`.
   solution where `B_T` is not positive definite, counts as a failure.
 - **Two maxima.** Before the fold, another constrained maximum can already be higher. Formula (3)
   has no single peak then, and the path from the centre does not notice. The paper's 14-dimensional
-  statistic has such a case. The class searches for it and warns, see below.
+  statistic has such a case. The class searches for it and adds it, see below.
 - **Out of [0, 1].** (3) is not bounded. Where it leaves `[0, 1]`, the `r*` form replaces it.
 
-## The search for a second maximum
+## Several maxima
 
-- **Where.** At the nodes of the walk on both sides of each `w`, and kept. So the warnings do not
-  depend on earlier calls either, and a sweep costs no more than its nodes.
-- **Starts.** The cgf gives no resamples, so the starts come from 200 random directions of `t` and
-  the axes, with a fixed seed. `g(K'(t))` is tabulated along them once. Each crossing of `g = w` is a
-  start; the likeliest ten are used that are not close together.
-- **Climb** by SLSQP, stopped close to a known maximum, then the same Newton. A second maximum may
-  have `lam` of the other sign: for `g = x^2` the far root is *subtracted* from the tail.
-- **Warn** if the tail probability beyond it is over 5% of that beyond the first. Below that, the
-  error of (3) itself is larger.
-- **Checked** against 2,000,000 resamples: the warnings for correlations of 15 normal pairs and of 50
-  lognormal pairs are real second maxima. For one lognormal sample the cdf at -0.302 is 0.00008, and
-  0.0024 in the simulation. With both tail probabilities added it is 0.0024.
-- **Missed** in one of the comparisons with starts from resamples: a maximum with `r = 3.72` next to
-  `r = 3.29`, far in the tail.
+**Search**
+- The cgf gives no resamples, so the starts come from 200 random directions of `t` and the axes, with
+  a fixed seed. `g(K'(t))` is tabulated along them once. Each crossing of `g = w` is a start; the
+  likeliest ten are used that are not close together.
+- From each, SLSQP, stopped close to a known maximum, then the same Newton. SLSQP often circles around
+  the maximum until its last iteration, so its success flag is ignored.
+- One search can miss a maximum that the next finds. So they are done at the nodes of the walk, in
+  steps of 0.5 in `r`, and each find is followed along the walk: both ways and through the centre up
+  to `|r| = 3`, outwards beyond. This takes the same nodes whatever `w` is asked for.
+
+**Adding up.** A maximum is a half-space `u_j^T z > b_j` of a standard normal `z`: `P_j` its tail by
+(3), `b_j = Phi^(-1)(1 - P_j)`, `u_j` the direction of `t_j` in the standardized coordinates. This is the
+series system of structural reliability. With `P_ij` the probability of both, by the bivariate normal
+distribution:
+- `g` moves on away from the centre beyond it (`lam` of the usual sign): `P_j - max_i P_ij` is added.
+- `g` turns back (`lam` of the other sign, e.g. the far root of `x^2` below the centre): `max_i P_ij`
+  is taken off.
+- The density is the derivative of this: each `phi(r_j) / (|a| sqrt(det B_T))` times the share of its
+  boundary outside the others.
+- It is exact for the square of a normal variable, on both sides of the centre.
+
+**Near a fold** `det B_T -> 0` and `P_j` blows up. With several maxima the eigenvalues of `B_T` are at
+least 0.25, so each at most doubles the tail. 0.5 was better for the one sample of Section 4 that was
+tried, and worse for correlations.
+
+**Warning** where that bound applies to, or where there disappears, a maximum with over 5% of the tail.
+
+**Checked** against 400,000 resamples at 15 points between the 0.1% and the 99.9% quantile, the root
+mean square of the log ratio of the tails (of 28 samples, the 14 that changed, medians): 15 normal
+pairs 0.175 -> 0.109, 50 lognormal pairs 0.151 -> 0.076, Section 4 0.215 -> 0.130. Two samples got
+slightly worse, 0.041 -> 0.049 and 0.047 -> 0.049.
+
+**Not solved**
+- Where a maximum disappears close to the centre, the cdf has a kink or a jump. For the lognormal sample
+  of the tests the error there is 0.03 at -0.15 and 0.065 at -0.135, just past the fold, where a
+  warning is given, and it stays up to 0.065 up to the centre, without one.
+- Where the walk itself ends in a fold the result stays NaN, also if another maximum goes on.
 
 ## Tests
 
@@ -108,17 +131,14 @@ of `g`, nor under a linear map of `X`.
 6. Beyond the reachable range: NaN. Result independent of the order of the calls.
 7. Both tails sum to 1; a small upper tail keeps its digits; `ppf` inverts `cdf`.
 8. A second maximum: the square of a normal variable, where both roots are known; a lognormal
-   sample; the statistic of Section 4. No warning for the law school correlation.
+   sample; a smooth maximum of two normals, by integration; the statistic of Section 4. No warning for the law school correlation.
 
 ## Phases
 
 1. [x] The class above, an example with the law school correlation, documentation.
 2. [ ] A wrapper for the bootstrap: data and a function of the observations in, e.g.
    `from_sample(z, g)`, with percentile intervals.
-3. Two maxima.
-   - [x] Search from several starts and warn.
-   - [ ] Add the contributions, each with the sign of its `lam`. Needed before the studentized,
-     z-transformed correlation (`k = 14`, Section 4) is right everywhere. Promising: see "Checked".
+3. [x] Several maxima: search, warn (27.1.17), add the contributions (27.1.18).
 4. [ ] Conditioning on other functions of the means: DiCiccio, Martin and Young (1993) and Wang (1993),
    phase G of `conditional_cdf_plan.md`. The same system with more multipliers, but the 1993 paper
    loses a Jacobian in its written-out example (see the skill `diciccio-conditional-cdf`).

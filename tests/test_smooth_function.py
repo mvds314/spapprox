@@ -12,6 +12,7 @@ import pytest
 import scipy.stats as sps
 
 import spapprox as spa
+from spapprox.spa.smooth import _joint_tail
 
 LSAT = [576, 635, 558, 578, 666, 580, 555, 661, 651, 605, 653, 575, 545, 572, 594]
 GPA = [3.39, 3.30, 2.81, 3.03, 3.44, 3.07, 3.00, 3.43, 3.36, 3.13, 3.12, 2.74, 2.76, 2.88, 2.96]
@@ -260,61 +261,115 @@ def test_fold_is_nan():
 
 
 def _square(loc, **kwargs):
-    """The square of a normal variable, with two known constrained maxima, at -sqrt(w) and sqrt(w)."""
+    """The square of a normal variable, with constrained maxima at -sqrt(w) and sqrt(w)."""
     cgf = spa.multivariate_norm(loc=[loc, 0.0], cov=np.eye(2))
     return spa.SmoothFunctionSaddlePointApprox(cgf, lambda x: x[0] ** 2, **kwargs)
 
 
-@pytest.mark.parametrize("w", [0.04, 0.25, 1.0, 4.0])
-def test_second_maximum_is_found(w):
-    approx = _square(0.5)
-    with pytest.warns(RuntimeWarning, match="second constrained maximum"):
-        F = approx.cdf(w)
-    # The path from the centre gives the root sqrt(w) only, the exact cdf has both
-    assert F == pytest.approx(sps.norm.cdf(np.sqrt(w) - 0.5), rel=1e-6)
-    node = approx._solve((w - approx.center) / approx.std)
-    (other,) = approx._others(node)
-    assert abs(other.r) == pytest.approx(np.sqrt(w) + 0.5, rel=1e-6)
-    exact = sps.ncx2(1, 0.25).cdf(w)
-    assert F - sps.norm.sf(abs(other.r)) == pytest.approx(exact, rel=1e-6)
+@pytest.mark.parametrize("loc", [0.5, -0.3, 4.0])
+def test_two_maxima_of_a_square_are_exact(loc):
+    """Below the centre the second one is taken off, above it is added."""
+    approx, exact = _square(loc), sps.ncx2(1, loc**2)
+    w = np.array([0.04, 0.2, loc**2, 0.3, 1.0, 4.0, 9.0, 20.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for backend in ("LR", "BN", "signed_root"):
+            np.testing.assert_allclose(approx.cdf(w, backend=backend), exact.cdf(w), rtol=1e-7)
+            np.testing.assert_allclose(
+                approx.cdf(w, tail="upper", backend=backend), exact.sf(w), rtol=1e-7
+            )
+        np.testing.assert_allclose(approx.pdf(w), exact.pdf(w), rtol=1e-7)
+        q = [0.1, 0.3, 0.5, 0.9, 0.999]
+        np.testing.assert_allclose(approx.ppf(q), exact.ppf(q), rtol=1e-7)
+    # Without the search, only the root on the side of the mean
+    one = sps.norm.cdf(np.sqrt(w) - abs(loc))
+    np.testing.assert_allclose(_square(loc, starts=0).cdf(w), one, rtol=1e-7)
 
 
-def test_second_maximum_warns_in_every_method():
-    for call in (lambda a: a.pdf(1.0), lambda a: a.ppf(0.6), lambda a: a.cdf([1.0, 2.0])):
-        with pytest.warns(RuntimeWarning, match="second constrained maximum") as record:
-            call(_square(0.5))
-        assert len(record) == 1 and record[0].filename == __file__
+def test_two_maxima_that_overlap():
+    """A smooth maximum of two normals of correlation 0.6: the regions beyond the two maxima
+    share a part. Exact by integration over a grid."""
+    loc, cov, k = [0.3, 0.0], [[1.0, 0.6], [0.6, 1.0]], 6.0
+    x = np.linspace(-8, 8, 801)
+    X, Y = np.meshgrid(x, x)
+    f = sps.multivariate_normal(loc, cov).pdf(np.dstack([X, Y])) * (x[1] - x[0]) ** 2
+    G = np.logaddexp(k * X, k * Y) / k
+    approx = spa.SmoothFunctionSaddlePointApprox(
+        spa.multivariate_norm(loc=loc, cov=cov), lambda x: np.logaddexp(k * x[0], k * x[1]) / k
+    )
+    w = [2.5, 3.0, 3.5]
+    exact = [np.sum(f * np.clip((G - v) / 0.04 + 0.5, 0, 1)) for v in w]
+    np.testing.assert_allclose(approx.cdf(w, tail="upper"), exact, rtol=0.03)
+    h = 1e-3
+    slope = [(approx.cdf(v + h) - approx.cdf(v - h)) / (2 * h) for v in w]
+    np.testing.assert_allclose(approx.pdf(w), slope, rtol=0.05)
+
+
+def test_joint_tail():
+    # By the angle form of the bivariate normal distribution
+    for b1, b2, rho in [(0.0, 0.0, 0.5), (2.0, 2.5, -0.7), (1.0, -0.1, 0.05), (4.0, 3.0, 0.95)]:
+        v = np.linspace(0, np.arcsin(rho), 20_001)
+        e = np.exp(-(b1**2 + b2**2 - 2 * b1 * b2 * np.sin(v)) / (2 * np.cos(v) ** 2))
+        ref = sps.norm.sf(b1) * sps.norm.sf(b2) + np.trapezoid(e, v) / (2 * np.pi)
+        assert _joint_tail(b1, b2, rho) == pytest.approx(ref, rel=1e-6)
+    assert _joint_tail(1.0, 2.0, 1.0) == pytest.approx(sps.norm.sf(2.0), rel=1e-9)
+    assert _joint_tail(1.0, 2.0, -1.0) == pytest.approx(0.0, abs=1e-12)
+    assert _joint_tail(-1.0, 0.5, -1.0) == pytest.approx(
+        sps.norm.cdf(1.0) - sps.norm.cdf(0.5), rel=1e-6
+    )
+    assert _joint_tail(np.inf, 1.0, 0.3) == pytest.approx(0.0, abs=1e-300)
 
 
 def test_no_false_alarm(law):
-    """A plain correlation, and a second maximum too unlikely to matter."""
+    """A plain correlation: no other maximum that matters, so the same result and no warning."""
+    w = TABLE1[:, 0]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        law.cdf(TABLE1[:, 0])
-        law.pdf(TABLE1[:, 0])
+        F, f = law.cdf(w), law.pdf(w)
         law.ppf([0.001, 0.05, 0.5, 0.95, 0.999])
-        _square(4.0).cdf([1.0, 9.0, 16.0, 25.0])
-        _square(0.5, starts=0).cdf(1.0)  # turned off
         _square(0.5).cdf([-1.0, np.nan, np.inf])  # nothing to warn about
+    one = spa.SmoothFunctionSaddlePointApprox(law.cgf, correlation, starts=0)
+    np.testing.assert_allclose(F, one.cdf(w), rtol=1e-3)
+    np.testing.assert_allclose(f, one.pdf(w), rtol=1e-3)
 
 
-def test_second_maximum_of_a_correlation():
-    """A lognormal sample where the second maximum is the higher one. The reference value is from
-    2,000,000 resamples, standard error 0.00003."""
-    u = np.random.default_rng(3).standard_normal((50, 2))
-    x, y = np.exp(u).T
-    approx = spa.SmoothFunctionSaddlePointApprox(correlation_cgf(x, y), correlation)
-    with pytest.warns(RuntimeWarning, match="second constrained maximum"):
-        F = approx.cdf(-0.302)
-    assert F < 2e-4  # the simulation has 0.00238
-    node = approx._solve((-0.302 - approx.center) / approx.std)
-    assert min(abs(o.r) for o in approx._others(node)) < abs(node.r) - 0.5
-    assert approx._weight(node) * F == pytest.approx(0.00238, rel=0.1)
+@pytest.fixture(scope="module")
+def lognormal():
+    """The correlation of a lognormal sample, with two maxima below -0.14."""
+    x, y = np.exp(np.random.default_rng(3).standard_normal((50, 2))).T
+    return spa.SmoothFunctionSaddlePointApprox(correlation_cgf(x, y), correlation)
+
+
+def test_two_maxima_of_a_correlation(lognormal):
+    """The reference values are from 1,000,000 resamples, standard error at most 0.0004."""
+    w = np.array([-0.30, -0.27, -0.24, -0.21, -0.18])
+    sim = np.array([0.00253, 0.00663, 0.01718, 0.04700, 0.12517])
+    F = lognormal.cdf(w)
+    np.testing.assert_allclose(F, sim, rtol=0.08)
+    one = spa.SmoothFunctionSaddlePointApprox(lognormal.cgf, correlation, starts=0)
+    assert np.all(one.cdf(w) < 0.7 * sim)
+    np.testing.assert_allclose(lognormal.pdf(w[:4]), [0.0875, 0.2155, 0.5879, 1.6470], rtol=0.06)
+    np.testing.assert_allclose(lognormal.ppf(F), w, atol=1e-9)
+    # The second one is found everywhere, without holes
+    assert np.all(np.diff(lognormal.cdf(np.linspace(-0.31, -0.16, 31))) > 0)
+
+
+def test_warning_where_a_maximum_disappears(lognormal):
+    q = lognormal.cdf(-0.3)
+    for call in (
+        lambda: lognormal.cdf([-0.3, -0.145, 0.0]),
+        lambda: lognormal.pdf(-0.145),
+        lambda: lognormal.ppf([q, 0.314]),
+    ):
+        with pytest.warns(RuntimeWarning, match="disappears") as record:
+            call()
+        assert len(record) == 1 and record[0].filename == __file__
 
 
 @pytest.mark.slow
 def test_second_maximum_of_a_studentized_correlation():
-    """k = 14, Section 4 of the paper, on made-up data. Around 16 there are two maxima."""
+    """k = 14, Section 4 of the paper, on made-up data. Around 16 there are two maxima,
+    and one is about to disappear."""
     n = 31
     u = np.random.default_rng(31).standard_normal((n, 3))
     a, b = (sps.zscore(u[:, 0] + 0.5 * u[:, i]) for i in (1, 2))
@@ -342,22 +397,24 @@ def test_second_maximum_of_a_studentized_correlation():
 
     approx = spa.SmoothFunctionSaddlePointApprox(bootstrap_means(z), g)
     with warnings.catch_warnings():
-        warnings.filterwarnings("error", message="There is a second")
+        warnings.filterwarnings("error", message="The result is rough")
         approx.cdf(10.0)
-    with pytest.warns(RuntimeWarning, match="second constrained maximum"):
-        approx.cdf(16.0)
+    with pytest.warns(RuntimeWarning, match="disappears"):
+        # 100,000 resamples. Without the second maximum 0.9902
+        assert approx.cdf(16.0) == pytest.approx(0.98612, abs=6e-3)
 
 
-def test_second_maximum_does_not_depend_on_earlier_calls():
-    def message(approx, w):
-        with pytest.warns(RuntimeWarning) as record:
-            approx.cdf(w)
-        return str(record[0].message)
+def test_other_maxima_do_not_depend_on_earlier_calls(lognormal):
+    w = np.array([-0.2, 0.1, -0.33, -0.12, -0.28])
 
-    used = _square(0.5)
-    with pytest.warns(RuntimeWarning):
-        used.cdf([9.0, 0.01, 2.0])
-    assert message(used, 4.0) == message(_square(0.5), 4.0)
+    def new():
+        return spa.SmoothFunctionSaddlePointApprox(lognormal.cgf, correlation)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        F = new().cdf(w)
+        np.testing.assert_array_equal(F, new().cdf(w[::-1])[::-1])
+        np.testing.assert_array_equal(F[2], new().cdf(w[2]))
 
 
 def test_order_of_calls_does_not_matter(law):
