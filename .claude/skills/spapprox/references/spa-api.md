@@ -753,7 +753,7 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
 
 ## `SmoothFunctionSaddlePointApprox`
 
-`SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support)`, `spa/smooth.py`: `P(g(X) <= w)`
+`SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support, starts=10)`, `spa/smooth.py`: `P(g(X) <= w)`
 for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan.md`.
 
 - Works in standardized coordinates throughout: `s` with `t = _to_t @ s`, `X = E[X] + _from_y @ y` of
@@ -766,7 +766,17 @@ for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan
 - Numerical derivatives of `g` are fourth-order central differences along the columns of the root
   of the tilted covariance matrix: about `2 k^2` calls of `g` per Hessian. About 20 ms per point for `k = 5`.
 - `_central_correction`: within 0.05 `std` of the centre `1/r - 1/q` is a cubic through four points.
-- Not noticed: a second constrained maximum (phase 3 of the plan). Lognormal samples of 50 gave errors up
+- Several constrained maxima: `_others(node)` finds them at the nodes (`_search` climbs from where the
+  `_rays` cross `g = w`; `_follow` traces finds along the path), `_others_at(sol)` moves them to `w`.
+  `_combined_tail` adds the tails as half-spaces, without what they share (`_joint_tail`), or takes off
+  those where `lam` has the other sign; `_combined_pdf` is its derivative. `_Solution.capped` bounds
+  the eigenvalues of `B_T` at 0.25, as the tail is infinite at a fold.
+- Folds: `_extend` switches to another maximum where the path ends (`_switches`). `_fold(side, i)` tells
+  whether a maximum is lost between two nodes (`_lost`) and holds a `_FoldIntegral`, an integral over the direction
+  between the maxima; `_near_folds` and `_blend` mix it in up to 2 in `r` away. Not for `"signed_root"`.
+  `_warn` / `_is_rough` warn where the integral fails.
+- First use costs 3-25 s for `k = 5`, one or two minutes for `k = 14`; `starts=0` follows one maximum only.
+- Lognormal samples of 50 gave errors up
   to 0.05 for a correlation; normal samples of 15 at most 0.015, of 30 at most 0.005.
 
 ## Mixtures of approximations

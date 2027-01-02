@@ -288,10 +288,12 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   `"integrate"`, as Huber's kinks break Laplace and Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`,
   and take `outlier=` (index or indices, with `tail_tol`): a mixture over the outliers' resample counts,
   `"integrate"` only; the studentized mean needs it whenever there is an outlier.
-- `SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support)` (`spa/smooth.py`) -- `W = g(X)`
+- `SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support, starts=10)` (`spa/smooth.py`) -- `W = g(X)`
   for a scalar `g` and a vector `X` of any dimension (DiCiccio, Martin and Young, 1994), e.g. a
   bootstrapped correlation (five means): `cdf` (`"LR"`, `"BN"`, `"signed_root"`; both tails), `ppf`,
-  unnormalized `pdf`. NaN where there is no constrained solution; a second maximum is not detected.
+  unnormalized `pdf`. NaN where there is no constrained solution; several constrained maxima are searched
+  for and added up, with an integral across the folds
+  where one disappears (`starts=0` turns it off).
   Takes `w`, no `t`. Not a `SaddlePointApprox` subclass.
 - `MarginalSaddlePointApprox(cgf, g, g_inv)` -- marginal of `Y_1` where `X = g(Y)` has a
   bivariate cgf (Daniels-Young), e.g. the noncentral t. `spa.imhof_sf` is Imhof's exact tail of

@@ -1800,6 +1800,8 @@ Accuracy and documentation:
       `laplace().K(1e-9)` is 0, exact 1e-18; at 1e-7 the relative error is -8e-4. `asymmetric_laplace(1.0).K(1e-9)` is -1.1e-16,
       negative although the mean is 0. Use `-np.log1p(-t * t)`, and `-np.log1p(-t / k) - np.log1p(k * t)`: 1e-18 and 1.00000015e-18.
       No effect on a cdf seen (mean of 400 Laplace variables, from 1e-6 to 0.5 standard deviations). Retested on 27.1.14.
+      The same in `noncentral_chi2` (`:1414`): `noncentral_chi2(3, 2).K(1e-12)` has a relative error of -1.3e-5 (27.1.17). Use
+      `np.log1p(-2 * t)`.
 - [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
       a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
 - [x] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
@@ -1881,6 +1883,27 @@ Missing features, only if wanted. Searched for in the code, not found:
     `(-0.474457979595, -0.13968253968, 0.644756865709, -0.44437239399, 1.35292347957)`
   - Tried with `UnivariateSaddlePointApprox`: the tail of a sum of five is within 1.1% of the exact one. Code: the skill's
     `references/laplace-implementation/examples.md`.
+- [ ] Optional: a noncentral chi factory, `noncentral_chi(df, nc, scale)`, the law of `sqrt(X)` with `X` as `noncentral_chi2(df, nc)`, from
+      the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 29). `df = 2` is the Rice law,
+      `scipy.stats.rice(sqrt(nc))`; `df = 1` the absolute value of a normal with mean `sqrt(nc)`; `nc = 0` is `chi`. Not in the library on
+      27.1.17. The book gives no cgf; the formulas are derived in the skill.
+  - Finite for every real `t`; `dK` runs over `(0, inf)`. Density `y^(df/2) d^(1-df/2) I_(df/2-1)(d y) exp(-(y^2 + nc) / 2)`, `d = sqrt(nc)`.
+    Closed form for `df = 1`: `K = t^2/2 + log(exp(t d) Phi(t + d) + exp(-t d) Phi(t - d))`. None for `df = 2`: integrate the tilted
+    density, as `_chi_tilted` does for `chi`; use `scipy.special.ive`, as `iv` overflows.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `df = 2, nc = 4`: `t = 1`:
+    `(2.71202047032, 3.16833793398, 0.937514814011, 0.0533051961484, -0.0679407728262)`; `t = -2.5`:
+    `(-3.62061369442, 0.858959095802, 0.301943259147, 0.158768731441, 0.0830835745697)`
+  - Tried with `UnivariateSaddlePointApprox`: upper tails within 0.6% for one Rice variable and 0.2% for a sum of three.
+    Code: the skill's `references/ncchisq-implementation/examples.md`. For a single variable point to `scipy.stats.rice`, which is exact.
+- [ ] Optional: the logarithm of a noncentral chi-squared variable, for products of independent ones (same skill and chapter). `t > -df/2`:
+      `K = t log 2 + gammaln(df/2 + t) - gammaln(df/2) + log 1F1(-t; df/2; -nc/2)`. For the derivatives use the Poisson mixture over `j` with
+      weights `(nc/2)^j / j! * Gamma(df/2 + j + t) / Gamma(df/2 + j)`, normalized: `dK` is `log 2` plus the mean of `psi(df/2 + j + t)`, `d2K`
+      the mean of `psi'` plus the variance of `psi`. Nothing cancels. `nc = 0` is a shifted `loggamma`.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `df = 3, nc = 2`: `t = 1.5`:
+    `(2.59349096915, 2.05979979153, 0.34180177615, -0.134614048178, 0.107231013529)`; `t = -1`:
+    `(-0.619748947373, -0.569555467182, 4.72981995682, -16.6593469166, 97.1893636926)`
+- [ ] Documentation, low priority: `noncentral_chi2` refuses `df = 0`, which is a proper law with an atom `exp(-nc/2)` at 0 (Siegel 1979). It is
+      `compound_poisson(nc / 2, 2 * exponential())`, and that works (27.1.17). A line in the docstring would help.
 - [ ] A generalized inverse Gaussian factory, as `scipy.stats.geninvgauss(theta, sqrt(psi * chi), scale=sqrt(chi / psi))`, from the
       `johnson-continuous-vol1` skill (Johnson, Kotz and Balakrishnan 1994, Chapter 15): density proportional to
       `x^(theta-1) exp(-(chi / x + psi x) / 2)`. `theta = -1/2` is `inverse_gaussian`. Not in the library on 27.1.10. The book gives
@@ -1919,15 +1942,13 @@ Missing features, only if wanted. Searched for in the code, not found:
 - [ ] Bootstrap: BCa and ABC intervals (DiCiccio and Efron); balanced and antithetic resampling (Gigli); an `r*` form of the
       conditional tail.
 - [x] More than two means (DiCiccio, Martin and Young): `SmoothFunctionSaddlePointApprox` (27.1.12), see
-      `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, a second constrained maximum (not detected),
-      conditioning.
-- [ ] **Next:** let `SmoothFunctionSaddlePointApprox` notice a second constrained maximum (phase 3 of
-      `docs/smooth_function_cdf_plan.md`). Two sets of means can be about equally likely to give the same `g(x) = w`. The class
-      follows one of them from the centre, so its cdf can then be wrong without a warning. Seen for the studentized, z-transformed
-      correlation (14 means), not for a plain correlation (5 means).
-  - Search from several starts, e.g. resamples with `g` near `w`, as `branches(w)` in the `diciccio-bootstrap-distributions` skill
-    (`references/implementation/examples.md`). Then at least warn or return NaN; adding the contributions may come later.
-  - Test on a case with two known maxima, and check that a plain correlation gives no false alarm.
+      `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, conditioning.
+- [x] `SmoothFunctionSaddlePointApprox` searches for a second constrained maximum and warns (27.1.17, `starts=`).
+- [x] `SmoothFunctionSaddlePointApprox` adds up several constrained maxima, without what they share (27.1.18).
+- [x] `SmoothFunctionSaddlePointApprox` past a fold: the path goes on at another maximum, and an integral across the fold
+      replaces the sum near it (27.1.20).
+- [ ] Speed of `SmoothFunctionSaddlePointApprox` with folds: one or two minutes for 14 means, mostly numerical Hessians of `g`. A `g` that takes
+      many points at once would help most.
 - [ ] A hazard from the scaled density.
 - [ ] A Weibull factory, `weibull(shape, scale)`, as `scipy.stats.weibull_min`, which also gives the generalized extreme value law, from
       the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 22, (22.183)). The book gives no cgf.
