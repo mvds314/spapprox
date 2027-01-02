@@ -172,6 +172,7 @@ domain through the matching `Domain` operation):
 | `cgf + 3`, `cgf - 3` | shift: adjusts `loc` |
 | `cgf1 + cgf2` | **sum of independent variables**; domains intersect |
 | `2 * cgf`, `cgf / 2` | scaling: adjusts `loc` and `scale` |
+| `cgf.tilt(s)`, `mcgf.tilt(s)` | exponential tilt (Esscher), density `e^{sx - K(s)} f(x)`, cgf `K(t + s) - K(s)`, domain shifted by `-s`; `E[e^{sX}; X <= x] = e^{K(s)} P_s(X <= x)`, so an option price is two cdfs |
 | `mcgf[i]`, `mcgf[[0, 2]]`, `mcgf[1:]` | marginals (other components set to zero) |
 | `mcgf.ldot(A)` | $AX$; matrix -> multivariate, **vector -> univariate** |
 | `mcgf.stack(other)` / `from_cgfs(...)` | join into a bigger random vector |

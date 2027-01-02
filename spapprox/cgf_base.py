@@ -1496,6 +1496,113 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         else:
             raise ValueError("Can only multiply with a scalar")
 
+    def tilt(self, s):
+        r"""
+        Exponential tilt (Esscher transform): reweight the distribution by
+        :math:`e^{sx}`. The density (or probability function) becomes
+        :math:`e^{sx-K(s)}f(x)`, with cumulant generating function
+
+        .. math::
+            K_s(t) = K(t+s) - K(s),
+
+        finite where :math:`t+s` is in the domain of :math:`K`. Its derivatives are those of
+        :math:`K`, shifted by :math:`s`, so the mean becomes :math:`K'(s)`. A tilted normal,
+        gamma or Poisson variable is again normal, gamma or Poisson.
+
+        Its use is the exponential tail expectation
+
+        .. math::
+            \mathbb{E}\left[e^{sX}1_{X\leq x}\right] = e^{K(s)}P_s(X\leq x),
+
+        with :math:`P_s` the tilted distribution. For a log price :math:`X` and :math:`s=1` it
+        writes an option price as two tail probabilities (Rogers and Zane, 1999): a put with
+        strike :math:`e^\alpha` is worth, before discounting,
+        :math:`e^\alpha P(X\leq\alpha)-e^{K(1)}P_1(X\leq\alpha)`.
+
+        Parameters
+        ----------
+        s : float
+            The tilt, a point where :math:`K` is finite.
+
+        Returns
+        -------
+        UnivariateCumulantGeneratingFunction
+            The cgf of the tilted variable.
+
+        Raises
+        ------
+        ValueError
+            If :math:`K(s)` is not finite.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> import spapprox as spa
+        >>> cgf = spa.gamma(a=2, scale=2).tilt(0.25)  # gamma(a=2, scale=4)
+        >>> round(float(cgf.dK0), 10), round(float(cgf.d2K0), 10)
+        (8.0, 32.0)
+
+        A put with strike 1 on a lognormal price, which is the Black-Scholes price:
+
+        >>> cgf = spa.norm(loc=-0.02, scale=0.2)
+        >>> spot = spa.UnivariateSaddlePointApprox(cgf)
+        >>> share = spa.UnivariateSaddlePointApprox(cgf.tilt(1))
+        >>> round(float(spot.cdf(x=0.0) - np.exp(cgf.K(1)) * share.cdf(x=0.0)), 6)
+        0.079656
+
+        References
+        ----------
+        [1] Rogers, Zane (1999) - Saddlepoint approximations to option prices
+        [2] Butler (2007) - Saddlepoint Approximations with Applications, Section 2.4.5
+        """
+        s = _unwrap_scalar(s)
+        if not pd.api.types.is_number(s):
+            raise ValueError("s should be a scalar")
+        if not (np.isfinite(s) and np.isfinite(self.K(s))):
+            raise ValueError(f"The tilt needs a finite K(s), got s={s}")
+        return self._tilt_raw(self.scale * s)
+
+    def _tilt_raw(self, h):
+        """
+        Tilt the standardized variable by ``h``, and keep ``loc`` and ``scale``: with
+        ``X = scale * Z + loc``, a tilt of ``X`` by ``s`` is one of ``Z`` by ``scale * s``.
+        """
+        if self._terms is not None:
+            # The terms of a sum are tilted one by one, and stay independent
+            terms = tuple((cgf._tilt_raw(sc * h), loc, sc) for cgf, loc, sc in self._terms)
+            funcs = {name: _add_terms(terms, name) for name in ("K", "dK", "d2K", "d3K", "d4K")}
+        else:
+            terms = None
+            Kh = self.K(h, loc=0, scale=1)
+            # The methods, not the callables behind them: these mask points that rounding puts
+            # outside the domain, and supply the derivatives that were not given
+            funcs = {
+                "K": lambda z: self.K(z + h, loc=0, scale=1) - Kh,
+                "dK": lambda z: self.dK(z + h, loc=0, scale=1),
+                "d2K": lambda z: self.d2K(z + h, loc=0, scale=1),
+            }
+            # Left out if numerical, as the approximations check whether they are exact
+            if self._has_analytic_d3K():
+                funcs["d3K"] = lambda z: self.d3K(z + h, loc=0, scale=1)
+            if self._has_analytic_d4K():
+                funcs["d4K"] = lambda z: self.d4K(z + h, loc=0, scale=1)
+        if self._dK_inv is not None:
+            funcs["dK_inv"] = lambda x, dK_inv=self._dK_inv: dK_inv(x) - h
+        out = UnivariateCumulantGeneratingFunction(
+            funcs.pop("K"),
+            loc=self.loc,
+            scale=self.scale,
+            domain=self.domain.add(-h),
+            numdiff_backend=self._numdiff_backend,
+            **funcs,
+        )
+        out._terms = terms
+        out._dK_range = self._dK_range  # a tilt does not change the support
+        if self._raw_points is not None:
+            x, p = self._raw_points
+            out._raw_points = (x, p * np.exp(h * x - self.K(h, loc=0, scale=1)))
+        return out
+
 
 def _diagonal_tensor(v, rank):
     """
@@ -3898,6 +4005,70 @@ class MultivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
                 )
         else:
             raise ValueError("Invalid shape")
+
+    def tilt(self, s):
+        r"""
+        Exponential tilt (Esscher transform): reweight the distribution by
+        :math:`e^{<s,x>}`. The cumulant generating function becomes
+
+        .. math::
+            K_s(t) = K(t+s) - K(s),
+
+        finite where :math:`t+s` is in the domain of :math:`K`. Its derivatives are those of
+        :math:`K`, shifted by :math:`s`. See :meth:`UnivariateCumulantGeneratingFunction.tilt`.
+
+        Parameters
+        ----------
+        s : array_like
+            The tilt, a vector of length :attr:`dim` where :math:`K` is finite. A scalar is
+            broadcast to such a vector.
+
+        Returns
+        -------
+        MultivariateCumulantGeneratingFunction
+            The cgf of the tilted vector.
+
+        Raises
+        ------
+        ValueError
+            If :math:`K(s)` is not finite.
+
+        Examples
+        --------
+        The mean of a normal vector moves by the covariance matrix times :math:`s`:
+
+        >>> import spapprox as spa
+        >>> cgf = spa.multivariate_norm(loc=[0, 0], cov=[[1, 0.5], [0.5, 1]])
+        >>> cgf.tilt([1, 0]).dK0.round(10).tolist()
+        [1.0, 0.5]
+
+        References
+        ----------
+        [1] Butler (2007) - Saddlepoint Approximations with Applications, Section 2.4.5
+        """
+        s = self._validate_points(np.asarray(s, dtype=float), name="s")
+        if s.ndim != 1:
+            raise ValueError("s should be a single vector")
+        if not (np.all(np.isfinite(s)) and np.isfinite(self.K(s))):
+            raise ValueError(f"The tilt needs a finite K(s), got s={s}")
+        # Tilt the standardized vector Z, with X = scale Z + loc, and keep loc and scale
+        h = np.asarray(self._scale_t(s), dtype=float)
+        Kh = self.K(h, loc=0, scale=1)
+        return MultivariateCumulantGeneratingFunction(
+            lambda z: self.K(z + h, loc=0, scale=1) - Kh,
+            dim=self.dim,
+            loc=self.loc,
+            scale=self.scale,
+            dK=lambda z: self.dK(z + h, loc=0, scale=1),
+            dK_inv=(
+                None if self._dK_inv is None else lambda x, dK_inv=self._dK_inv: dK_inv(x) - h
+            ),
+            d2K=lambda z: self.d2K(z + h, loc=0, scale=1),
+            d3K=lambda z: self.d3K(z + h, loc=0, scale=1),
+            d4K=lambda z: self.d4K(z + h, loc=0, scale=1),
+            domain=self.domain.add(-h if self.domain.dim > 1 else -float(h[0])),
+            numdiff_backend=self._numdiff_backend,
+        )
 
     def stack(self, other):
         """
