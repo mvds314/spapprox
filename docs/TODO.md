@@ -1855,6 +1855,28 @@ Missing features, only if wanted. Searched for in the code, not found:
   - **Done (27.1.1):** `hyperbolic_secant(rho, loc, scale)`, with `theta = pi / 2 * scale`, so that `rho = 1` is
     `scipy.stats.hypsecant`, and `half_logistic(loc, scale)`. The closed form of the half logistic loses its digits for a very
     negative `t`, so below -19 it uses Gauss-Laguerre quadrature. Tests in `tests/test_logistic_laws.py`.
+- [ ] A chi factory, `chi(df=1, scale=1)`, as `scipy.stats.chi(df)`, from the `johnson-continuous-vol1` skill (Johnson, Kotz and
+      Balakrishnan 1994, Chapter 18): the root of a `chi2(df)`. `df = 1` is `half_normal`, `df = 2` the Rayleigh, `df = 3` the Maxwell
+      law; a generalized Rayleigh law is a chi with real `df`. Not in the library on 27.1.7. The book gives no cgf; the formulas are
+      derived in the skill.
+  - Finite for every real `t`, so `Domain()`. With `n = df`, `M(t) = 1F1(n/2; 1/2; t^2/2) + sqrt(2) t Gamma((n+1)/2) / Gamma(n/2) *
+    1F1((n+1)/2; 3/2; t^2/2)`. `df = 2`: `M = 1 + sqrt(2 pi) t exp(t^2/2) Phi(t)`; `df = 3`:
+    `M = 2 (1 + t^2) exp(t^2/2) Phi(t) + sqrt(2/pi) t`.
+  - With `m = dK(t)`: `d2K = n + t m - m^2`, `d3K = m + t d2K - 2 m d2K`, `d4K = 2 d2K + t d3K - 2 d2K^2 - 2 m d3K`. Exact, but they
+    cancel for a large `|t|`: at `t = 80` `d3K` keeps two digits. So use them as a check, and take central moments of the
+    tilted density `y^(n-1) exp(-y^2/2 + t y)` by quadrature: Gauss-Legendre away from 0, Gauss-Jacobi with the factor `y^(n-1)`
+    near 0. For `df` from 0.7 to 400 and `t` from -50 to 80 this gave `K`, `dK` and `d2K` within `5e-13` (relative).
+  - `dK` runs over `(0, inf)`: `dK ~ n / |t|` for `t -> -inf` and `dK ~ t + (n-1) / t` for `t -> inf`, starting values for `dK_inv`.
+    Beyond `t = 1e5` the quadrature fails: at `1e8` `d2K` is 4 to 28% off. The search for the support (`_dK_limit`) goes further than
+    that, so switch to `dK = t + (n-1) / t`, `d2K = 1 - (n-1) / t^2` for a large positive `t`. The left side is fine down to `-1e8`.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `scale = 1`:
+    - `df = 2`, `t = 1.5`: `(2.468753089967, 2.110206403671, 0.7123385394131, 0.1723515178885, -0.05904258726886)`
+    - `df = 2`, `t = -3`: `(-2.450747526398, 0.5323375176252, 0.1196042144532, 0.04618525302651, 0.02287004770289)`
+    - `df = 3`, `t = 0.8`: `(1.434689284103, 2.007375139365, 0.576345161352, 0.154569371264, -0.00855909667769)`
+    - `df = 2.5`, `t = -4`: `(-3.481122724533, 0.5301415572167, 0.09838370044526, 0.03229217911802, 0.01400112714473)`
+  - Tried with `UnivariateSaddlePointApprox` and Lugannani-Rice: the upper tail of a sum of three Rayleigh variables is within 0.2% of
+    the exact one down to `2e-6`. One Rayleigh alone is within 0.6%, a half normal within 2.2%; point to `scipy.stats.chi` there.
+    Code: the skill's `references/chisq-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [x] Finance: a stop-loss or call helper `E[(X - K)^+]`: `expected_excess` of `UnivariateSaddlePointApprox` and
       `MixtureSaddlePointApprox`, also for a lattice (26.12.120).
