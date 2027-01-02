@@ -1,6 +1,6 @@
 # Plan: the distribution of a smooth function of several means
 
-Status: phase 1 done in 27.1.12, phases 2-5 open.
+Status: phase 1 done in 27.1.12, the warning of phase 3 in 27.1.17, the rest open.
 
 **Goal.** The cdf and the quantiles of `W = g(X)`, for a random vector `X` of any dimension `k` with
 a known joint cgf `K` and a smooth scalar function `g`. The leading case is the bootstrap: `X` is a
@@ -41,7 +41,7 @@ of `g`, nor under a linear map of `X`.
 
 ## API
 
-    SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support=(-inf, inf))
+    SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support=(-inf, inf), starts=10)
         .cdf(w, tail="lower", backend="LR", fillna=nan)
         .ppf(q, tail="lower", backend="LR", fillna=nan)
         .pdf(w, fillna=nan)
@@ -76,8 +76,25 @@ of `g`, nor under a linear map of `X`.
   solution where `B_T` is not positive definite, counts as a failure.
 - **Two maxima.** Before the fold, another constrained maximum can already be higher. Formula (3)
   has no single peak then, and the path from the centre does not notice. The paper's 14-dimensional
-  statistic has such a case. Phase 1 documents it; phase 3 is to detect it.
+  statistic has such a case. The class searches for it and warns, see below.
 - **Out of [0, 1].** (3) is not bounded. Where it leaves `[0, 1]`, the `r*` form replaces it.
+
+## The search for a second maximum
+
+- **Where.** At the nodes of the walk on both sides of each `w`, and kept. So the warnings do not
+  depend on earlier calls either, and a sweep costs no more than its nodes.
+- **Starts.** The cgf gives no resamples, so the starts come from 200 random directions of `t` and
+  the axes, with a fixed seed. `g(K'(t))` is tabulated along them once. Each crossing of `g = w` is a
+  start; the likeliest ten are used that are not close together.
+- **Climb** by SLSQP, stopped close to a known maximum, then the same Newton. A second maximum may
+  have `lam` of the other sign: for `g = x^2` the far root is *subtracted* from the tail.
+- **Warn** if the tail probability beyond it is over 5% of that beyond the first. Below that, the
+  error of (3) itself is larger.
+- **Checked** against 2,000,000 resamples: the warnings for correlations of 15 normal pairs and of 50
+  lognormal pairs are real second maxima. For one lognormal sample the cdf at -0.302 is 0.00008, and
+  0.0024 in the simulation. With both tail probabilities added it is 0.0024.
+- **Missed** in one of the comparisons with starts from resamples: a maximum with `r = 3.72` next to
+  `r = 3.29`, far in the tail.
 
 ## Tests
 
@@ -90,14 +107,18 @@ of `g`, nor under a linear map of `X`.
 5. Near the centre: smooth, no jump at the border of the interpolation.
 6. Beyond the reachable range: NaN. Result independent of the order of the calls.
 7. Both tails sum to 1; a small upper tail keeps its digits; `ppf` inverts `cdf`.
+8. A second maximum: the square of a normal variable, where both roots are known; a lognormal
+   sample; the statistic of Section 4. No warning for the law school correlation.
 
 ## Phases
 
 1. [x] The class above, an example with the law school correlation, documentation.
 2. [ ] A wrapper for the bootstrap: data and a function of the observations in, e.g.
    `from_sample(z, g)`, with percentile intervals.
-3. [ ] Two maxima: search from several starts, warn, or add the contributions. Needed before the
-   studentized, z-transformed correlation (`k = 14`, Section 4) can be trusted.
+3. Two maxima.
+   - [x] Search from several starts and warn.
+   - [ ] Add the contributions, each with the sign of its `lam`. Needed before the studentized,
+     z-transformed correlation (`k = 14`, Section 4) is right everywhere. Promising: see "Checked".
 4. [ ] Conditioning on other functions of the means: DiCiccio, Martin and Young (1993) and Wang (1993),
    phase G of `conditional_cdf_plan.md`. The same system with more multipliers, but the 1993 paper
    loses a Jacobian in its written-out example (see the skill `diciccio-conditional-cdf`).
