@@ -362,7 +362,7 @@ def test_second_order_falls_back_where_its_term_is_large():
     ]:
         approx, mu = UnivariateSaddlePointApprox(make_cgf()), dist.mean()
         x = np.concatenate([mu * np.geomspace(0.05, 200, 60), dist.ppf([0.3, 0.6, 0.9, 0.99])])
-        first, second = approx.cdf(x=x), approx.cdf(x=x, order=2)
+        first, second = approx.cdf(x=x, backend="LR"), approx.cdf(x=x, order=2)
         assert np.all(1 - second <= mu / x + 1e-12)
         exact = dist.cdf(x)
         assert np.max(np.abs(second - exact)) <= np.max(np.abs(first - exact)) + 0.02

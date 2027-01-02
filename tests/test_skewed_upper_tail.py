@@ -63,7 +63,8 @@ def test_milder_variables_do_not_change(cgf):
     approx = UnivariateSaddlePointApprox(cgf)
     t = np.array([-20.0, -1, -0.1, 0, 0.1, 0.4, 0.9, 0.999])
     for tail in ("lower", "upper"):
-        np.testing.assert_array_equal(approx.cdf(t=t, tail=tail), approx._smooth_cdf(t, tail=tail))
+        y = approx.cdf(t=t, tail=tail, backend="LR")
+        np.testing.assert_array_equal(y, approx._smooth_cdf(t, tail=tail))
 
 
 @pytest.mark.parametrize("phi", [0.51, 0.6, 0.8, 1])

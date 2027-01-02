@@ -415,7 +415,8 @@ class RuinProbability:
             \dot s=\dot t\sqrt{K''}+\frac{t(K'''\dot t+\dot K'')}{2\sqrt{K''}},
 
         :math:`w=\mathrm{sign}(t)\sqrt{2(tu-K(t))}` and :math:`s=t\sqrt{K''(t)}`. This is the
-        exact derivative of the approximation. Close to :math:`t=0`, where :math:`u` is near
+        exact derivative of ``psi(u, backend="LR")``; the default of :meth:`psi` is more accurate
+        for a skewed variable, see :meth:`UnivariateSaddlePointApprox.cdf`. Close to :math:`t=0`, where :math:`u` is near
         the mean of :math:`Z\mid N>0`, it cancels and is interpolated by a cubic in :math:`t`.
 
         With ``order=2`` it is the derivative of ``psi(u, order=2)``, by a second-order forward

@@ -63,4 +63,26 @@ One base for everything is no option: the chi-square one is up to 8 times too sm
 - The default improves only where it replaced a value before. It keeps Lugannani-Rice at points where that is possible but wrong, by a
   factor of 49 in the worst case seen. See TODO item 102.
 
+## Default for skewed variables (27.1.7)
+
+`"auto"` is the default at order 1 where the absolute skewness exceeds 1.5. Compared with exact values for 104 variables of 12 kinds, up to
+30 points each, as the log error of the worse of the two tails:
+
+| skewness  | points | mean error, old default | `"auto"`, old | new default | clearly worse / better |
+| --------- | ------ | ----------------------- | ------------- | ----------- | ---------------------- |
+| 1.5 to 2  | 69     | 0.025                   | 0.015         | 0.013       | 0 / 5                  |
+| 2 to 3    | 297    | 0.107                   | 0.073         | 0.071       | 1 / 66                 |
+| 3 to 4    | 233    | 0.084                   | 0.048         | 0.044       | 1 / 62                 |
+| 4 to 6    | 152    | 0.254                   | 0.196         | 0.190       | 4 / 40                 |
+| 6 to 10   | 303    | 0.383                   | 0.135         | 0.123       | 4 / 114                |
+| above 10  | 219    | 0.416                   | 0.370         | 0.355       | 23 / 28                |
+
+"Clearly" is a difference above 0.05. The old `"auto"` lost where neither base fits, as it went over to Barndorff-Nielsen. It goes
+over to Lugannani-Rice now, and to Barndorff-Nielsen only where that fails. Variables that no single saddle point describes stay far off, e.g.
+a mixture of two exponentials with scales 1 and 100, or a portfolio with one large loan.
+
+The quantiles invert the same cdf, all levels at once: 200 quantiles of an exponential take 0.15 s, 4.9 s before. The expected shortfall
+averages them, and `partial_expectation` integrates the cdf. Both are exact for gamma and inverse Gaussian variables. For others the
+shortfall was up to 3% less accurate than `"BW"` where that works, and far better where it fails (14 times the exact value at worst).
+
 Not in this plan: conditional and multivariate cdfs with a base, and a base for `E[(X - K)^+]` (`zhang-tail-expectations`).

@@ -81,7 +81,8 @@ def test_compound_poisson(compound_sample):
     np.testing.assert_allclose(
         approx.expected_shortfall(q, backend="Martin"), exact, rtol=0.1
     )
-    np.testing.assert_allclose(approx.expected_shortfall(q), exact, rtol=0.02)
+    np.testing.assert_allclose(approx.expected_shortfall(q, backend="BW"), exact, rtol=0.02)
+    np.testing.assert_allclose(approx.expected_shortfall(q), exact, rtol=0.025)
 
 
 @pytest.mark.parametrize("a", [2, 0.5, 0.05])
