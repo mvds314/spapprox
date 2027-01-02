@@ -1796,6 +1796,10 @@ Accuracy and documentation:
 - [x] To check: `spapprox/cgfs.py:1822` and `spapprox/spa/mixture.py:105` cite "Kuonen (2000), Section 5.2"; the thesis of 2001, cited
       elsewhere, is probably meant.
       **Fixed (26.12.122):** it is the thesis; "Saddlepoint approximations in resampling methods" is by Davison and Hinkley (1988).
+- [ ] Low priority: `K` of `laplace` (`spapprox/cgfs.py:2166`) and of `asymmetric_laplace` (`:2422`) loses its digits near `t = 0`.
+      `laplace().K(1e-9)` is 0, exact 1e-18; at 1e-7 the relative error is -8e-4. `asymmetric_laplace(1.0).K(1e-9)` is -1.1e-16,
+      negative although the mean is 0. Use `-np.log1p(-t * t)`, and `-np.log1p(-t / k) - np.log1p(k * t)`: 1e-18 and 1.00000015e-18.
+      No effect on a cdf seen (mean of 400 Laplace variables, from 1e-6 to 0.5 standard deviations). Retested on 27.1.14.
 - [ ] `EstimatingEquationSaddlePointApprox.pdf` refuses any lattice cgf, "the estimator is discrete". Not so for continuous data with
       a lattice score, such as a sample quantile (Daniels 1983, (5.4)).
 - [x] `EstimatingEquationSaddlePointApprox.cdf` has no `tail` argument, so small upper tails lose digits.
@@ -1865,6 +1869,18 @@ Missing features, only if wanted. Searched for in the code, not found:
       (`_chi_tilted`), instead of the Gauss rules tried in the skill: within 1e-15 to 1e-13 of 60-digit values, in units of the tilted
       standard deviation, for `df` from 0.05 to 400 and `t` from -50 to 40. It needs no switch for a large `|t|`. Tests in
       `tests/test_chi.py`. For a single variable point to `scipy.stats.chi`, which is exact.
+- [ ] Optional: a skew-Laplace factory, `skew_laplace(lam, loc, scale)`, from the `johnson-continuous-vol2` skill (Johnson, Kotz and
+      Balakrishnan 1995, Chapter 24, (24.92) with `theta = 0`): density `2 f(x) F(lam x)`, with `f` and `F` the density and cdf of the
+      standard Laplace law. This is not `asymmetric_laplace`. The book gives no cgf; the formula is derived in the skill.
+  - With `b = 1 + lam`, `lam >= 0`: `K = log(1 / (1 - t) - t / (b^2 - t^2))` for `-b < t < 1`. For `lam < 0` it is the law of `-X` with
+    `-lam`. Derivatives from `M = 1 / (1 - t) - 1 / (2 (b - t)) + 1 / (2 (b + t))`; the mean is `1 - 1 / b^2`.
+  - It can be built today, for `lam > 0`, so a factory only saves typing: with `e = exponential()`,
+    `mixture([e, e + (1 / b) * e, -(1 / b) * e], [1 / 2, lam / (2 * b), 1 / (2 * b)])`. Agrees with the formula on 27.1.14.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `lam = 2`: `t = 0.6`:
+    `(0.888119854907, 2.51984126984, 6.48659926934, 31.3484346193, 234.590362228)`; `t = -1.5`:
+    `(-0.474457979595, -0.13968253968, 0.644756865709, -0.44437239399, 1.35292347957)`
+  - Tried with `UnivariateSaddlePointApprox`: the tail of a sum of five is within 1.1% of the exact one. Code: the skill's
+    `references/laplace-implementation/examples.md`.
 - [ ] A generalized inverse Gaussian factory, as `scipy.stats.geninvgauss(theta, sqrt(psi * chi), scale=sqrt(chi / psi))`, from the
       `johnson-continuous-vol1` skill (Johnson, Kotz and Balakrishnan 1994, Chapter 15): density proportional to
       `x^(theta-1) exp(-(chi / x + psi x) / 2)`. `theta = -1/2` is `inverse_gaussian`. Not in the library on 27.1.10. The book gives
