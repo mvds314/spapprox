@@ -175,7 +175,7 @@ Independent variables given their sum: one builder could serve four papers.
 
 - [x] **`johnson-continuous-vol2`**: F `beta`, the hyperbolic secant and the half logistic (all done). Formulas and test values are in pull request 166
 - [ ] **`kotz-multivariate-continuous`**: B `jensen_multivariate_gamma` declares too small a domain, so NaN densities (fixed, TODO item 100); D how to build the multivariate gamma with `ldot`
-- [ ] `johnson-continuous-vol1`: done (`loggamma`, `logbeta`, `truncated_gamma`, `gamma_log_ratio`)
+- [ ] `johnson-continuous-vol1`: done (`loggamma`, `logbeta`, `truncated_gamma`, `gamma_log_ratio`, `chi`)
 - [ ] `butler-multivariate-power`: E Wilks' lambda as a sum of `logbeta`s; the noncentral case only if wanted
 - [ ] `butler-truncated-mgf`: F truncated counts for the rectangles of route 4
 - [ ] `srivastava-generating-functions`: F a generalized Poisson; only if wanted

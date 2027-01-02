@@ -42,6 +42,7 @@ References
 import itertools
 import warnings
 from math import factorial
+from numbers import Real
 
 import numpy as np
 from scipy.optimize import brentq
@@ -1220,6 +1221,170 @@ def bivariate_gamma(a=None, loc=0, scale=1):
             else Domain(l=np.ones(2), dim=2)
         ),
         loc=loc,
+        scale=scale,
+    )
+
+
+def _chi_tilted(t, n):
+    r"""
+    Log mass, mean, variance, third central moment and fourth cumulant of the density proportional
+    to :math:`y^{n-1}e^{-y^2/2+ty}` on :math:`y>0`, for a 1-d array ``t``. The log mass leaves out
+    :math:`n\log\sqrt n-n/2`, a constant in ``t``.
+
+    As a density of :math:`z=\log y` it is :math:`e^{nz-y^2/2+ty}`, with a single mode at
+    :math:`y_0=(t+\sqrt{t^2+4n})/2`. At :math:`y=y_0e^s` its log has dropped by
+    :math:`n(e^s-1-s)+y_0^2(e^s-1)^2/2`, in which the large terms in ``t`` no longer cancel. On each
+    side of the mode, :math:`|s|` runs over an exp-sinh rule, scaled by the distance where the drop
+    is one, as in :func:`_truncated_gamma_tilted`.
+    """
+    with np.errstate(all="ignore"):
+        root = np.hypot(t, 2 * np.sqrt(n))
+        y0 = np.where(t > 0, (t + root) / 2, 2 * n / (root - t))
+        h = 1 / (48 * np.ceil(max(1, -np.log(n) / 2)))
+        tj = np.arange(-4, 4 + h / 2, h)
+        q = np.pi / 2 * np.sinh(tj)
+        dq = np.pi / 2 * np.cosh(tj) * h
+
+        def drop(s):
+            u = np.expm1(s)
+            return n * (u - s) + (y0[:, None] * u) ** 2 / 2
+
+        # The quadratic term alone drops by one here. On the right the other terms add to it
+        width = np.sqrt(2) / np.hypot(y0, np.sqrt(n))
+        offsets, weights = [], []
+        for sign, far in ((1, width), (-1, np.full(t.shape, 2 + 2 / n))):
+            lo, hi = np.log(0.3 * width), np.log(far)
+            for _ in range(16):
+                mid = (lo + hi) / 2
+                big = drop(sign * np.exp(mid)[:, None])[:, 0] > 1
+                hi, lo = np.where(big, mid, hi), np.where(big, lo, mid)
+            delta = np.exp(hi)[:, None] * np.exp(q)
+            offsets.append(sign * delta)
+            weights.append(np.exp(-drop(sign * delta)) * delta * dq)
+        s, w = np.hstack(offsets), np.hstack(weights)
+        used = w > 0  # not where exp(s) overflows
+        s, w = np.where(used, s, 0.0), np.where(used, w, 0.0)
+        mass = w.sum(1)
+        w = w / mass[:, None]
+        # Central moments in units of the standard deviation, from the distance to the mode
+        u = np.expm1(s)
+        shift = (w * u).sum(1)
+        u = u - shift[:, None]
+        sd = np.sqrt((w * u**2).sum(1))
+        u = u / sd[:, None]
+        m3, m4 = (w * u**3).sum(1), (w * u**4).sum(1)
+        sd = sd * y0
+        return (
+            n * np.arcsinh(t / (2 * np.sqrt(n))) + t * y0 / 2 + np.log(mass),
+            y0 * (1 + shift),
+            sd**2,
+            sd**3 * m3,
+            sd**4 * (m4 - 3),
+        )
+
+
+def chi(df=1, scale=1):
+    r"""
+    Chi distribution with ``df`` degrees of freedom, the distribution of ``scale`` times the root
+    of a chi-square variable, as ``scipy.stats.chi(df, scale=scale)``. Its density is, for
+    ``scale=1``,
+
+    .. math::
+        f(x) = \frac{2^{1-n/2}}{\Gamma(n/2)}x^{n-1}e^{-x^2/2},\quad x>0,\ n=\text{df}.
+
+    With ``df=1`` it is the half normal distribution (:func:`half_normal` has it in closed form),
+    with ``df=2`` the Rayleigh and with ``df=3`` the Maxwell distribution. It is the length of a
+    vector of ``df`` independent normal variables with standard deviation ``scale``.
+
+    The cgf is finite for all :math:`t`:
+
+    .. math::
+        e^{K(t)} = {}_1F_1\left(\tfrac n2;\tfrac12;\tfrac{t^2}2\right)
+        +\sqrt2\,t\,\frac{\Gamma((n+1)/2)}{\Gamma(n/2)}
+        {}_1F_1\left(\tfrac{n+1}2;\tfrac32;\tfrac{t^2}2\right).
+
+    These terms overflow for a large :math:`t>0` and cancel for :math:`t<0`. So the cgf and its
+    derivatives, the cumulants of the density tilted by :math:`e^{tx}`, are computed by quadrature
+    around the mode of the tilted density, which is accurate for every :math:`t`. The saddle point
+    equation is solved by Newton's method.
+
+    For a single chi variable the distribution is known exactly, in ``scipy.stats.chi``. The cgf
+    is meant for sums, such as the total length of independent random steps.
+
+    Parameters
+    ----------
+    df : float, optional
+        Degrees of freedom :math:`n>0`, not necessarily an integer. Default is 1.
+    scale : float, optional
+        Scale of the distribution. Default is 1.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the chi distribution.
+
+    Raises
+    ------
+    ValueError
+        If ``df`` is not a finite positive number.
+
+    See Also
+    --------
+    chi2, half_normal
+
+    Examples
+    --------
+    The upper tail of a sum of three Rayleigh variables, exactly 0.0331378:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.chi(df=2) + spa.chi(df=2) + spa.chi(df=2)
+    >>> round(float(spa.UnivariateSaddlePointApprox(cgf).cdf(x=6.0, tail="upper")), 4)
+    0.0331
+
+    References
+    ----------
+    [1] Johnson, Kotz, Balakrishnan (1994) - Continuous Univariate Distributions, Volume 1,
+        Chapter 18
+    """
+    if not (isinstance(df, Real) and np.isfinite(df) and df > 0):
+        raise ValueError(f"df should be a finite positive number, got {df}")
+    n = float(df)
+    log_mass0 = _chi_tilted(np.zeros(1), n)[0][0]
+
+    def part(k):
+        def f(t):
+            t = np.asarray(t, dtype=float)
+            return _chi_tilted(t.ravel(), n)[k].reshape(t.shape)
+
+        return f
+
+    def dK_inv(x):
+        x = np.asarray(x, dtype=float)
+        y = x.ravel()
+        out = np.full(y.shape, np.nan)
+        todo = np.flatnonzero((y > 0) & np.isfinite(y))
+        # K'' = n + t K' - K'^2, so t = x - (n - K'') / x. This K'' is right at both ends
+        y = y[todo]
+        t = y - (n - y**2 / (n + y**2)) / y
+        for _ in range(50):
+            if todo.size == 0:
+                break
+            _, m, v = _chi_tilted(t, n)[:3]
+            step = (m - y) / v
+            t = t - step
+            # In units of the tilted standard deviation, or of t where rounding is larger
+            done = np.abs(step) <= 1e-13 * (1 / np.sqrt(v) + np.abs(t))
+            out[todo[done]] = t[done]
+            todo, t, y = todo[~done], t[~done], y[~done]
+        return out.reshape(x.shape)
+
+    return UnivariateCumulantGeneratingFunction(
+        K=lambda t, K=part(0): K(t) - log_mass0,
+        dK=part(1),
+        d2K=part(2),
+        d3K=part(3),
+        d4K=part(4),
+        dK_inv=dK_inv,
         scale=scale,
     )
 
