@@ -1,6 +1,6 @@
 # Plan: the distribution of a smooth function of several means
 
-Status: phase 1 done in 27.1.12, the warning of phase 3 in 27.1.16, the rest open.
+Status: phase 1 done in 27.1.12, the warning of phase 3 in 27.1.17, the rest open.
 
 **Goal.** The cdf and the quantiles of `W = g(X)`, for a random vector `X` of any dimension `k` with
 a known joint cgf `K` and a smooth scalar function `g`. The leading case is the bootstrap: `X` is a
