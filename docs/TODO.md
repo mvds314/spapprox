@@ -1905,7 +1905,7 @@ Missing features, only if wanted. Searched for in the code, not found:
 - [x] More than two means (DiCiccio, Martin and Young): `SmoothFunctionSaddlePointApprox` (27.1.12), see
       `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, adding up two constrained maxima,
       conditioning.
-- [x] `SmoothFunctionSaddlePointApprox` searches for a second constrained maximum and warns (27.1.17, `starts=`).
+- [x] `SmoothFunctionSaddlePointApprox` searches for a second constrained maximum and warns (27.1.16, `starts=`).
 - [ ] Add the contribution of the second maximum to the cdf of `SmoothFunctionSaddlePointApprox` (phase 3 of
       `docs/smooth_function_cdf_plan.md`). `_others(node)` already finds it. In a first check the sum matched 2,000,000 resamples where
       the first alone was 30 times too small, but near the centre, with a weight of 0.13, it was worse than the first alone.
