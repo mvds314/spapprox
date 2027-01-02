@@ -51,6 +51,216 @@ class _KnownMaximum(ArithmeticError):
     """The search came close to a maximum that was found before."""
 
 
+class _FoldIntegral:
+    r"""
+    The tail probability of ``W`` at ``w``, as an integral over
+    :math:`Y=c^Ty`, with ``y`` the standardized ``X``. For ``c`` the direction between two
+    constrained maxima, the integral goes over both of them and what is between them, so it does
+    not matter whether there are two maxima, or one and a shoulder.
+
+    Given :math:`Y`, the tail of ``W`` is that of Lugannani and Rice with a second constraint: with
+    :math:`d=Sc`, :math:`d_0=S_0c` at the maximum for ``Y`` only, :math:`a_\perp` the part of ``a``
+    orthogonal to ``d``, and :math:`B_T` on the space orthogonal to both, :math:`r_c^2=r^2-r_Y^2` and
+    :math:`q_c=-\lambda|a_\perp||d|\sqrt{\det B_T}/|d_0|`.
+    """
+
+    step = 0.25
+
+    def __init__(self, approx, c):
+        self.approx, self.c = approx, c / np.linalg.norm(c)
+        self.row = approx._to_t @ self.c  # Y = row @ (X - E[X])
+        self.marginal = {}
+        total = 0.0
+        for side in (-1, 1):
+            j, eta = 0 if side > 0 else -1, 0.0
+            while abs(j) < 200:
+                one = self._marginal(j * self.step, eta)
+                if one is None:
+                    break
+                self.marginal[j], eta = one[1:], one[0]
+                total += self.step * np.exp(-one[1] / 2) / one[2]
+                if one[1] > 100:
+                    break
+                j += side
+        self.total = total
+
+    def _marginal(self, y, eta):
+        """The multiplier, ``r_Y^2`` and ``|d_0|`` at ``y``."""
+        a = self.approx
+        for _ in range(60):
+            tilt = a._tilt(eta * self.c)
+            if tilt is None:
+                return None
+            x, S, _ = tilt
+            size = np.linalg.norm(S @ self.c)
+            gap = y - self.row @ x
+            if abs(gap) < 1e-10:
+                return eta, a._deviance(eta * self.c, x), size
+            eta += np.clip(gap / size**2, -1, 1)
+        return None
+
+    def _residual(self, w, y, s, lam, nu):
+        a = self.approx
+        now = a._residual(w, s, lam)
+        if now is None:
+            return None
+        size, res, gap, grad, x, E, S, Sinv = now
+        d, gap_y = S @ self.c, self.row @ (x - a._mean) - y
+        res = res + nu * d
+        size = max(np.linalg.norm(res), abs(gap) / np.linalg.norm(grad), abs(gap_y))
+        return size, np.r_[res, gap, gap_y], grad, d, x, E, S, Sinv
+
+    def _solve(self, w, y, p, H=None):
+        """The maximum with both constraints from the start ``p``, which holds ``s`` and the two
+        multipliers: the solution, its derivative to ``y``, ``r^2``, the volume of the density and
+        the Hessian of ``g``. None if there is no maximum. Newton's method uses the Hessian ``H`` of
+        a solution nearby as long as that goes well, as it takes most of the time."""
+        k = len(p) - 2
+
+        def inverse(now, H):
+            _, _, grad, d, _, _, S, _ = now
+            B = np.eye(k) + p[k] * S @ H @ S
+            A = np.column_stack([grad, d])
+            return B, np.linalg.inv(np.block([[B, A], [A.T, np.zeros((2, 2))]]))
+
+        def hessian(now):
+            _, _, _, _, x, E, _, Sinv = now
+            return Sinv @ self.approx._hessian(x, E) @ Sinv
+
+        now, fresh = self._residual(w, y, p[:k], *p[k:]), False
+        for _ in range(12):
+            if now is None:
+                return None
+            if now[0] < 1e-6:
+                break
+            if H is None:
+                H, fresh = hessian(now), True
+            if not np.all(np.isfinite(H)):
+                return None
+            move, scale = -inverse(now, H)[1] @ now[1], 1.0
+            move[:k] = now[-1] @ move[:k]
+            while scale > 1e-3:
+                new = self._residual(w, y, (p + scale * move)[:k], *(p + scale * move)[k:])
+                if new is not None and new[0] < (1 - 0.1 * scale if fresh else 0.3) * now[0]:
+                    break
+                scale = scale / 2 if fresh and now[0] > 1e-4 else 0.0
+            else:
+                if not fresh:
+                    H = None
+                    continue
+                if now[0] < 1e-4:  # rounding errors of the numerical derivatives
+                    break
+                return None
+            p, now = p + scale * move, new
+            if fresh:
+                H, fresh = (None, False) if scale < 1 else (H, False)
+        else:
+            return None
+        H = hessian(now)
+        if not np.all(np.isfinite(H)):
+            return None
+        B, M = inverse(now, H)
+        _, _, grad, d, x, _, _, Sinv = now
+        Q = np.linalg.qr(np.column_stack([d, grad]), mode="complete")[0]
+        val = np.linalg.eigvalsh(Q[:, 2:].T @ B @ Q[:, 2:])
+        volume = abs(Q[:, 1] @ grad) * np.linalg.norm(d) * np.sqrt(np.prod(val))
+        if np.any(val <= 1e-8) or not volume > 0:
+            return None
+        slope = np.r_[Sinv @ M[:k, -1], M[k:, -1]]
+        return p, slope, self.approx._deviance(p[:k], x - self.approx._mean), volume, H
+
+    def _walk(self, w, y, now, to, halvings=4):
+        """The maximum at ``to`` from the one at ``y``."""
+        for part in 0.5 ** np.arange(halvings + 1):
+            at = y + part * (to - y)
+            new = self._solve(w, at, now[0] + (at - y) * now[1], now[4])
+            if new is not None:
+                return new if part == 1 else self._walk(w, at, new, to, halvings - 1)
+        return None
+
+    def _next(self, w, piece, i, side):
+        """The maximum at the point ``i + side`` of the grid from those before it, by the cubic
+        through the last two if there are two."""
+        y, h, now, last = (i + side) * self.step, side * self.step, piece[i], piece.get(i - side)
+        if last is not None:
+            start = 5 * last[0] + 2 * h * last[1] - 4 * now[0] + 4 * h * now[1]
+            new = self._solve(w, y, start, 2 * now[4] - last[4])
+            # Not at another maximum
+            if new is not None and np.allclose(new[0], start, rtol=0.2, atol=0.2):
+                return new
+        return self._walk(w, i * self.step, now, y)
+
+    def __call__(self, w, maxima, upper):
+        """The tail probability, or None if the integral is not complete."""
+        h, pieces = self.step, []
+        depth = min(m.r**2 for m in maxima) + 14
+        for m in maxima:
+            y = self.row @ self.approx._tilt(m.s)[0]
+            now = self._solve(w, y, np.r_[m.s, m.lam, 0.0])
+            j = int(round(y / h))
+            first = None if now is None else self._walk(w, y, now, j * h)
+            if first is None or j not in self.marginal:
+                continue
+            if any(np.allclose(q[j][0], first[0], rtol=1e-4, atol=1e-4) for q in pieces if j in q):
+                continue  # on a piece that is done
+            piece = {j: first}
+            for side in (-1, 1):
+                i = j
+                while i + side in self.marginal and self.marginal[i][0] < depth:
+                    new = self._next(w, piece, i, side)
+                    if new is None:
+                        break
+                    i += side
+                    piece[i] = new
+            pieces.append(piece)
+        js = np.array(sorted(set().union(*pieces)))
+        if len(js) < 5 or js[-1] - js[0] + 1 > len(js):
+            return None
+        # Different pieces with the same Y are taken as independent events. Often they join, and
+        # then they are the same from there on
+        log_rest, known = np.zeros(len(js)), [[] for _ in js]
+        for piece in pieces:
+            own = np.array(sorted(piece))
+            values = self._conditional(own, [piece[j] for j in own], upper)
+            if values is None:
+                continue
+            for j, value in zip(own, values):
+                at, s = j - js[0], piece[j][0]
+                if not any(np.allclose(s, other, rtol=1e-3, atol=1e-3) for other in known[at]):
+                    known[at].append(s)
+                    log_rest[at] += np.log1p(-value)
+        p = -np.expm1(log_rest)
+        if not all(known) or not np.all(np.isfinite(p)):
+            return None
+        r2y, d0 = np.array([self.marginal[j] for j in js]).T
+        f = h * np.exp(-r2y / 2) / d0 / self.total * p
+        # Beyond its ends the surface g = w does not exist, and nothing of weight may be there
+        if not max(f[0], f[-1]) < 1e-2 * np.max(f) or not np.sum(f) > 0:
+            return None
+        return float(np.sum(f))
+
+    def _conditional(self, js, rows, upper):
+        """The tail probabilities of ``W`` given ``Y = js * step``."""
+        r2y, d0 = np.array([self.marginal[j] for j in js]).T
+        lam, r2, volume = np.array([[row[0][-2], row[2], row[3]] for row in rows]).T
+        r = -np.sign(lam) * np.sqrt(np.maximum(r2 - r2y, 0.0))
+        volume = volume / d0
+        q = -lam * volume
+        correction, close = 1 / q - 1 / r, np.abs(r) < 0.03
+        far = np.flatnonzero(~close)
+        if len(far) < 4:
+            return None
+        for i in np.flatnonzero(close):  # 0/0, so from the four nearest others
+            near = far[np.argsort(np.abs(far - i), kind="stable")[:4]]
+            correction[i] = np.linalg.solve(np.vander(near - float(i)), correction[near])[-1]
+        sign = 1 if upper else -1
+        p = norm.sf(sign * r) + sign * norm.pdf(r) * correction
+        star = norm.sf(sign * (r + np.log(q / r) / r))
+        return np.where(
+            (p >= 0) & (p <= 1), p, np.where(np.isfinite(star), star, np.clip(p, 0, 1))
+        )
+
+
 class SmoothFunctionSaddlePointApprox:
     r"""
     Saddle point approximation of the distribution of :math:`W=g(X)`, for a smooth scalar
@@ -86,7 +296,7 @@ class SmoothFunctionSaddlePointApprox:
     0/0, its correction term is interpolated.
 
     **Where there is no solution the result is NaN**: beyond the values that :math:`g(X)` can
-    take, and where the path of solutions ends in a fold.
+    take, and where the path of solutions ends and no other maximum is known to go on at.
 
     **Several maxima**: the formula assumes one most likely point per :math:`w`, and the path
     from the centre follows one. With outliers in small samples, or a complicated :math:`g` of
@@ -97,10 +307,13 @@ class SmoothFunctionSaddlePointApprox:
     half-spaces share is counted once, and a maximum beyond which :math:`g` turns back towards
     its central value is taken off. The density is that of the same combination.
 
-    Just before a maximum disappears in a fold, its :math:`\det B_T` goes to zero and its tail
-    probability to infinity. So with several maxima the eigenvalues of :math:`B_T` are taken to be
-    at least 0.25. Where that matters, or where a maximum that matters has just disappeared,
-    there is a ``RuntimeWarning``, and the result is only a rough one. The search can miss a maximum: when in doubt, compare a few points with a
+    **Folds**: where a maximum disappears, its :math:`\det B_T` goes to zero and its tail
+    probability to infinity. Around such a point the cdf is instead an integral over the direction
+    between the two maxima, of the tail probability given the position along it. It is mixed
+    gradually with the formula above further away, and the density there is the slope of the
+    cdf. ``backend="signed_root"`` does not use it. Where the integral fails, the eigenvalues of
+    :math:`B_T` are taken to be at least 0.25, and there is a ``RuntimeWarning``: the result is only
+    a rough one. The search can miss a maximum: when in doubt, compare a few points with a
     simulation.
 
     For the correlation of Efron's 15 law schools, the cdf is within 3% of the exact
@@ -124,8 +337,9 @@ class SmoothFunctionSaddlePointApprox:
         lower and 1 from the upper bound on. Default the real line.
     starts : int, optional
         The largest number of starting points of the search for other maxima, at each step of the
-        path. Default 10. The search takes a few times as long as the path itself, but its
-        result is kept, so only the first points asked for are slower. 0 turns it off.
+        path. Default 10. The search, and the integrals at folds, take much longer than the path
+        itself: for a correlation 3 to 25 seconds, for 14 means one or two minutes. They are kept, so
+        only the first points asked for are slow. Exact ``dg`` and ``d2g`` help. 0 turns it off.
 
     Attributes
     ----------
@@ -147,7 +361,7 @@ class SmoothFunctionSaddlePointApprox:
     >>> round(approx.center, 6), round(float(np.var(x)), 6)
     (0.749375, 0.749375)
     >>> approx.cdf([0.4, 0.7, 1.0]).round(3).tolist()
-    [0.18, 0.596, 0.9]
+    [0.17, 0.596, 0.9]
 
     References
     ----------
@@ -165,11 +379,14 @@ class SmoothFunctionSaddlePointApprox:
     _window = 0.05
     # With several maxima, the eigenvalues of B_T are at least this, with a warning if it
     # applies to one with more than this share of the tail probability
-    _min_eigenvalue, _share_tol = 0.25, 0.05
+    _min_eigenvalue, _share_tol = 0.25, 0.1
     # The rays of the search for other maxima: how many, and the lengths of the saddle point along them
     _num_rays, _radii = 200, np.arange(0.5, 10.1, 0.5)
     # Up to this |r| the other maxima are followed both ways, and the steps of r between searches
     _depth, _search_step = 3.0, 0.5
+    # The integral over a fold: used in full up to 1 in r away from it, not at all from 2 on, and
+    # calculated at points this far apart
+    _fold_step = 0.5
 
     def __init__(self, cgf, g, dg=None, d2g=None, support=(-np.inf, np.inf), starts=10):
         if not isinstance(cgf, MultivariateCumulantGeneratingFunction):
@@ -217,6 +434,11 @@ class SmoothFunctionSaddlePointApprox:
         self._correction_cache = {}
         self._rays_cache = None
         self._others_cache = {}
+        # Where the path goes on at another maximum, and where it ends for good
+        self._switches = {-1: set(), 1: set()}
+        self._ended = {-1: False, 1: False}
+        self._folds_cache = {}
+        self._near_cache = None, []  # of the last point only
 
     # ------------------------------------------------------------------------------------
     # The standardized statistic (g - center) / std and its derivatives along the columns of E
@@ -275,6 +497,11 @@ class SmoothFunctionSaddlePointApprox:
             return None
         root = np.sqrt(val)
         return x, vec * root @ vec.T, vec / root @ vec.T
+
+    def _deviance(self, s, x):
+        """``r^2`` at the saddle point ``s`` with ``x = X - E[X]``."""
+        t = self._to_t @ s
+        return 2 * (t @ x - float(np.squeeze(self.cgf.K(t, loc=self._loc))))
 
     def _residual(self, w, s, lam):
         """The equations, in tilted standard deviations, and what the next Newton step needs."""
@@ -339,7 +566,7 @@ class SmoothFunctionSaddlePointApprox:
             return None
         t = self._to_t @ s
         x = np.asarray(self.cgf.dK(t, loc=self._loc), dtype=float).reshape(len(s))
-        r2 = 2 * (t @ x - float(np.squeeze(self.cgf.K(t, loc=self._loc))))
+        r2 = self._deviance(s, x)
         if not np.isfinite(r2):
             return None
         volume = slope * float(np.sqrt(np.prod(val)))
@@ -378,11 +605,17 @@ class SmoothFunctionSaddlePointApprox:
         while side * (w - nodes[-1].w) > 0:
             if not self._extend(side):
                 return None
-        before = next(n for n in reversed(nodes) if side * (w - n.w) >= 0)
-        return before if before.w == w else self._move(before, w)
+        i = next(i for i in reversed(range(len(nodes))) if side * (w - nodes[i].w) >= 0)
+        if nodes[i].w == w:
+            return nodes[i]
+        sol = self._move(nodes[i], w)
+        if sol is None and i + 1 in self._switches[side]:
+            return self._move(nodes[i + 1], w)
+        return sol
 
-    def _extend(self, side):
-        """Add a node to the path; False where the path ends."""
+    def _extend(self, side, switch=True):
+        """Add a node to the path; False where the path ends. With ``switch``, a path that ends goes
+        on at the likeliest of the other maxima."""
         nodes = self._nodes[side]
         while self._fraction[side] >= self._min_fraction and len(nodes) < self._max_nodes:
             last = nodes[-1]
@@ -394,6 +627,21 @@ class SmoothFunctionSaddlePointApprox:
                 self._fraction[side] = min(1.5 * self._fraction[side], 1.0)
                 return True
             self._fraction[side] /= 4
+        if not switch or not self.starts or self._ended[side] or len(nodes) >= self._max_nodes:
+            return False
+        last = nodes[-1]
+        with np.errstate(all="ignore"):
+            # Here one was lost, so search again
+            others = [o for o in self._others(last) + self._search(last) if o.lam * side < 0]
+            for o in sorted(others, key=lambda o: abs(o.r)):
+                for part in (1, 0.25, 0.05):
+                    sol = self._move(o, last.w + side * part * self._max_step * o.slope)
+                    if sol is not None:
+                        self._switches[side].add(len(nodes))
+                        nodes.append(sol)
+                        self._fraction[side] = 1.0
+                        return True
+        self._ended[side] = True
         return False
 
     # ------------------------------------------------------------------------------------
@@ -502,7 +750,9 @@ class SmoothFunctionSaddlePointApprox:
             line = []
             for side in (-1, 1):
                 nodes, i = self._nodes[side], 0
-                while abs(nodes[i].r) < self._depth and (i + 1 < len(nodes) or self._extend(side)):
+                while abs(nodes[i].r) < self._depth and (
+                    i + 1 < len(nodes) or self._extend(side, switch=False)
+                ):
                     i += 1
                 line = nodes[i:0:-1] if side < 0 else line + nodes[: i + 1]
             # Search in steps of r, and at both ends
@@ -515,13 +765,17 @@ class SmoothFunctionSaddlePointApprox:
             for i, j in steps:
                 self._follow(found[i], found[j])
             self._others_cache = {f[0].w: f[1:] for f in found}
-        before = None
-        for n in self._nodes[1 if node.w >= 0 else -1]:
+        before, side = None, 1 if node.w >= 0 else -1
+        for i, n in enumerate(self._nodes[side]):
             if n.w not in self._others_cache:
                 # As above, where r passes a multiple of the step
+                switched = i in self._switches[side]
                 here = abs(n.r) // self._search_step > abs(before.r) // self._search_step
+                here = here or switched
                 found = [n, *(self._search(n) if here else [])]
                 self._follow([before, *self._others_cache[before.w]], found)
+                if switched:
+                    self._add(self._move(before, n.w, either_sign=True), found)
                 self._others_cache[n.w] = found[1:]
             if n.w == node.w:
                 return self._others_cache[n.w]
@@ -627,27 +881,172 @@ class SmoothFunctionSaddlePointApprox:
             total += f * share
         return total
 
-    def _is_rough(self, w):
-        """Whether a maximum that matters disappears between the nodes around ``w``, or is about
-        to at one of them."""
+    # ------------------------------------------------------------------------------------
+    # Folds, where one of the maxima disappears
+    # ------------------------------------------------------------------------------------
+
+    def _places(self, side):
+        """The place of each node along the path: the sum of the changes of ``r``, as ``r`` itself
+        jumps where the path switches to another maximum."""
+        nodes = self._nodes[side]
+        steps = [
+            0.0 if i + 1 in self._switches[side] else abs(b.r - a.r)
+            for i, (a, b) in enumerate(zip(nodes[:-1], nodes[1:]))
+        ]
+        return side * np.cumsum([0.0, *steps])
+
+    def _reach(self, side, place):
+        """Extend the path to the place, if it goes that far."""
+        while abs(self._places(side)[-1]) < place and self._extend(side):
+            pass
+
+    def _lost(self, here, there):
+        """The direction between a maximum that matters at the node ``here``, but is gone at
+        ``there``, and the likeliest of those that stay; None if there is none."""
+        start, end = [here, *self._others(here)], [there, *self._others(there)]
+        p = np.array([self._tail(o, "LR") for o in start])
+        matters = p > self._share_tol * p.sum()
+        if np.sum(matters) <= len(end):
+            return None
+        stays = []
+        for o in start:
+            new = self._move(o, there.w, either_sign=True)
+            stays.append(new is not None and not self._is_new(new.s, end))
+        gone = [o for o, s, m in zip(start, stays, matters) if m and not s]
+        kept = [o for o, s in zip(start, stays) if s]
+        if not gone or not kept:
+            return None
+        points = [self._tilt(min(v, key=lambda o: abs(o.r)).s)[0] for v in (gone, kept)]
+        return self._to_t.T @ (points[0] - points[1])
+
+    def _fold(self, side, i):
+        """The integral for the fold between the nodes ``i`` and ``i + 1``, the points at which it is
+        calculated, and a place for its values; None if there is no fold."""
+        if (side, i) not in self._folds_cache:
+            a, b = self._nodes[side][i : i + 2]
+            c, fold = self._lost(a, b), None
+            c = self._lost(b, a) if c is None else c
+            if c is not None and np.linalg.norm(c) > 0:
+                middle = np.mean(self._places(side)[i : i + 2])
+                for other in (-1, 1):
+                    self._reach(other, max(other * middle, 0) + 2.5)
+                line = self._nodes[-1][:0:-1] + self._nodes[1]
+                places = np.r_[self._places(-1)[:0:-1], self._places(1)]
+                grid = middle + self._fold_step * np.arange(-5, 6)
+                grid = grid[(grid >= places[0]) & (grid <= places[-1])]
+                # Strictly increasing, whatever the number of nodes
+                places = places + 1e-12 * (np.arange(len(places)) - len(self._nodes[-1]) + 1)
+                fold = _FoldIntegral(self, c), np.interp(grid, places, [n.w for n in line]), {}
+            self._folds_cache[side, i] = fold
+        return self._folds_cache[side, i]
+
+    def _fold_values(self, fold, w):
+        """A weight, and the normal quantile of the cdf and the log density at ``w``, by a smooth
+        curve through the integrals at the points around it. The density is that of the curve. Next
+        to a point where the integral fails the weight goes to 0."""
+        integral, grid, known = fold
+
+        def value(i):
+            """The quantile at a point of the grid, or None."""
+            if not 0 <= i < len(grid):
+                return None
+            if i not in known:
+                sol, known[i] = self._solve(grid[i]), None
+                if sol is not None:
+                    out = integral(sol.w, [sol, *self._others_at(sol)], sol.w >= 0)
+                    if out is not None and 0 < out < 1:
+                        known[i] = norm.isf(out) if sol.w >= 0 else norm.ppf(out)
+            return known[i]
+
+        i = int(np.clip(np.searchsorted(grid, w), 1, max(len(grid) - 1, 1)))
+        if len(grid) < 2 or not grid[0] <= w <= grid[-1]:
+            return 0.0, np.zeros(2)
+        before, after = value(i - 1) is not None, value(i) is not None
+        part = (w - grid[i - 1]) / (grid[i] - grid[i - 1])
+        weight = 1.0 if before and after else 1 - part if before else part if after else 0.0
+        use = [i - 1] * before + [i] * after
+        # A parabola with the point before these and one with the point after them, mixed so that
+        # the slope is continuous
+        curves = [[j, *use] for j, near in ((i - 2, before), (i + 1, after)) if near]
+        curves = [c for c in curves if value(c[0]) is not None] or [use]
+        if weight == 0 or len(curves[0]) < 2:
+            return 0.0, np.zeros(2)
+        width = grid[i] - grid[i - 1]
+        fits = [
+            np.linalg.solve(np.vander((grid[c] - w) / width), np.array([known[j] for j in c]))
+            for c in curves
+        ]
+        z, slope = np.array([[c[-1], c[-2] / width] for c in fits]).T
+        if len(curves) == 2:
+            slope = (1 - part) * slope[0] + part * slope[1] + (z[1] - z[0]) / width
+            z = (1 - part) * z[0] + part * z[1]
+        else:
+            z, slope = z[0], slope[0]
+        return weight, np.array([z, norm.logpdf(z) + np.log(max(slope, 1e-300))])
+
+    def _near_folds(self, w):
+        """The folds near ``w``, as pairs of a weight and the values of :meth:`_fold_values`."""
+        if not self.starts:
+            return []
+        if self._near_cache[0] == w:
+            return self._near_cache[1]
+        side = 1 if w >= 0 else -1
+
+        def place():
+            w_nodes = [abs(n.w) for n in self._nodes[side]]
+            return side * np.interp(abs(w), w_nodes, np.abs(self._places(side)))
+
+        self._reach(side, abs(place()) + 2)
+        self._others(self._nodes[side][0])  # so that the path near the centre is there
+        at, out = place(), []
+        for s in (-1, 1):
+            places = self._places(s)
+            for i in range(len(places) - 1):
+                lower, upper = sorted(places[i : i + 2])
+                weight = 2 - max(lower - at, at - upper, 0.0)
+                if weight > 0:
+                    fold = self._fold(s, i)
+                    if fold is not None:
+                        share, values = self._fold_values(fold, w)
+                        if share > 0:
+                            out.append((min(weight, 1.0) * share, values))
+        self._near_cache = w, out
+        return out
+
+    def _blend(self, w, value, which):
+        """Blend ``value`` at ``w``, a normal quantile (``which=0``) or a log density (1), with the
+        integrals for the folds near it."""
+        folds = [(u, v[which]) for u, v in self._near_folds(w)]
+        if not folds:
+            return value
+        weight, values = np.array(folds).T
+        if not np.isfinite(value):
+            return value
+        top = np.max(weight)
+        return (1 - top) * value + top * (weight @ values) / np.sum(weight)
+
+    def _is_rough(self, w, backend):
+        """Whether the result is rough at ``w``: a maximum that matters disappears between the nodes
+        around it, or is about to at one of them, and there is no integral to replace it."""
         others = [self._others(n) for n in self._around(w)]
+        rough = False
         for node, here in zip(self._around(w), others):
             if here:
                 p = np.array([self._tail(o, "LR") for o in (node, *here)])
                 soft = np.array([o.soft for o in (node, *here)])
                 matters = p > self._share_tol * p.sum()
-                if np.any((soft < self._min_eigenvalue) & matters):
-                    return True
-                if np.sum(matters[1:]) > min(len(o) for o in others):
-                    return True
-        return False
+                rough = rough or np.any((soft < self._min_eigenvalue) & matters)
+                rough = rough or np.sum(matters) > 1 + min(len(o) for o in others)
+        if not rough or backend == "signed_root":
+            return bool(rough)
+        return not any(u == 1 for u, _ in self._near_folds(w))
 
-    def _warn(self, w, stacklevel):
+    def _warn(self, w, backend, stacklevel):
         """Warn for the standardized points ``w`` where the result is rough."""
         if not self.starts:
             return
         with np.errstate(all="ignore"):
-            bad = [v for v in w if self._is_rough(v)]
+            bad = [v for v in w if self._is_rough(v, backend)]
         if bad:
             bad = [self.center + self.std * v for v in bad]
             where = f"w = {bad[0]:.6g}"
@@ -707,10 +1106,16 @@ class SmoothFunctionSaddlePointApprox:
             if sol is None:
                 return np.nan
             others = self._others_at(sol)
-            if not others:
+            p = self._combined_tail(sol, others, backend) if others else None
+            upside = w >= 0
+            if backend != "signed_root" and self._near_folds(w):
+                if p is None:
+                    p = self._single(sol, backend, upside)
+                z = self._blend(w, norm.isf(p) if upside else norm.ppf(p), 0)
+                return norm.sf(z) if upper else norm.cdf(z)
+            if p is None:
                 return self._single(sol, backend, upper)
-            p = self._combined_tail(sol, others, backend)
-        return p if upper == (w >= 0) else 1 - p
+        return p if upper == upside else 1 - p
 
     @staticmethod
     def _check(backend, tail):
@@ -719,7 +1124,7 @@ class SmoothFunctionSaddlePointApprox:
         if tail not in ("lower", "upper"):
             raise ValueError(f"tail should be 'lower' or 'upper', got {tail!r}")
 
-    def _evaluate(self, w, f, below, above, fillna):
+    def _evaluate(self, w, f, below, above, fillna, backend):
         """``f`` at the standardized points, with the values outside the support given."""
         wrapper = PandasWrapper(w)
         wa = np.asarray(w, dtype=float)
@@ -734,7 +1139,7 @@ class SmoothFunctionSaddlePointApprox:
                 out[idx] = f(v)
                 if not np.isnan(out[idx]):
                     inside.append(v)
-        self._warn(inside, 4)
+        self._warn(inside, backend, 4)
         out = np.where(np.isnan(out), fillna, out)
         return float(out) if out.ndim == 0 else wrapper.wrap(out)
 
@@ -766,7 +1171,12 @@ class SmoothFunctionSaddlePointApprox:
         self._check(backend, tail)
         upper = tail == "upper"
         return self._evaluate(
-            w, lambda v: self._cdf_at(v, backend, upper), float(upper), float(not upper), fillna
+            w,
+            lambda v: self._cdf_at(v, backend, upper),
+            float(upper),
+            float(not upper),
+            fillna,
+            backend,
         )
 
     def pdf(self, w, fillna=np.nan):
@@ -794,11 +1204,12 @@ class SmoothFunctionSaddlePointApprox:
                 if sol is None:
                     return np.nan
                 others = self._others_at(sol)
-                if others:
-                    return self._combined_pdf(sol, others) / self.std
-            return norm.pdf(sol.r) / sol.volume / self.std
+                f = self._combined_pdf(sol, others) if others else norm.pdf(sol.r) / sol.volume
+                if self._near_folds(v):
+                    f = np.exp(self._blend(v, np.log(f), 1))
+            return f / self.std
 
-        return self._evaluate(w, f, 0.0, 0.0, fillna)
+        return self._evaluate(w, f, 0.0, 0.0, fillna, "LR")
 
     def ppf(self, q, tail="lower", backend="LR", fillna=np.nan):
         r"""
@@ -829,7 +1240,7 @@ class SmoothFunctionSaddlePointApprox:
         out = np.empty(qa.shape)
         for idx, v in np.ndenumerate(qa):
             out[idx] = self._ppf_at(v, backend, tail == "upper")
-        self._warn(out[~np.isnan(out)], 3)
+        self._warn(out[~np.isnan(out)], backend, 3)
         out = self.center + self.std * out
         out = np.where(np.isnan(out), fillna, out)
         return float(out) if out.ndim == 0 else wrapper.wrap(out)
