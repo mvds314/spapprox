@@ -51,6 +51,7 @@ spapprox/
 |   +-- bootstrap.py    (1878 loc)   estimating equations, studentized mean and Huber
 |   +-- ratio.py         (815 loc)   ratios, marginal after a nonlinear transformation
 |   +-- mixture.py      (1981 loc)   mixtures with atoms, univariate and multivariate
+|   +-- smooth.py        (515 loc)   smooth scalar function of a random vector
 |   +-- empirical.py     (660 loc)   extended empirical density estimate
 |   +-- compound.py      (130 loc)   sensitivity of the tail of a compound sum
 |   +-- ruin.py          (541 loc)   ruin probabilities
@@ -69,7 +70,7 @@ Public API (`spapprox/__init__.py`): the two CGF classes, `Domain`, the
 approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `conditional_bootstrap_bandwidth`, and the distribution factories `norm`,
 `multivariate_norm`, `multivariate_quadratic_form`, `exponential`, `gamma`, `beta`, `inverse_gaussian`, `gumbel`, `loggamma`, `logbeta`, `gamma_log_ratio`, `truncated_gamma`, `bivariate_gamma`,
-`jensen_multivariate_gamma`, `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
+`jensen_multivariate_gamma`, `chi` (Rayleigh, Maxwell; quadrature around the mode in `log y`, `_chi_tilted`, own `dK_inv`), `chi2`, `noncentral_chi2`, `weighted_chi2`, `quadratic_form`, `laplace`, `asymmetric_laplace`,
 `generalized_normal`, `asymmetric_generalized_normal`, `half_normal`, `half_logistic` (closed form, Gauss-Laguerre below `t = -19`, where it cancels), `hyperbolic_secant`, `folded` (`|X|` of any symmetric density, by quadrature), `two_piece` (kappa-skewed version of any symmetric distribution, `docs/two_piece_plan.md`), `poisson`, `bernoulli`, `binomial`, `negative_binomial`, `geometric`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
 `discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
@@ -287,6 +288,11 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   `"integrate"`, as Huber's kinks break Laplace and Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`,
   and take `outlier=` (index or indices, with `tail_tol`): a mixture over the outliers' resample counts,
   `"integrate"` only; the studentized mean needs it whenever there is an outlier.
+- `SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support)` (`spa/smooth.py`) -- `W = g(X)`
+  for a scalar `g` and a vector `X` of any dimension (DiCiccio, Martin and Young, 1994), e.g. a
+  bootstrapped correlation (five means): `cdf` (`"LR"`, `"BN"`, `"signed_root"`; both tails), `ppf`,
+  unnormalized `pdf`. NaN where there is no constrained solution; a second maximum is not detected.
+  Takes `w`, no `t`. Not a `SaddlePointApprox` subclass.
 - `MarginalSaddlePointApprox(cgf, g, g_inv)` -- marginal of `Y_1` where `X = g(Y)` has a
   bivariate cgf (Daniels-Young), e.g. the noncentral t. `spa.imhof_sf` is Imhof's exact tail of
   a weighted chi-square sum.
