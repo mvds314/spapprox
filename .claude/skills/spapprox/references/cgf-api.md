@@ -207,6 +207,7 @@ call.
 `_dK_range` (default `None`) holds the bounds of the standardized `K'` where a factory knows
 them; `univariate_empirical` and `discrete` set it to the range of the data. Beyond it `dK_inv`
 gives `fillna` without starting Newton. Shifts and scalings carry it over, sums do not.
+`_dK_limits`, hence `support()`, returns it instead of searching for the limits.
 
 ## Algebra
 
@@ -282,6 +283,11 @@ derivatives are analytic, so nothing is differentiated numerically.
   sample of three distinct values.
 - `size_biased(cgf)` (`_size_biased`, `_size_biased_terms`): `K + log K' - log mu`, analytic
   `dK`..`d3K` from `K`..`d4K`, `d4K` numerical; the domain of `K`; raises for `dK0 <= 0`.
+- `finite_population_sum(x, n)`: sum of `n` of the `N` values, drawn without replacement (Wang 1993). `K` to `d4K` in one pass,
+  the last `t` cached. `_finite_population_recursion` (`N * min(n, N - n) <= 1000`): units added one by one, positive terms only.
+  `_finite_population_contour` (larger): `P(count = n)` of tilted Bernoulli indicators as a Fourier sum, `O(N)` per `t` (4 ms at
+  `N = 2000`, against 360 ms). They agree to about 1e-14; only the recursion keeps the relative accuracy of `d2K` where it is
+  vanishingly small, next to an end of the range. `n > N / 2` is done as `N - n` at `-t`. Sets `_dK_range`.
 - `discrete(values, probs)`: tilted moments like `univariate_empirical` (both call
   `cgfs._weighted_discrete`, standardized with the weighted mean and sd), exact `d4K`.
 - `creditrisk_plus(exposures, pd, loadings, sector_var, sector_mean=1)`: mathematically the sum

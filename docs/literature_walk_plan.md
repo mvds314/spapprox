@@ -82,7 +82,7 @@ Independent variables given their sum: one builder could serve four papers.
 - [ ] `gatto-jamma-spacings`: P or T with that builder
 - [ ] `gatto-simplices`: P multinomial, hypergeometric, Polya and Dirichlet statistics with that builder
 - [ ] `gatto-symbolic-nonparametric`: T with that builder
-- [ ] **`wang-finite-population`**: F a cgf for the sum of a sample without replacement; P
+- [x] **`wang-finite-population`**: F a cgf for the sum of a sample without replacement: done, `finite_population_sum`; P Table 2: done, `example_finite_population.py`. Studentized mean: not done, see `docs/TODO.md`
 - [ ] `butler-multivariate-cdf`: F the probability of a rectangle, for counts with a fixed sum; P the outlier test
 - [ ] `good-multinomial-spa`: T; F `delta` in the multivariate `pdf`
 - [ ] `mirakhmedov-urn-edgeworth`: T chi-square with many cells
