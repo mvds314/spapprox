@@ -4714,6 +4714,259 @@ def discrete(values, probs):
     return _weighted_discrete(values[keep], probs[keep] / probs[keep].sum())
 
 
+def finite_population_sum(x, n):
+    r"""
+    The sum of ``n`` values drawn without replacement from a finite population
+    :math:`x_1,\ldots,x_N`, all samples being equally likely:
+
+    .. math::
+        K(t) = \log\binom{N}{n}^{-1}\sum_{|A|=n}\exp\Big(t\sum_{j\in A}x_j\Big),
+        \qquad t\in\mathbb{R}.
+
+    The mean of the sample has cgf ``finite_population_sum(x, n) / n``. It varies less than that of
+    a sample drawn with replacement, :func:`univariate_empirical` with
+    :func:`univariate_sample_mean`: the variance is smaller by a factor :math:`(N-n)/(N-1)`.
+    Typical uses are survey sampling and two-sample permutation tests, where ``x`` is the pooled
+    sample. For a population of zeros and ones it is the hypergeometric distribution.
+
+    :math:`K` and its first four derivatives are exact. For a small population they come from a
+    recursion that adds the units one by one and has positive terms only, so nothing cancels. The
+    recursion (5)-(6) of Wang (1993) does cancel, and fails from :math:`n\approx 20` on. For a large
+    population, where the recursion is slow, they come from a representation with independent
+    Bernoulli indicators :math:`I_j`, with :math:`P(I_j=1)=q_j=1/(1+e^{-\alpha-tx_j})` and
+    :math:`\alpha` such that :math:`\sum_jq_j=n`:
+
+    .. math::
+        \sum_{|A|=n}\exp\Big(t\sum_{j\in A}x_j\Big)
+        = e^{-n\alpha}\prod_j\big(1+e^{\alpha+tx_j}\big)\,P\Big(\sum_jI_j=n\Big),
+
+    where the probability is a discrete Fourier sum of few terms. Both agree to about 1e-13. The
+    second takes about 4 ms per value of :math:`t` for :math:`N=2000`, and its time is proportional
+    to :math:`N`. More than half of the population is handled as what the sample leaves behind.
+
+    If the values are integers, the sum is a lattice variable: pass their span as ``delta`` to the
+    cdf, see the example. :math:`K'` runs from the sum of the ``n`` smallest to that of the ``n``
+    largest values; at these ends there is no saddle point.
+
+    Parameters
+    ----------
+    x : array_like
+        The values of the population, a vector of length :math:`N`.
+    n : int
+        The size of the sample, :math:`1\leq n\leq N`. With :math:`n=N`, or a constant population,
+        the sum is a constant.
+
+    Returns
+    -------
+    UnivariateCumulantGeneratingFunction
+        The cgf of the sum.
+
+    Examples
+    --------
+    The mean of three out of five values, by its mean and variance:
+
+    >>> import spapprox as spa
+    >>> cgf = spa.finite_population_sum([1, 2, 4, 7, 11], 3) / 3
+    >>> round(float(cgf.dK0), 6), round(float(cgf.d2K0), 6)
+    (5.0, 2.2)
+
+    The probability of at most 3 marked units in a sample of 15 out of 50, of which 20 are marked,
+    which agrees with the exact value in four decimals:
+
+    >>> cgf = spa.finite_population_sum([1] * 20 + [0] * 30, 15)
+    >>> round(float(spa.UnivariateSaddlePointApprox(cgf).cdf(x=3.0, delta=1)), 4)
+    0.0553
+
+    References
+    ----------
+    [1] Wang (1993) - Saddlepoint expansions in finite population problems
+    [2] Booth, Butler (1990) - Randomization distributions and saddlepoint approximations in
+        generalized linear models
+    """
+    x = np.asanyarray(x, dtype=float)
+    if x.ndim != 1:
+        raise ValueError("x should be one-dimensional")
+    x = np.asarray(x)
+    N = len(x)
+    if N == 0 or not np.all(np.isfinite(x)):
+        raise ValueError("x should be nonempty and finite")
+    if not (isinstance(n, (int, np.integer)) and 1 <= n <= N):
+        raise ValueError(f"n should be an integer from 1 to {N}, got {n}")
+    n = int(n)
+    mean = x.mean()
+    z = x - mean
+    var = n * (N - n) / (N - 1) * np.mean(z**2) if N > 1 else 0.0
+    if not var > 0 or np.ptp(x) == 0:
+
+        def zero(t):
+            return np.zeros(np.shape(t))
+
+        cgf = UnivariateCumulantGeneratingFunction(
+            zero, dK=zero, d2K=zero, d3K=zero, d4K=zero, loc=n * mean
+        )
+        cgf._dK_range = (0.0, 0.0)
+        return cgf
+    scale = np.sqrt(var)
+    z /= scale
+    z -= z.mean()
+    ends = np.sort(z)
+    # The sample and the rest add up to zero, so K(t) for n is K(-t) for N - n
+    m, units = (n, z) if 2 * n <= N else (N - n, -z)
+    exact = _finite_population_recursion if N * m <= 1000 else _finite_population_contour
+    last = {"t": None, "terms": None}
+
+    def derivative(k):
+        def f(t):
+            # All orders come out of one pass, and are usually asked for at the same t
+            t = np.asarray(t, dtype=float)
+            if last["t"] is None or not np.array_equal(last["t"], t):
+                last["terms"] = exact(units, m, t.ravel())
+                last["t"] = t.copy()
+            return last["terms"][k].reshape(t.shape).copy()
+
+        return f
+
+    cgf = UnivariateCumulantGeneratingFunction(
+        derivative(0),
+        dK=derivative(1),
+        d2K=derivative(2),
+        d3K=derivative(3),
+        d4K=derivative(4),
+        loc=n * mean,
+        scale=scale,
+    )
+    cgf._dK_range = (float(ends[:n].sum()), float(ends[-n:].sum()))
+    return cgf
+
+
+def _finite_population_recursion(x, n, t):
+    r"""
+    :math:`K` to :math:`K''''` of :func:`finite_population_sum` at a vector ``t``, as an array of
+    shape ``(5, len(t))``.
+
+    After ``j`` units, the sum of a sample of size ``k`` from them is a mixture: unit ``j`` is in
+    it with probability ``k / j``, and the others are a sample of size ``k - 1``, or else of size
+    ``k``, from the first ``j - 1``. So ``L[k]``, the cgf for size ``k``, and the cumulants ``c``
+    follow from those of ``j - 1`` units by the law of total cumulance.
+    """
+    N = len(x)
+    L = np.full((n + 1, len(t)), -np.inf)
+    L[0] = 0
+    c = np.zeros((4, n + 1, len(t)))
+    for j, xj in enumerate(x, 1):
+        # Only the sizes that can still grow to n
+        now = slice(max(1, n - N + j), min(j, n) + 1)
+        before = slice(now.start - 1, now.stop - 1)
+        k = np.arange(now.start, now.stop)[:, None]
+        with np.errstate(divide="ignore"):
+            without = np.log1p(-k / j) + L[now]
+        including = np.log(k / j) + t * xj + L[before]
+        total = np.logaddexp(without, including)
+        p, q = np.exp(including - total), np.exp(without - total)
+        k1, k2, k3, k4 = c[:, now]
+        d, d2, d3 = c[0, before] + xj - k1, c[1, before] - k2, c[2, before] - k3
+        pq, dd = p * q, d * d
+        c[:, now] = (
+            k1 + p * d,
+            q * k2 + p * c[1, before] + pq * dd,
+            q * k3 + p * c[2, before] + pq * d * (3 * d2 + (q - p) * dd),
+            q * k4
+            + p * c[3, before]
+            + pq * (4 * d * d3 + 3 * d2**2 + 6 * (q - p) * dd * d2 + (1 - 6 * pq) * dd**2),
+        )
+        L[now] = total
+    return np.concatenate([L[n:], c[:, n]])
+
+
+def _finite_population_contour(x, n, t):
+    r"""
+    The same as :func:`_finite_population_recursion`, with ``0 < n < len(x)``, in time
+    proportional to ``len(x)``.
+
+    With the indicators :math:`I_j` of :func:`finite_population_sum`, :math:`P(\sum_jI_j=n)` is the
+    average of :math:`e^{-in\omega}\prod_j(1-q_j+q_je^{i\omega})` over ``M`` equidistant
+    :math:`\omega`, up to the probability that the count is off by a multiple of ``M``. As
+    :math:`\alpha` is free, it is kept fixed while differentiating. The derivatives are then those
+    of a mixture over :math:`\omega` with complex weights, whose components have the cumulants of
+    Bernoulli sums. The :math:`\alpha` with :math:`\sum_jq_j=n` centres the count at ``n``, so the
+    sum has little cancellation.
+    """
+    N = len(x)
+    alpha0 = np.log(n / (N - n))
+
+    def probability(q, p, v):
+        """Weights that sum to one, ``log P(count = n)``, and the complex tilted ``q`` and ``p``."""
+        # Bernstein's inequality: the count is off by M or more with probability below e^-40
+        M = min(N + 1, int(np.ceil(14 + np.sqrt(178 + 80 * v))))
+        M += 1 - M % 2  # odd, so that no node is at pi, where a factor can be zero
+        w = 2 * np.pi * np.arange(M // 2 + 1) / M
+        w = w[v * (1 - np.cos(w)) < 45]  # the product is at most exp(-v (1 - cos w))
+        e = np.exp(1j * w)[:, None]
+        factor = p + q * e
+        # Every factor is at most 1 in absolute value, so the product cannot overflow
+        g = np.prod(factor, axis=1) * np.exp(-1j * n * w)
+        g[1:] *= 2  # conjugate pairs
+        total = g.real.sum()
+        return g / total, np.log(total / M), q * e / factor, p / factor
+
+    # Computed as at the other t below, so that K(0) is exactly zero
+    q0, p0 = expit(alpha0), expit(-alpha0)
+    log_p0 = probability(np.full(N, q0), np.full(N, p0), np.full(N, q0 * p0).sum())[1]
+    out = np.empty((5, len(t)))
+    for i, ti in enumerate(t):
+        y = ti * x
+        # Relative to the edge of the sample at a large t, which keeps alpha moderate
+        edge = np.partition(y, [N - n - 1, N - n])[[N - n - 1, N - n]].mean()
+        y -= edge
+        alpha = _count_tilt(y, n, alpha0)
+        z = alpha + y
+        q, p = expit(z), expit(-z)
+        v = q * p
+        V = v.sum()
+        g, log_p, Q, P = probability(q, p, V)
+        # The product over its value at t = 0
+        shift = alpha - edge - alpha0
+        step = z - alpha0
+        small = np.abs(step) < 1
+        ratio = np.where(
+            small,
+            np.log1p(q0 * np.expm1(np.where(small, step, 0))),
+            np.logaddexp(np.log1p(-q0), np.log(q0) + step),
+        )
+        # Given the count, a shift of x only adds a constant: uncorrelate the sum and the count
+        centre = v @ x / V if V > 0 else 0.0
+        u = x - centre
+        k2 = Q * P
+        l1, l2, l3, l4 = Q @ u, k2 @ u**2, (k2 * (P - Q)) @ u**3, (k2 * (1 - 6 * k2)) @ u**4
+        m = (g @ l1).real
+        d = l1 - m
+        c2 = (g @ (l2 + d**2)).real
+        c3 = (g @ (l3 + 3 * l2 * d + d**3)).real
+        c4 = (g @ (l4 + 3 * l2**2 + 4 * l3 * d + 6 * l2 * d**2 + d**4)).real - 3 * c2**2
+        # Next to an end of the range K'' vanishes, and rounding can make it negative
+        out[:, i] = ratio.sum() - n * shift + log_p - log_p0, n * centre + m, max(c2, 0.0), c3, c4
+    return out
+
+
+def _count_tilt(y, n, alpha0, max_iter=100):
+    r"""
+    The :math:`\alpha` with :math:`\sum_j1/(1+e^{-\alpha-y_j})=n`, by Newton's method within a
+    bracket. Any value near it will do for :func:`_finite_population_contour`.
+    """
+    lo, hi = alpha0 - y.max(), alpha0 - y.min()
+    # The first is right for a small spread of y, the second, at the edge, for a large one
+    alpha = min((alpha0 - y.mean(), 0.0), key=lambda a: abs(expit(a + y).sum() - n))
+    for _ in range(max_iter):
+        q = expit(alpha + y)
+        excess, v = q.sum() - n, q @ (1 - q)
+        if abs(excess) <= 1e-6 * np.sqrt(v) + 1e-9:
+            break
+        lo, hi = (lo, alpha) if excess > 0 else (alpha, hi)
+        new = alpha - excess / v if v > 0 else np.inf
+        alpha = new if lo < new < hi else (lo + hi) / 2
+    return alpha
+
+
 def _weighted_discrete(x, p):
     r"""
     The cgf of :math:`X=x_j` with probability :math:`p_j` (equal if ``p`` is ``None``), see

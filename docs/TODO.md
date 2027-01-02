@@ -1823,7 +1823,11 @@ Missing features, only if wanted. Searched for in the code, not found:
   - [x] a truncated gamma: `truncated_gamma(a, lower, upper, scale)`, by quadrature. The prototype with `hyp1f1` hung in the cdf because
         `_dK_limit`, which finds the support, evaluated `K'` at `t` up to 2^119, and the run time of scipy's `hyp1f1` is proportional
         to a positive argument (3.5 s at 2^40). `_dK_limit` now steps in blocks and stops at the first NaN
-- [ ] Cgfs: multivariate normal inverse Gaussian, sampling without replacement.
+- [ ] Cgfs: multivariate normal inverse Gaussian.
+- [x] Sampling without replacement: `finite_population_sum(x, n)` (Wang 1993), `K` to `d4K` exact.
+  - [ ] the same for a population of vectors, for the studentized mean and for a ratio without fixing its value. The Fourier sum
+        of `_finite_population_contour` generalizes: `u` becomes a matrix, and the derivatives tensors. Strata need nothing new:
+        add their cgfs
 - [x] A beta factory, from the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 25); `beta(1, 1)` is the
       uniform. `K(t) = log 1F1(a; a + b; t)`, finite for every real `t`, so `Domain()`. With `s = a + b` and
       `m_j = (a)_j / (s)_j * 1F1(a + j; s + j; t) / 1F1(a; s; t)`: `dK = m_1`, `d2K = m_2 - m_1^2`, `d3K = m_3 - 3 m_1 m_2 + 2 m_1^3`.

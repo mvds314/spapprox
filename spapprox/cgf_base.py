@@ -883,9 +883,11 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
         """
         loc = self.loc if loc is None else loc
         scale = self.scale if scale is None else scale
-        return tuple(
-            self._dK_limit(b, s, loc, scale) for b, s in zip(self._t_domain_bounds(scale), (-1, 1))
-        )
+        bounds = self._t_domain_bounds(scale)
+        if self._dK_range is not None and np.all(np.isinf(bounds)):
+            # Known, which saves evaluations at hundreds of points
+            return tuple(sorted(loc + scale * end for end in self._dK_range))
+        return tuple(self._dK_limit(b, s, loc, scale) for b, s in zip(bounds, (-1, 1)))
 
     def _dK_limit(self, t_bound, sign, loc, scale, max_iter=120, rtol=1e-10):
         # K' of an inverse Gaussian variable tends to 0 like |t|^(-1/2), so each doubling of t
