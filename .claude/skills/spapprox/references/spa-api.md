@@ -770,8 +770,12 @@ for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan
   `_rays` cross `g = w`; `_follow` traces finds along the path), `_others_at(sol)` moves them to `w`.
   `_combined_tail` adds the tails as half-spaces, without what they share (`_joint_tail`), or takes off
   those where `lam` has the other sign; `_combined_pdf` is its derivative. `_Solution.capped` bounds
-  the eigenvalues of `B_T` at 0.25, as the tail is infinite at a fold; `_warn` / `_is_rough` warn there.
-  First use costs 2-5 s for `k = 5`, 10-20 s for `k = 14`; `starts=0` follows one maximum only.
+  the eigenvalues of `B_T` at 0.25, as the tail is infinite at a fold.
+- Folds: `_extend` switches to another maximum where the path ends (`_switches`). `_fold(side, i)` tells
+  whether a maximum is lost between two nodes (`_lost`) and holds a `_FoldIntegral`, an integral over the direction
+  between the maxima; `_near_folds` and `_blend` mix it in up to 2 in `r` away. Not for `"signed_root"`.
+  `_warn` / `_is_rough` warn where the integral fails.
+- First use costs 3-25 s for `k = 5`, one or two minutes for `k = 14`; `starts=0` follows one maximum only.
 - Lognormal samples of 50 gave errors up
   to 0.05 for a correlation; normal samples of 15 at most 0.015, of 30 at most 0.005.
 

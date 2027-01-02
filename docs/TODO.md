@@ -1945,8 +1945,10 @@ Missing features, only if wanted. Searched for in the code, not found:
       `docs/smooth_function_cdf_plan.md`. Open there: a bootstrap wrapper, conditioning.
 - [x] `SmoothFunctionSaddlePointApprox` searches for a second constrained maximum and warns (27.1.17, `starts=`).
 - [x] `SmoothFunctionSaddlePointApprox` adds up several constrained maxima, without what they share (27.1.18).
-- [ ] `SmoothFunctionSaddlePointApprox` past a fold (`docs/smooth_function_cdf_plan.md`, "Not solved"): go on with another maximum where
-      the walk from the centre ends, now NaN, and smooth the jump where a maximum disappears close to the centre.
+- [x] `SmoothFunctionSaddlePointApprox` past a fold: the path goes on at another maximum, and an integral across the fold
+      replaces the sum near it (27.1.20).
+- [ ] Speed of `SmoothFunctionSaddlePointApprox` with folds: one or two minutes for 14 means, mostly numerical Hessians of `g`. A `g` that takes
+      many points at once would help most.
 - [ ] A hazard from the scaled density.
 - [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
       Wilks and related MANOVA statistics (Butler and Wood); the null distribution of Wilks' lambda is a sum of `logbeta`s. The
