@@ -1877,6 +1877,23 @@ Missing features, only if wanted. Searched for in the code, not found:
   - Tried with `UnivariateSaddlePointApprox` and Lugannani-Rice: the upper tail of a sum of three Rayleigh variables is within 0.2% of
     the exact one down to `2e-6`. One Rayleigh alone is within 0.6%, a half normal within 2.2%; point to `scipy.stats.chi` there.
     Code: the skill's `references/chisq-implementation/examples.md`.
+- [ ] A generalized inverse Gaussian factory, as `scipy.stats.geninvgauss(theta, sqrt(psi * chi), scale=sqrt(chi / psi))`, from the
+      `johnson-continuous-vol1` skill (Johnson, Kotz and Balakrishnan 1994, Chapter 15): density proportional to
+      `x^(theta-1) exp(-(chi / x + psi x) / 2)`. `theta = -1/2` is `inverse_gaussian`. Not in the library on 27.1.10. The book gives
+      no cgf; the formulas are derived in the skill.
+  - With `q = psi - 2 t`, `w = sqrt(q chi)`, `w0 = sqrt(psi chi)`: `K = theta / 2 * log(psi / q) + log(K_theta(w) / K_theta(w0))`, for
+    `t < psi / 2`. Use `scipy.special.kve` and add `w0 - w`. With `e = sqrt(chi / q)`, `R = K_(theta+1)(w) / K_theta(w)`: `dK = e R`,
+    `d2K = e^2 (1 + 2 (theta + 1) R / w - R^2)`. Higher ones from the tilted moments `e^r K_(theta+r)(w) / K_theta(w)`.
+  - For `theta < -1`, `dK` ends at the finite value `chi / (2 (-theta - 1))` for `t -> psi / 2`: larger `x` have no saddle point, and
+    the cdf is NaN there. So refuse or warn for `theta < -1`. For `theta >= -1`, `dK` runs over `(0, inf)`.
+  - Its logarithm has a cgf for every real `t`: `t / 2 * log(chi / psi) + log(K_(theta+t)(w0) / K_theta(w0))`.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `psi = 1.3`, `chi = 0.9`, from 40-digit arithmetic:
+    - `theta = 1.7`, `t = 0.3`: `(1.174524764431, 5.292226469096, 14.10380033283, 79.83819550375, 682.2692682575)`
+    - `theta = 0`, `t = 0.3`: `(0.4198507322163, 1.732609411385, 3.234091517252, 15.8506463625, 124.0570850957)`
+    - logarithm, `theta = 1.7`, `t = 0.3`: `(0.2826040957394, 1.013786452953, 0.464238257448, -0.1400543319598, 0.03493339446624)`
+  - Tried with `UnivariateSaddlePointApprox`, upper tails from 0.5 to `1e-5`: within 1.1% for `theta = 1.7`, 3.3% for `theta = 0`.
+  - Birnbaum-Saunders and the reciprocal of an inverse Gaussian need no factory: they follow from `inverse_gaussian`, `gamma(0.5)` and
+    `mixture`. Code: the skill's `references/invgauss-implementation/examples.md`.
 - [ ] A Fourier-inversion cdf and a copula (Papapantoleon); domains bounded by an ellipse, which `Domain` cannot state.
 - [x] Finance: a stop-loss or call helper `E[(X - K)^+]`: `expected_excess` of `UnivariateSaddlePointApprox` and
       `MixtureSaddlePointApprox`, also for a lattice (26.12.120).
