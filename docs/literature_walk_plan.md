@@ -41,8 +41,8 @@ adjacent. Bold marks the visits that I expect to matter most.
 One missing piece, `E[(X - K)^+]`, came back in most of these. It is `expected_excess` since 26.12.120.
 
 - [ ] **`huang-spa-expectations`**: F `E[(X - K)^+]`, also for a lattice: done, `expected_excess`, with a CDO test; P the CDO table
-- [ ] **`rogers-option-prices`**: F an exponential tilt of a cgf (`K(t + s) - K(s)`, with its domain): done, `cgf.tilt(s)`, with a test on six prices of Table 1; P option prices as two tails
-- [ ] `glasserman-affine-jumps`: E a Heston price from a cgf known only through ODEs; follows from the tilt
+- [x] **`rogers-option-prices`**: F an exponential tilt of a cgf (`K(t + s) - K(s)`, with its domain): done, `cgf.tilt(s)`, with a test on six prices of Table 1; P option prices as two tails: done, `example_option_prices.py` (Tables 1, 3 and 5)
+- [x] `glasserman-affine-jumps`: E a Heston price from a cgf known only through ODEs: done, `example_heston.py`
 - [x] **`wood-nonnormal-base`**: F a chi-square or inverse Gaussian base in the cdf: done, `backend="auto"`, TODO item 102. Conditional cdfs with a base: not done
 - [ ] `zhang-tail-expectations`: F the same bases for `E[(X - K)^+]`; only after the previous visit
 - [ ] `broda-expected-shortfall`: F `expected_shortfall` for `MarginalSaddlePointApprox` (heavy tails, Student's t); P
