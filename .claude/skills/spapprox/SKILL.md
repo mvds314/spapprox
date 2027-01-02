@@ -51,6 +51,7 @@ spapprox/
 |   +-- bootstrap.py    (1878 loc)   estimating equations, studentized mean and Huber
 |   +-- ratio.py         (815 loc)   ratios, marginal after a nonlinear transformation
 |   +-- mixture.py      (1981 loc)   mixtures with atoms, univariate and multivariate
+|   +-- smooth.py        (515 loc)   smooth scalar function of a random vector
 |   +-- empirical.py     (660 loc)   extended empirical density estimate
 |   +-- compound.py      (130 loc)   sensitivity of the tail of a compound sum
 |   +-- ruin.py          (541 loc)   ruin probabilities
@@ -287,6 +288,11 @@ five do not import each other. A helper that two of them need goes in `base.py`.
   `"integrate"`, as Huber's kinks break Laplace and Temme. Both share `pdf`/`cdf`/`ppf`/`interval` via `_StudentizedSaddlePointApprox`,
   and take `outlier=` (index or indices, with `tail_tol`): a mixture over the outliers' resample counts,
   `"integrate"` only; the studentized mean needs it whenever there is an outlier.
+- `SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support)` (`spa/smooth.py`) -- `W = g(X)`
+  for a scalar `g` and a vector `X` of any dimension (DiCiccio, Martin and Young, 1994), e.g. a
+  bootstrapped correlation (five means): `cdf` (`"LR"`, `"BN"`, `"signed_root"`; both tails), `ppf`,
+  unnormalized `pdf`. NaN where there is no constrained solution; a second maximum is not detected.
+  Takes `w`, no `t`. Not a `SaddlePointApprox` subclass.
 - `MarginalSaddlePointApprox(cgf, g, g_inv)` -- marginal of `Y_1` where `X = g(Y)` has a
   bivariate cgf (Daniels-Young), e.g. the noncentral t. `spa.imhof_sf` is Imhof's exact tail of
   a weighted chi-square sum.

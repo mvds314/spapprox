@@ -104,12 +104,12 @@ Independent variables given their sum: one builder could serve four papers.
 - [ ] `johnson-sparse-glm`: E exact-style logistic regression, the sarcoma data; F weights in `multivariate_empirical`
 - [ ] `daniels-binary-discussion`: T; the same model with one covariate
 - [ ] `wang-conditional-inference`: F conditioning on a non-linear statistic (phase G in `docs/conditional_cdf_plan.md`)
-- [ ] `diciccio-conditional-cdf`: F the general case of the previous one; plan both together
+- [ ] `diciccio-conditional-cdf`: F the general case of the previous one; plan both together (phase 4 of `docs/smooth_function_cdf_plan.md`)
 - [ ] `jing-transformed-variables`: F marginal tails for more than two means; same plan
 
 ### Route 6. Bootstrap
 
-- [ ] **`diciccio-bootstrap-distributions`**: F the cdf of a smooth function of more than two means, e.g. a correlation; shares the plan of route 5; P
+- [x] **`diciccio-bootstrap-distributions`**: F the cdf of a smooth function of more than two means, e.g. a correlation: done, `SmoothFunctionSaddlePointApprox`, plan in `docs/smooth_function_cdf_plan.md`; P the law school half of Table 1: done, `example_bootstrap_correlation.py`
 - [ ] `diciccio-efron-intervals`: F BCa intervals from the saddle point cdf; P the cd4 data
 - [ ] `diciccio-double-bootstrap`: F calibrated intervals; needs a fast inner tail
 - [ ] `booth-hall-iterated`: background for the previous one
