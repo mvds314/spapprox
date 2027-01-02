@@ -2368,12 +2368,13 @@ class MultivariateSaddlePointApprox(SaddlePointApprox):
     def _kl_marginal_cdf(self, i, x, t, **solver_kwargs):
         """
         Marginal cdf of variable ``i`` used in the inclusion-exclusion of :meth:`_kl_cdf`. For
-        a lattice, ``x`` is the continuity corrected point.
+        a lattice, ``x`` is the continuity corrected point. By Lugannani-Rice, also for a skewed
+        variable, as the joint terms are of that kind and their errors partly cancel.
         """
         if self.delta is None or self.delta[i] == 0:
-            return self[i].cdf(x=x, t=t, **solver_kwargs)
+            return self[i].cdf(x=x, t=t, backend="LR", **solver_kwargs)
         d = self.delta[i]
-        return self[i].cdf(x=x - d / 2, delta=d, **solver_kwargs)
+        return self[i].cdf(x=x - d / 2, delta=d, backend="LR", **solver_kwargs)
 
     def _kl_weight(self, t):
         r"""
