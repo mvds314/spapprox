@@ -1929,7 +1929,31 @@ Missing features, only if wanted. Searched for in the code, not found:
     (`references/implementation/examples.md`). Then at least warn or return NaN; adding the contributions may come later.
   - Test on a case with two known maxima, and check that a plain correlation gives no false alarm.
 - [ ] A hazard from the scaled density.
-- [ ] More cgfs: Weibull (Ohman-Strickland and Casella), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
+- [ ] A Weibull factory, `weibull(shape, scale)`, as `scipy.stats.weibull_min`, which also gives the generalized extreme value law, from
+      the `johnson-continuous-vol2` skill (Johnson, Kotz and Balakrishnan 1995, Chapter 22, (22.183)). The book gives no cgf.
+  - Shape `c > 1`: `V = E^(1/c)`, `E` standard exponential, has a cgf for every real `t`, without closed form. Integrate over
+    `w = log(e)`: the exponent `w - exp(w) + t exp(w / c)` has one peak; go 45 log units down on both sides. The derivatives are the
+    cumulants of the tilted law. `c = 1` is `exponential`, `c = 2` is `chi(2, 2**-0.5)`. Refuse `c < 1`: infinite for `t > 0`.
+  - `scipy.stats.genextreme(g, xi, theta)` for `0 < g < 1` is `xi + theta / g - (theta / g) V` with `c = 1 / g`; `g = 0` is `gumbel`. For
+    `g < 0`, the heavy tails, the mgf is infinite for `t > 0`. The book exchanges the types for `g > 0` and `g < 0` on p. 76.
+  - Test values `(K, dK, d2K, d3K, d4K)`, from 30-digit arithmetic:
+    - Weibull, `c = 2`, `t = 1.2`: `(1.23685646933, 1.19142055215, 0.295369399201, 0.0691135702262, -0.0023352786323)`
+    - Weibull, `c = 1.5`, `t = 2`: `(3.06493574396, 2.52812583192, 1.48781328621, 0.924800349841, 0.296505543268)`
+    - `genextreme(0.3)`, `t = 1.7`: `(1.854770535, 1.721923741, 0.5823007618, -0.280562229, 0.07612607732)`
+    - `genextreme(0.3)`, `t = -4`: `(5.666755679, -2.881272212, 0.6036420326, 0.07129889928, 0.0209621269)`
+  - Tried with `UnivariateSaddlePointApprox`: one variable with `g = 0.3` is within 3% of the exact tails. Code: the skill's
+    `references/extreme-implementation/examples.md`.
+- [ ] A Gompertz factory for sums of lifetimes, `gompertz(c, scale)`, as `scipy.stats.gompertz`, from the same chapter, (22.204): hazard
+      `k exp(a y)` for `y >= 0`, with `c = k / a` and `scale = 1 / a`. The book gives no cgf; the formula is derived in the skill.
+  - `K = c - (t / a) log(c) + log(Gamma(1 + t / a, c))`, with the upper incomplete gamma function, finite for every real `t`.
+    `scipy.special.gammaincc` refuses `1 + t / a <= 0`, so integrate the tilted density over `y > 0` instead, exponent
+    `(a + t) y - c (exp(a y) - 1)`, which works for every `t` and gives the derivatives too.
+  - Test values `(K, dK, d2K, d3K, d4K)`, `k = 0.05`, `a = 0.8`:
+    - `t = 1.2`: `(4.50578487036, 4.34604546013, 0.759710233329, -0.431367128147, 0.411926160866)`
+    - `t = -2`: `(-3.26397249644, 0.719020885807, 0.444909958347, 0.455457344411, 0.542824297263)`
+  - Tried with `UnivariateSaddlePointApprox`: one variable is within 2% of the exact tails, but 9% in the lower tail at 1, near the
+    end at 0. Code: as above.
+- [ ] More cgfs: Weibull (Ohman-Strickland and Casella; see the item above), generalized Poisson (a Lagrangian law, see `srivastava-generating-functions`),
       Wilks and related MANOVA statistics (Butler and Wood); the null distribution of Wilks' lambda is a sum of `logbeta`s. The
       logarithm of a Weibull variable is `-1 * gumbel(...)` or `loggamma(1, loc, scale)`.
 - [ ] A random loss given default in `from_gaussian_copula` and `from_vasicek` (Huang and Oosterlee).
