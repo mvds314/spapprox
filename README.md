@@ -89,7 +89,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
 
 - **Algebra on cgfs:** `cgf1 + cgf2` is the sum of independent random variables, `a * cgf + b`
   an affine transformation, `mcgf[i]` a marginal, and `mcgf.ldot(A)` the linear transformation
-  `A X` of a random vector.
+  `A X` of a random vector. `cgf.tilt(s)` reweights the distribution by `exp(s x)`, which turns
+  `E[exp(s X) 1{X <= x}]` into a cdf and so an option price into two (Rogers and Zane, 1999).
 - **Univariate approximations** (`UnivariateSaddlePointApprox`): pdf, cdf (Lugannani-Rice or
   Barndorff-Nielsen, or with a nonnormal base, `backend="auto"`, the default for a skewed variable) and ppf. `logpdf` stays finite far in the tails and gives a likelihood
   for fitting the parameters of a cgf. `UnivariateSaddlePointApproxMean` approximates the

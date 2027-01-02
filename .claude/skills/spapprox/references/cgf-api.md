@@ -215,6 +215,14 @@ gives `fillna` without starting Newton. Shifts and scalings carry it over, sums 
 | `add(other, inplace=False)` | `+`, `-`, `radd`, `rsub` | scalar -> shifts `loc`; CGF -> sum of independent variables, intersecting domains. The sum keeps a flat list of its terms (`_terms`, see `_sum_terms`) and `K`/`dK`/... loop over it, so long sums do not hit the recursion limit. Not flat: multivariate + univariate, and a sum scaled by a matrix |
 | `mul(other, inplace=False)` | `*`, `/`, `rmul` | scalar only; scales both `loc` and `scale` |
 
+`tilt(s)` (univariate and multivariate, a new object) tilts the standardized variable by
+`h = scale * s` (`scale^T s`) and keeps `loc` and `scale`. It calls the public methods with
+`loc=0, scale=1`, so points that rounding puts outside the domain are masked. Univariate: a sum
+is tilted term by term (`_tilt_raw`, keeps `_terms`), `_dK_range` carries over, `_raw_points` are
+reweighted, and a numerical `d3K` is not passed on, so `_has_analytic_d4K` stays right. Raises
+`ValueError` if `K(s)` is not finite. `K(t + s) - K(s)` loses digits when `|K(s)|` is huge: 1e-7
+in a cdf next to the mean for `norm().tilt(100)`.
+
 `__sub__` is `add(-other)`; `__rsub__` is `mul(-1).add(other)`.
 
 Note the asymmetry in `inplace` support: shifting/scaling by a scalar can be
