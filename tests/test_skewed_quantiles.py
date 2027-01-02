@@ -118,9 +118,12 @@ def test_lattice_ppf_very_skewed():
 )
 @pytest.mark.parametrize("order", [1, 2])
 def test_nonnormal_base_not_used(cgf, kwargs, order):
-    """Also near an atom at an end of the support, where both formulas turn around."""
+    """
+    Lugannani-Rice does not need one here, and there is no warning. Also near an atom at an end of
+    the support, where both formulas turn around.
+    """
     approx = spa.UnivariateSaddlePointApprox(cgf())
-    assert approx._ppf_backend(order, **kwargs) not in ("BN", "auto")
+    assert approx._ppf_backend(order, base="LR", **kwargs) not in ("BN", "auto")
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=f".*{ROUGH}")
         warnings.filterwarnings("ignore", message=".*more than once")

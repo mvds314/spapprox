@@ -1248,6 +1248,19 @@ class UnivariateCumulantGeneratingFunction(CumulantGeneratingFunction):
             return False
         return not (has_numdifftools and isinstance(self._d3K, nd.Derivative))
 
+    def _has_analytic_d4K(self):
+        """
+        Whether :meth:`d4K` does not rest on numerical differentiation of K alone: ``d4K`` or
+        ``d3K`` was supplied, for a sum by all its terms.
+        """
+        if self._terms:
+            return all(cgf._has_analytic_d4K() for cgf, _, _ in self._terms)
+        if self._has_analytic_d3K():
+            return True
+        if self._d4K is None or isinstance(self._d4K, PartialDerivative):
+            return False
+        return not (has_numdifftools and isinstance(self._d4K, nd.Derivative))
+
     def _d4K_from_d3K(self, st):
         r"""
         Fourth derivative of the standardized cgf as a finite difference of :meth:`d3K`, see

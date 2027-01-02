@@ -203,7 +203,7 @@ def _psi_fd(claims, direction, lam, c, u, eps=1e-4):
 
     def f(e):
         mixed = claims if e == 0 else spa.mixture([claims, direction], [1 - e, e])
-        return spa.RuinProbability(mixed, intensity=lam, premium=c).psi(u)
+        return spa.RuinProbability(mixed, intensity=lam, premium=c).psi(u, backend="LR")
 
     return (-3 * f(0) + 4 * f(eps) - f(2 * eps)) / (2 * eps)
 

@@ -2144,7 +2144,7 @@ def test_mvar_cdf_kl_invariances():
     spa = MultivariateSaddlePointApprox(cgf)
     for t in [[0.2, -0.3, 0.1], [-0.5, -0.2, -0.4]]:
         x = cgf.dK(t)
-        expected = np.prod([spa[i].cdf(x=x[i], t=t[i]) for i in range(3)])
+        expected = np.prod([spa[i].cdf(x=x[i], t=t[i], backend="LR") for i in range(3)])
         assert spa.cdf(t=t, backend="KL") == pytest.approx(expected, abs=1e-12)
 
 

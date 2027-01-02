@@ -70,7 +70,7 @@ def test_small_gamma_is_empirical():
     np.testing.assert_allclose(
         approx.pdf(v, normalize_pdf=False), ref.pdf(v, normalize_pdf=False), rtol=1e-7
     )
-    np.testing.assert_allclose(approx.cdf(v), ref.cdf(v), rtol=1e-6)
+    np.testing.assert_allclose(approx.cdf(v), ref.cdf(v, backend="LR"), rtol=1e-6)
     X = _skewed2()
     ref = spa.MultivariateSaddlePointApprox(spa.multivariate_empirical(X))
     for v in X.mean(axis=0) + np.array([[0.0, 0.0], [0.5, 0.2], [-0.4, 0.3]]):

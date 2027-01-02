@@ -469,6 +469,24 @@ def _lr_too_small(y, x, t, Kt, tail="lower", bn=None, max_ratio=0.7, min_w=1.0):
         return too_small | (y < 0) | (y > 1)
 
 
+def _normal_base(x, t, Kt, d2Kt, delta=None, correction=2, tail="lower"):
+    """
+    The cdf, or its upper tail, with a normal base: that of Lugannani and Rice, or where it is
+    not a probability or :func:`_lr_too_small`, that of Barndorff-Nielsen.
+    """
+    args = x, t, Kt, d2Kt, delta, correction, tail
+    lr, bn = _lugannani_rice(*args), _barndorff_nielsen(*args)
+    bad = np.isfinite(bn) & (~np.isfinite(lr) | _lr_too_small(lr, x, t, Kt, tail, bn))
+    return np.where(bad, bn, lr)
+
+
+def _normal_base_limit(du, tail="lower"):
+    """:func:`_normal_base` at the mean, with ``du`` the limit of :math:`1/w-1/u` there."""
+    sign = 1 if tail == "lower" else -1
+    lr = 1 / 2 + sign * du / np.sqrt(2 * np.pi)
+    return np.where((lr >= 0) & (lr <= 1), lr, sps.norm.cdf(sign * du))
+
+
 def _replace_too_small(y, x, t, Kt, tail, barndorff_nielsen, replacement):
     """
     The first-order Lugannani-Rice values ``y``, replaced by the ones with a nonnormal base, see

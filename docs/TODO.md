@@ -1561,8 +1561,10 @@ number without a warning come first.
   Around the
   mean the rule does not apply: for a sample with an outlier Lugannani-Rice is the better one there.
   Regression tests: `tests/test_skewed_upper_tail.py`. Not done:
-  - [ ] `partial_expectation(backend="BW")` of the upper tail is still too small there, e.g. 0.33 times the exact one at `phi = 0.6`
-    and an upper tail of 0.01. The default `"Martin"` is within 11%.
+  - [x] `partial_expectation(backend="BW")` of the upper tail is still too small there, e.g. 0.33 times the exact one at `phi = 0.6`
+    and an upper tail of 0.01. The default `"Martin"` is within 11%, but 2.7 times too large for `inverse_gaussian(4)`.
+    **Fixed (27.1.7)** for the default, which integrates the cdf with a nonnormal base for skewed variables. The formulas `"BW"` and
+    `"Martin"` themselves did not change; the docstring warns
 - **Source:** `butler-tauberian-errors` in literature_skills (Butler and Wood 2019).
 
 ### [x] 95. `multivariate_quadratic_form` is slow for a few dozen observations
@@ -1703,10 +1705,14 @@ number without a warning come first.
 - **Fixed (27.1.4):** `backend="chi2"`, `"IG"` and `"auto"` in `cdf` and `ppf`, and `"auto"` as the replacement, see
   `docs/nonnormal_base_plan.md`. Exact for gamma and inverse Gaussian variables. Also fixed: the lower expected shortfall at a quantile close
   to the bound of the domain, where the integral of `_mean_beyond` was too coarse. Not done:
-  - [ ] the default can still be far off where Lugannani-Rice gives a possible probability, as it is then not replaced:
+  - [x] the default can still be far off where Lugannani-Rice gives a possible probability, as it is then not replaced:
     `cdf(10, tail="upper", delta=1)` of `negative_binomial(0.05, 0.05)` is 0.00054, exact 0.0264, `"auto"` 0.0264. Perhaps make
-    `"auto"` the default for a large skewness
-  - [ ] `"auto"` with `order=2`, and in `partial_expectation` other than as the replacement
+    `"auto"` the default for a large skewness. **Fixed (27.1.7):** `"auto"` is the default of `cdf`, `ppf`, `expected_shortfall` and
+    `partial_expectation` at order 1 for an absolute skewness above 1.5; where neither base fits it is now Lugannani-Rice. See
+    `docs/nonnormal_base_plan.md`, "Default for skewed variables". Tests in `tests/test_skewed_default.py`
+  - [ ] `"auto"` with `order=2`
+  - [ ] `ppf` takes seconds for a level below an atom that `_end_atom` misses, e.g. the median of `compound_poisson(0.05, gamma(0.1))`:
+    6 to 15 s, 9 s before. The atom is missed for a shape of about 0.15 or less
 - **Source:** `wood-nonnormal-base` in literature_skills (Wood, Booth and Butler 1993).
 
 ### [ ] 92. Smaller bugs
@@ -1733,7 +1739,7 @@ number without a warning come first.
     **Fixed (27.1.2):** `cdf` is kept within the increasing table that `ppf` inverts, so it is flat across the hump: 0.00674 at 0.001.
     `_end_atom` also missed the atom of sums whose severity has a shape of about 0.4 or less, as its limit converges too slowly:
     `cdf(0)` of `compound_poisson(1, gamma(0.3))` was 0, exact 0.368. Tests in `tests/test_atom_hump.py`. Not done:
-    - [ ] the hump is still there in `partial_expectation`, for discrete variables without `delta`, and for severities with a
+    - [ ] the hump is still there in `partial_expectation` of a variable with a skewness below 1.5 (27.1.7: no longer above), for discrete variables without `delta`, and for severities with a
           positive minimum, where no density reaches the atom (`_density_at_atom`)
 - [x] `MixtureSaddlePointApprox.from_compound` (`spapprox/spa/mixture.py`) splits off `P(N = 0)` only, so a severity that can be
       zero leaves part of the atom in the smooth component. `poisson(2)` with `binomial(1, 0.5)` severities: `cdf(0)` is 0.135,

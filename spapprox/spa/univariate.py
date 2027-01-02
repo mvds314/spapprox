@@ -25,6 +25,8 @@ from .base import (
     _lugannani_rice,
     _nonnormal_base,
     _order2_unreliable,
+    _normal_base,
+    _normal_base_limit,
     _replace_too_small,
     _saddle_point_offset,
 )
@@ -66,6 +68,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
     [3] Kuonen, D. (2001). Computer-intensive statistical methods: Saddlepoint approximations in bootstrap and inference.
     """
+
+    # The absolute skewness above which the cdf has a nonnormal base by default. Empirical: see
+    # docs/nonnormal_base_plan.md
+    _skewed_from = 1.5
 
     def __init__(self, cgf, pdf_normalization=None):
         if not isinstance(cgf, UnivariateCumulantGeneratingFunction):
@@ -190,7 +196,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
     def _spapprox_cdf_base(self, x, t, base="auto", delta=None, correction=2, tail="lower"):
         """
         The cdf, or its upper tail, with a nonnormal base, see :func:`_nonnormal_base`. Where
-        there is none it is that of Barndorff-Nielsen.
+        there is none it has a normal one, see :func:`_normal_base`.
         """
 
         def cumulants(d2K, d3K, d4K):
@@ -203,15 +209,34 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             with np.errstate(all="ignore"):
                 w = np.sign(t) * np.sqrt(2 * (t * x - self.cgf.K(t)))
                 du = 1 / w - 1 / _lattice_u(t, d2Kt, delta, correction)
-            bn = self._barndorff_nielsen(x, t, delta, correction, tail)
-            return _nonnormal_base(w, du, *cumulants(d2Kt, self.cgf.d3K(t), d4Kt), base, tail, bn)
+            normal = _normal_base(x, t, self.cgf.K(t), d2Kt, delta, correction, tail)
+            rhos = cumulants(d2Kt, self.cgf.d3K(t), d4Kt)
+            return _nonnormal_base(w, du, *rhos, base, tail, normal)
 
         du = self._cdf_limit_term(delta, correction)
         d4K0 = self.cgf.d4K0 if base == "auto" else np.nan
         rhos = cumulants(self.cgf.d2K0, self.cgf.d3K0, d4K0)
-        bn = sps.norm.cdf(du if tail == "lower" else -du)
-        limit = _nonnormal_base(0.0, du, *rhos, base, tail, bn)
+        limit = _nonnormal_base(0.0, du, *rhos, base, tail, _normal_base_limit(du, tail))
         return self._interpolate_cdf_near_zero(formula, x, t, limit)
+
+    def _default_backend(self, order=1):
+        """
+        The ``backend`` of :meth:`cdf` and :meth:`ppf` if none is given: ``"auto"`` for a skewed
+        variable at order 1, else ``"LR"``. The fourth cumulant must not need numerical
+        differentiation of ``K`` itself, which is slow and inaccurate in the tails.
+        """
+        if order == 2:
+            return "LR"
+        if not hasattr(self, "_default_backend_cache"):
+            rho3 = self.cgf.d3K0 / np.power(self.cgf.d2K0, 3 / 2)
+            skewed = abs(rho3) > self._skewed_from and self.cgf._has_analytic_d4K()
+            if skewed:
+                try:
+                    skewed = np.isfinite(self.cgf.d4K0)
+                except ImportError:  # a part of the cgf has numerical derivatives
+                    skewed = False
+            self._default_backend_cache = "auto" if skewed else "LR"
+        return self._default_backend_cache
 
     def _singular_width(self, width):
         r"""
@@ -515,7 +540,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         x=None,
         t=None,
         fillna=np.nan,
-        backend="LR",
+        backend=None,
         delta=None,
         correction=None,
         order=1,
@@ -602,9 +627,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :math:`\rho_4/\rho_3^2` is 3/2 for every gamma and 5/3 for every inverse Gaussian variable.
         This choice is ours, and it is exact for both. Below 1.45 neither base fits, e.g., for a
         sample with an outlier, where the ratio is about 1 as for a variable with two values, and it
-        goes over to the Barndorff-Nielsen approximation, used below 1.35. It needs
+        goes over to a normal base, used below 1.35: ``"LR"``, with the Barndorff-Nielsen
+        approximation where that fails as above. It needs
         :meth:`~spapprox.UnivariateCumulantGeneratingFunction.d4K`. Where a base does not exist or
-        gives no probability, the other one is used, and else the Barndorff-Nielsen approximation.
+        gives no probability, the other one is used, and else the normal base.
+
+        At order 1 ``"auto"`` is the default for a variable with an absolute skewness above 1.5, and
+        ``"LR"`` for others. Of gamma, inverse Gaussian, beta, noncentral chi-square, negative
+        binomial, compound Poisson and other variables with a skewness of 2 to 10, it was clearly
+        better at about 280 points and clearly worse at 10. The fourth cumulant must not need
+        numerical differentiation of ``K`` itself, else the default is ``"LR"`` too.
 
         Close to :math:`t=0` both approximations suffer from catastrophic cancellation,
         so they are quadratically interpolated between the limit and the values at
@@ -671,7 +703,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         backend : str, optional
             The backend to use for the computation. Either 'LR' for Lugannani-Rice approximation
             'BN' for Barndorff-Nielsen approximation, or 'chi2', 'IG' or 'auto' for a nonnormal
-            base, see above. Default is 'LR'.
+            base, see above. Default is 'auto' for a skewed variable at order 1, and else 'LR'.
         delta : float, optional
             Span of the lattice, for a discrete random variable. Default is ``None``:
             continuous. Otherwise ``x`` must lie on the lattice and the second continuity
@@ -732,6 +764,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("delta must be positive")
         correction = _check_correction(correction, delta)
         _check_order(order)
+        if backend is None:
+            backend = self._default_backend(order)
         if order == 2 and backend != "LR":
             raise ValueError("order=2 requires backend='LR'")
         if tail not in ("lower", "upper"):
@@ -783,9 +817,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         y = self._cdf_formula(x, t, delta=delta, correction=correction, **kwargs)
         return y.tolist() if y.ndim == 0 else y
 
-    def _bound_cdf(
-        self, y, x, t, delta=None, correction=2, order=1, tail="lower", backend="LR"
-    ):
+    def _bound_cdf(self, y, x, t, delta=None, correction=2, order=1, tail="lower", backend="LR"):
         r"""
         Correct the approximation ``y`` of :meth:`_cdf_formula` where it breaks down: near and
         beyond the ends of the support, and for a very skewed variable.
@@ -1034,7 +1066,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         delta=None,
         correction=None,
         tail="lower",
-        backend="LR",
+        backend=None,
         **kwargs,
     ):
         r"""
@@ -1092,9 +1124,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             accuracy. With ``delta``, the smallest lattice point :math:`x` with
             :math:`\hat P(X>x)\leq q`.
         backend : str, optional
-            The cdf that is inverted, see :meth:`cdf`. Default is ``"LR"``, with the exceptions
-            above. Another one is solved in :math:`\log` scale as for ``tail="upper"``, ignores the
-            fit, and does not combine with ``order=2`` or ``delta``.
+            The cdf that is inverted, see :meth:`cdf`, with the same default: ``"auto"`` for a
+            skewed variable at order 1, and else ``"LR"``, with the exceptions above. One that is
+            given, other than ``"LR"``, is solved in :math:`\log` scale as for ``tail="upper"``,
+            ignores the fit, and does not combine with ``order=2`` or ``delta``.
         **kwargs
             Passed on to the root finder, e.g., ``method``; not with ``tail="upper"``. The
             quantiles of a very skewed variable, and of one with an atom at an end of its
@@ -1116,9 +1149,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("delta must be positive")
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
-        if backend not in ("LR", "BN", "chi2", "IG", "auto"):
+        if backend not in (None, "LR", "BN", "chi2", "IG", "auto"):
             raise ValueError("backend must be 'LR', 'BN', 'chi2', 'IG' or 'auto'")
-        if backend != "LR" and (order != 1 or delta is not None):
+        if backend not in (None, "LR") and (order != 1 or delta is not None):
             raise ValueError("order=2 and delta require backend='LR'")
         correction = _check_correction(correction, delta)
         edge = (q == 0) | (q == 1)
@@ -1143,18 +1176,30 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                     **kwargs,
                 )
             return out
-        if backend != "LR":
+        if backend not in (None, "LR"):
             return self.cgf.dK(self._tail_t_of_backend(q, tail, backend))
         if delta is not None:
-            return self._lattice_ppf(q, delta, correction, t0, ttol, order, tail, **kwargs)
-        if self._ppf_backend(order) == "bounded":
-            return self._bounded_quantile(q, tail, order)[0]
+            return self._lattice_ppf(
+                q, delta, correction, t0, ttol, order, tail, base=backend, **kwargs
+            )
+        if self._ppf_backend(order, base=backend) == "bounded":
+            return self._bounded_quantile(q, tail, order, base=backend)[0]
         if tail == "upper":
-            return self.cgf.dK(self._isf_t(q, order=order))
-        return self.cgf.dK(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
+            return self.cgf.dK(self._isf_t(q, order=order, base=backend))
+        t = self._ppf_t(q, t0=t0, ttol=ttol, order=order, base=backend, **kwargs)
+        return self.cgf.dK(t)
 
     def _lattice_ppf(
-        self, q, delta, correction, t0=None, ttol=1e-4, order=1, tail="lower", **kwargs
+        self,
+        q,
+        delta,
+        correction,
+        t0=None,
+        ttol=1e-4,
+        order=1,
+        tail="lower",
+        base=None,
+        **kwargs,
     ):
         r"""
         Smallest lattice point :math:`x` with :math:`\hat F(x)\geq q`, for ``q`` strictly
@@ -1177,8 +1222,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         cdf_kwargs = {"delta": delta, "correction": correction}
 
         def prob(x):  # the probability of the tail, P(X <= x) or P(X > x)
+            x = np.asanyarray(x, dtype=float)
             with np.errstate(all="ignore"):
-                y = self.cdf(x=np.asanyarray(x, dtype=float), order=order, tail=tail, **cdf_kwargs)
+                y = self.cdf(x=x, order=order, tail=tail, backend=base, **cdf_kwargs)
             return np.asanyarray(y, dtype=float)
 
         def reached(x, q):  # x is at or above the quantile; False where prob is NaN
@@ -1197,12 +1243,18 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             out[at], solve = upper, solve & ~at
         if np.any(solve):
             if tail == "upper":
-                t = self._isf_t(q[solve], order=order, cdf_kwargs=cdf_kwargs)
+                t = self._isf_t(q[solve], order=order, cdf_kwargs=cdf_kwargs, base=base)
             else:
                 if t0 is not None and np.ndim(t0) > 0:
                     t0 = np.atleast_1d(t0)[solve]
                 t = self._ppf_t(
-                    q[solve], t0=t0, ttol=ttol, order=order, cdf_kwargs=cdf_kwargs, **kwargs
+                    q[solve],
+                    t0=t0,
+                    ttol=ttol,
+                    order=order,
+                    cdf_kwargs=cdf_kwargs,
+                    base=base,
+                    **kwargs,
                 )
             offset = delta if correction == 1 else delta / 2
             xc = np.asanyarray(self.cgf.dK(t), dtype=float) - offset
@@ -1248,9 +1300,13 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             return 0.0
         return max(np.max(np.maximum.accumulate(y) - y), np.max(y) - 1, -np.min(y))
 
-    def _ppf_backend(self, order=1, delta=None, correction=None):
+    def _ppf_backend(self, order=1, delta=None, correction=None, base=None):
         r"""
-        What the quantiles invert: ``"LR"``, ``"auto"``, ``"BN"`` or ``"bounded"``.
+        What the quantiles invert: ``"LR"``, ``"auto"``, ``"BN"`` or ``"bounded"``, given the
+        ``base``, the backend of :meth:`cdf`: ``"LR"`` or ``None`` for :meth:`_default_backend`.
+
+        Where that is ``"auto"``, it is inverted itself, for a continuous variable with an atom
+        with its bounds, ``"bounded"``. The rest of this is for ``"LR"``.
 
         ``"LR"`` is the formula itself, if it is increasing within :math:`[0,1]`, see
         :meth:`_cdf_failure`.
@@ -1271,7 +1327,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         """
         if not hasattr(self, "_ppf_backend_cache"):
             self._ppf_backend_cache = {}
-        key = (order, delta, correction)
+        base = self._default_backend(order) if base is None else base
+        key = (order, delta, correction, base)
+        if key not in self._ppf_backend_cache and base == "auto":
+            atoms = delta is None and any(p > 0 for p in self._end_atoms()[2:])
+            self._ppf_backend_cache[key] = "bounded" if atoms else "auto"
         if key not in self._ppf_backend_cache:
             kwargs = {"delta": delta, "correction": correction}
             backend = "LR"
@@ -1308,7 +1368,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         y[: n + 1] = np.minimum.accumulate(y[: n + 1][::-1])[::-1]
         return y
 
-    def _bounded_quantile(self, q, tail="lower", order=1):
+    def _bounded_quantile(self, q, tail="lower", order=1, base=None):
         r"""
         The quantiles :math:`x` and their saddle points :math:`t`, from the cdf with the bounds of
         :meth:`cdf`, for a variable with an atom at an end of its support.
@@ -1319,9 +1379,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`_remove_humps`, which increases in ``q``. It is found on the grid of
         :meth:`_increasing_cdf`, and refined by Brent's method. The levels of a hump give a warning.
         """
+        backend = self._default_backend(order) if base is None else base
         lo, hi, p_lo, p_hi = self._end_atoms()
         sign = 1 if tail == "lower" else -1
-        ts, ys, low, high = self._increasing_cdf(tail, order)
+        ts, ys, low, high = self._increasing_cdf(tail, order, backend)
         xtol = 1e-15 / np.sqrt(float(self.cgf.d2K0))  # in the unit of t
         q = np.asarray(q, dtype=float)
         level = sign * q.ravel()
@@ -1331,12 +1392,14 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         else:
             at_lo, at_hi = -level >= 1 - p_lo - slack, -level < p_hi * (1 - slack)
         fitted = tail == "lower" and order == 1 and hasattr(self, "_cdf_cache")
+        fitted = fitted and backend == self._default_backend()
         if fitted:
             t = np.interp(level, self._cdf_cache, self._ppf_t_cache)
             t = np.where(at_lo, -np.inf, np.where(at_hi, np.inf, t))
         else:
+
             def f(t, level):
-                return float(self._bounded_cdf(t, tail, order)) - level
+                return float(self._bounded_cdf(t, tail, order, backend)) - level
 
             # The first point of the table at or above the level
             i = np.searchsorted(ys, level)
@@ -1370,8 +1433,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
         return x.reshape(q.shape), t.reshape(q.shape)
 
-    @staticmethod
-    def _warn_rough_quantile():
+    def _warn_rough_quantile(self, **cdf_kwargs):
+        """Warn for a variable for which the Lugannani-Rice formula fails."""
+        if self._ppf_backend(base="LR", **cdf_kwargs) not in ("BN", "auto"):
+            return
         warnings.warn(
             "The variable is so skewed that the Lugannani-Rice cdf is not increasing within "
             "[0, 1]. The quantile inverts a cdf with a nonnormal base instead, which is exact for "
@@ -1380,16 +1445,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             stacklevel=5,
         )
 
-    def _isf_t(self, q, order=1, cdf_kwargs=None):
+    def _isf_t(self, q, order=1, cdf_kwargs=None, base=None):
         r"""
         Saddle point :math:`t` of the upper quantile, the solution of
         :math:`\log\hat P(X>K'(t))=\log q`, for ``q`` strictly between 0 and 1, see
         :meth:`ppf`.
         """
         cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
-        backend = self._ppf_backend(order, **cdf_kwargs)
+        backend = self._ppf_backend(order, base=base, **cdf_kwargs)
         if backend in ("BN", "auto"):
-            self._warn_rough_quantile()
+            self._warn_rough_quantile(**cdf_kwargs)
             return self._tail_t_of_backend(q, "upper", backend, **cdf_kwargs)
         t = self._tail_t(
             q, "upper", lambda t: self._smooth_cdf(t, order=order, tail="upper", **cdf_kwargs)
@@ -1428,12 +1493,47 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         :meth:`_tail_t` of the cdf with the given ``backend`` and the bounds of :meth:`cdf`, for the
         quantiles where :meth:`_ppf_backend` picks it. The search can go far, as a density that
         is infinite at the end of its support has :math:`|t|` up to the largest float.
+
+        All levels are bracketed at once in a table, by the crossing nearest to :math:`t=0`, and
+        solved together by the method of Ridders. Only those beyond the table are searched.
         """
 
         def prob(t):
             return self.cdf(t=t, backend=backend, tail=tail, **cdf_kwargs)
 
-        return self._tail_t(q, tail, prob, max_iter=2000, at_jump=True)
+        q = np.asarray(q, dtype=float)
+        logq = np.log(q.ravel())
+
+        def log_tail(t):  # increasing in t
+            with np.errstate(all="ignore"):
+                S = np.asarray(prob(t), dtype=float)
+                y = np.log(np.where((S > 0) & (S < np.inf), S, np.nan))
+            return -y if tail == "upper" else y
+
+        level = -logq if tail == "upper" else logq
+        ts = self._t_grid(1e3, 60)
+        ys = log_tail(ts)
+        n = np.searchsorted(ts, 0.0)
+        a, b = np.full((2, len(level)), np.nan)
+        for sign in (1, -1):
+            # Away from t = 0, up to where the tail underflows or the formula breaks down
+            tt, yy = (ts[n:], ys[n:]) if sign > 0 else (ts[n::-1], ys[n::-1])
+            stop = np.argmax(np.isnan(yy)) if np.any(np.isnan(yy)) else len(yy)
+            if stop < 2:
+                continue
+            todo = np.flatnonzero(sign * (level - yy[0]) >= 0)
+            i = np.searchsorted(np.maximum.accumulate(sign * yy[:stop]), sign * level[todo])
+            i = np.maximum(i, 1)
+            todo, i = todo[i < stop], i[i < stop]
+            a[todo], b[todo] = np.sort([tt[i - 1], tt[i]], axis=0)
+        t = np.full(level.shape, np.nan)
+        found = np.isfinite(a)
+        if np.any(found):
+            t[found] = _ridders(log_tail, a[found], b[found], level[found])
+        rest = np.isnan(t)
+        if np.any(rest):
+            t[rest] = self._tail_t(q.ravel()[rest], tail, prob, max_iter=2000, at_jump=True)
+        return t.reshape(q.shape)
 
     def _tail_t(self, q, tail, prob, max_iter=200, at_jump=False):
         r"""
@@ -1483,7 +1583,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         q = np.asanyarray(q, dtype=float)
         return np.reshape([solve(qq) for qq in q.ravel()], q.shape)
 
-    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, cdf_kwargs=None, **kwargs):
+    def _ppf_t(self, q, t0=None, ttol=1e-4, order=1, cdf_kwargs=None, base=None, **kwargs):
         r"""
         Saddle point :math:`t` of the quantile, the solution of :math:`\hat F(K'(t))=q`, for
         ``q`` strictly between 0 and 1, see :meth:`ppf`. The cdf is of the given ``order``,
@@ -1492,15 +1592,16 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         """
         q = np.asanyarray(q)
         cdf_kwargs = {} if cdf_kwargs is None else cdf_kwargs
-        backend = self._ppf_backend(order, **cdf_kwargs)
+        backend = self._ppf_backend(order, base=base, **cdf_kwargs)
         if backend == "bounded":
-            return self._bounded_quantile(q, order=order)[1]
+            return self._bounded_quantile(q, order=order, base=base)[1]
         if backend in ("BN", "auto"):
-            self._warn_rough_quantile()
+            self._warn_rough_quantile(**cdf_kwargs)
 
         if (
             order == 1
             and not cdf_kwargs
+            and base in (None, self._default_backend())
             and hasattr(self, "_cdf_cache")
             and hasattr(self, "_ppf_t_cache")
         ):
@@ -1580,9 +1681,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 if res.converged and accept(res.root):
                     return np.asanyarray(res.root * unit)
         if not picked:
-            t = self._tail_t(
-                q, "lower", lambda t: self._smooth_cdf(t, order=order, **cdf_kwargs)
-            )
+            t = self._tail_t(q, "lower", lambda t: self._smooth_cdf(t, order=order, **cdf_kwargs))
             if np.isfinite(t) and accept(t / unit):
                 return t
         raise Exception("Failed to solve the saddle point equation.")
@@ -1622,7 +1721,7 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         x=None,
         t=None,
         tail="lower",
-        backend="Martin",
+        backend=None,
         fillna=np.nan,
         order=1,
         **solver_kwargs,
@@ -1701,8 +1800,13 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             :math:`\mathbb{E}[X 1_{X>x}]`. The upper tail is computed directly, without
             cancellation in :math:`\mu-G(x)` far in the right tail.
         backend : str, optional
-            ``"Martin"`` (default) for (32.19), ``"BW"`` for the Butler and Wood (2004)
-            version (32.20).
+            ``"Martin"`` for (32.19), ``"BW"`` for the Butler and Wood (2004) version (32.20).
+            Default is ``"Martin"``, except at order 1 for a skewed variable, see
+            :meth:`cdf`. Then the cdf with a nonnormal base is integrated, which is exact for a gamma
+            and an inverse Gaussian variable. The two formulas can be far off there: for an inverse
+            Gaussian variable with a ratio of shape to mean of 0.6, ``"BW"`` is 0.33 times the exact
+            upper tail at a probability of 0.01, and for a gamma variable with shape 0.05
+            ``"Martin"`` is 2.1 times it.
         fillna : float, optional
             The value to replace NaNs with.
         order : int, optional
@@ -1758,6 +1862,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             raise ValueError("either x or t should be specified")
         if tail not in ("lower", "upper"):
             raise ValueError("tail must be either 'lower' or 'upper'")
+        integrate = backend is None and self._default_backend(order) == "auto"
+        backend = "Martin" if backend is None else backend
         _check_pe_options(backend, order)
         if x is None:
             x = self.cgf.dK(t)
@@ -1765,7 +1871,10 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             t = self._dK_inv(x, **solver_kwargs)
         wrapper = PandasWrapper(x)
         x, t = np.asanyarray(x), np.asanyarray(t)
-        y = self._partial_expectation(x, t, tail, backend, order)
+        if integrate:
+            y = self._integrated_partial_expectation(x, t, tail)
+        else:
+            y = self._partial_expectation(x, t, tail, backend, order)
         y = self._partial_expectation_at_ends(y, x, tail)
         y = np.where(np.isnan(y), fillna, y)
         return y.tolist() if y.ndim == 0 else wrapper.wrap(y)
@@ -1884,6 +1993,56 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             excess = np.where(bad_excess, np.clip(first, 0, max_excess), excess)
             bounded = x * prob + s * excess
             return np.where(bad, np.where(other, mu - bounded, bounded), y)
+
+    def _integrated_partial_expectation(self, x, t, tail="lower"):
+        r"""
+        The partial expectation of a skewed variable from the integral of its cdf with a
+        nonnormal base,
+
+        .. math::
+            H(x) = xP(X>x) + \int_x^\infty P(X>y)\,dy, \qquad
+            G(x) = xP(X\leq x) - \int_{-\infty}^x P(X\leq y)\,dy.
+
+        The one in the direction of ``t`` is computed, and the other is the mean minus that. At
+        the mean the two integrals are both :math:`\mathbb{E}|X-\mu|/2`, but their
+        approximations differ unless the cdf is exact. Each side is corrected to their geometric
+        mean there, so that the result has no jump: the integral by a constant factor, or on a
+        side where the support ends at :math:`e` the expectation of :math:`X-e`, which keeps it
+        increasing up to that end.
+        """
+        x, t = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(t, dtype=float))
+        y = np.full(x.shape, np.nan)
+        mu = float(self.cgf.dK0)
+        if not hasattr(self, "_integrated_tails_cache"):
+            self._integrated_tails_cache = [
+                abs(self._integrated_tail(0.0, side)) for side in ("lower", "upper")
+            ]
+        at_mean = self._integrated_tails_cache
+        middle = np.sqrt(at_mean[0] * at_mean[1])
+        for side, at, end, own in zip(
+            ("lower", "upper"), (t < 0, t >= 0), self._support_ends(), at_mean
+        ):
+            at = at & np.isfinite(t)
+            if not np.any(at):
+                continue
+
+            def cdf(t):
+                x = self.cgf.dK(t)
+                y = self.cdf(x=x, t=t, tail=side, backend="auto")
+                return np.asarray(y, dtype=float)
+
+            ts, back = np.unique(t[at], return_inverse=True)
+            integral = self._integrated_tails(ts, side)[back]
+            prob = cdf(t[at])
+            # The distance of the mean to the end times the probability on this side of the mean
+            whole = abs(mu - end) * float(cdf(0.0)) if np.isfinite(end) else 0.0
+            if middle > 0 and whole > max(middle, own):
+                part = (x[at] - end) * prob + integral
+                value = end * prob + part * (whole - middle) / (whole - own)
+            else:
+                value = x[at] * prob + integral * (middle / own if middle > 0 else 1.0)
+            y[at] = value if tail == side else mu - value
+        return y
 
     def _partial_expectation_at_ends(self, y, x, tail="lower"):
         """
@@ -2320,7 +2479,11 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             ``"upper"`` (default) or ``"lower"``, see above.
         backend : str, optional
             ``"Martin"`` or ``"BW"``, see :meth:`partial_expectation`, or ``"Gordy"``, see
-            above, which raises an error for a loss that can be negative. Default is ``"BW"`` for ``order=1`` and ``"Martin"`` for ``order=2``. At
+            above, which raises an error for a loss that can be negative. Default is ``"BW"`` for
+            ``order=1`` and ``"Martin"`` for ``order=2``. But at order 1 for a skewed variable, see
+            :meth:`cdf`, it is the average of the quantiles beyond the level, which is exact for a
+            gamma and an inverse Gaussian variable. For others it can be up to 3% less accurate
+            than ``"BW"``, but it does not fail as that does, by a factor of 14 at worst. At
             order 1 ``"Martin"`` can be much less accurate: for an exponential variable at
             :math:`q=0.99` it is 6% too high, against 0.04% too low for ``"BW"``.
         fillna : float, optional
@@ -2371,15 +2534,20 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             )
         if delta is not None or correction is not None:
             raise ValueError("delta and correction require backend='Gordy'")
+        # The formulas of a given backend are consistent with the Lugannani-Rice quantile only
+        base = self._default_backend(order) if backend is None else "LR"
         backend = _default_es_backend(backend, order)
         _check_pe_options(backend, order)
-        if self._ppf_backend(order) == "bounded":
-            return self._expected_shortfall_bounded(q, tail, backend, order, fillna)
-        t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, **kwargs))
-        formula = self._ppf_backend(order)
+        formula = self._ppf_backend(order, base=base)
+        if formula == "bounded":
+            return self._expected_shortfall_bounded(q, tail, backend, order, fillna, base)
+        t = np.asanyarray(self._ppf_t(q, t0=t0, ttol=ttol, order=order, base=base, **kwargs))
         if formula in ("BN", "auto"):
             return np.reshape(
-                [self._mean_beyond(tt, qq, tail, formula) for tt, qq in zip(t.ravel(), np.ravel(q))],
+                [
+                    self._mean_beyond(tt, qq, tail, formula)
+                    for tt, qq in zip(t.ravel(), np.ravel(q))
+                ],
                 t.shape,
             )
         pe = self._partial_expectation(self.cgf.dK(t), t, tail, backend, order, bound_prob=False)
@@ -2393,14 +2561,15 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
                 y[i] = self._mean_beyond(t[i], qs[i], tail)
         return np.where(np.isnan(y), fillna, y)
 
-    def _expected_shortfall_bounded(self, q, tail, backend, order, fillna=np.nan):
+    def _expected_shortfall_bounded(self, q, tail, backend, order, fillna=np.nan, base="LR"):
         """
         Expected shortfall at the quantiles of :meth:`_bounded_quantile`, for a variable with an
         atom at an end of its support. Exact where the quantile is an end. In between, a value
-        outside :meth:`_shortfall_limits` is replaced by :meth:`_mean_beyond`.
+        outside :meth:`_shortfall_limits` is replaced by :meth:`_mean_beyond`, and every value
+        is if the cdf has the ``base`` ``"auto"``.
         """
         q = np.asarray(q, dtype=float)
-        x, t = self._bounded_quantile(q, order=order)
+        x, t = self._bounded_quantile(q, order=order, base=base)
         low, high = self._shortfall_limits(q, x, tail)
         # At the end beyond which nothing is left, the limits coincide; at the other end the
         # expected shortfall is what the mean leaves, the outer limit
@@ -2410,8 +2579,9 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             xi, ti, p = x[inside], t[inside], 1 - q[inside] if tail == "upper" else q[inside]
             pe = self._partial_expectation(xi, ti, tail, backend, order, bound_prob=True) / p
             slack = 1e-9 * np.sqrt(float(self.cgf.d2K0))
-            for j in np.flatnonzero(~((pe >= low[inside] - slack) & (pe <= high[inside] + slack))):
-                pe[j] = self._mean_beyond(ti[j], q[inside][j], tail, backend="LR")
+            bad = ~((pe >= low[inside] - slack) & (pe <= high[inside] + slack))
+            for j in np.flatnonzero(bad | (base == "auto")):
+                pe[j] = self._mean_beyond(ti[j], q[inside][j], tail, backend=base)
             y[inside] = np.clip(pe, low[inside], high[inside])
         return np.where(np.isnan(y), fillna, y)
 
@@ -2439,10 +2609,36 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
 
         for the upper and lower ``tail``, with :math:`v=K'(t_0)` the quantile and the cdf with the
         given ``backend``. For the variables of :meth:`_ppf_backend`, where the partial
-        expectation is not consistent with the quantile and can be negative. The integral over
+        expectation is not consistent with the quantile and can be negative.
+        """
+        integral = self._integrated_tail(t0, tail, backend)
+        return float(self.cgf.dK(t0)) + integral / (1 - q if tail == "upper" else q)
+
+    def _integrated_tail(self, t0, tail, backend="auto"):
+        r"""
+        The integral of the upper ``tail`` above :math:`v=K'(t_0)`, or minus that of the lower
+        tail below it, see :meth:`_mean_beyond`. The integral over
         :math:`x=K'(t)` is computed over :math:`t`, by Gauss-Legendre quadrature on panels that
         grow geometrically away from :math:`t=0` and shrink towards the bounds of the domain.
         """
+        return np.sum(self._integrated_panels(self._tail_panels(t0, tail), tail, backend))
+
+    def _integrated_tails(self, ts, tail, backend="auto"):
+        """:meth:`_integrated_tail` for all ``ts``, increasing and on the side of the ``tail``."""
+        edges = np.unique(np.append(self._tail_panels(0.0, tail), ts))
+        if tail == "lower":
+            edges = edges[::-1]
+        parts = self._integrated_panels(edges, tail, backend)
+        beyond = np.append(np.cumsum(parts[::-1])[::-1], 0.0)
+        order = (
+            np.searchsorted(edges, ts)
+            if tail == "upper"
+            else -1 - np.searchsorted(edges[::-1], ts)
+        )
+        return beyond[order]
+
+    def _tail_panels(self, t0, tail):
+        """The ends of the panels of :meth:`_integrated_tail`, from ``t0`` outwards."""
         sign = 1 if tail == "upper" else -1
         bound = self._t_domain_bounds()[1 if sign > 0 else 0]
         h = self._singular_width(self._cdf_singular_width)
@@ -2466,17 +2662,19 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
         else:
             step = max(abs(start), h)
             edges.append(start + sign * step * np.expm1(np.arange(0.5, 100, 0.5)))
-        edges = np.concatenate(edges)
+        return np.concatenate(edges)
+
+    def _integrated_panels(self, edges, tail, backend):
+        """The parts of :meth:`_integrated_tail` between consecutive ``edges``."""
         nodes, weights = np.polynomial.legendre.leggauss(16)
         half = np.diff(edges)[:, None] / 2
-        t = (edges[:-1, None] + half * (1 + nodes)).ravel()
+        t = edges[:-1, None] + half * (1 + nodes)
         with np.errstate(all="ignore"):
-            prob = np.asarray(self.cdf(t=t, backend=backend, tail=tail), dtype=float)
-            f = prob * np.asarray(self.cgf.d2K(t), dtype=float)
+            prob = np.asarray(self.cdf(t=t.ravel(), backend=backend, tail=tail), dtype=float)
+            f = prob * np.asarray(self.cgf.d2K(t.ravel()), dtype=float)
         # Beyond the range of the floats there is no probability left
         f = np.where(np.isfinite(f), f, 0.0)
-        integral = np.sum(f * (half * weights).ravel())  # signed as the direction of t
-        return float(self.cgf.dK(t0)) + integral / (1 - q if tail == "upper" else q)
+        return np.sum(f.reshape(t.shape) * half * weights, axis=1)  # signed as the direction
 
     @property
     def _size_biased_approx(self):
@@ -2779,6 +2977,8 @@ class UnivariateSaddlePointApprox(SaddlePointApprox):
             lattice = {"order": order}
             if delta is not None:
                 lattice.update(delta=delta, correction=correction)
+            if backend != "Gordy":  # the tail expectations contain the Lugannani-Rice cdf
+                lattice["backend"] = "LR"
             x = np.atleast_1d(np.asarray(self.ppf(levels, **lattice), dtype=float))
         x, p, num = self._tail_parts(
             x, t, tilted, tail, order, backend, delta, correction, **solver_kwargs
@@ -3172,6 +3372,36 @@ class UnivariateSaddlePointApproxMean(UnivariateSaddlePointApprox):
         self.sample_size = sample_size
         cgf = univariate_sample_mean(cgf, sample_size)
         super().__init__(cgf, pdf_normalization=pdf_normalization)
+
+
+def _ridders(f, a, b, level, max_iter=100):
+    """
+    The roots of ``f(t) = level`` in the brackets ``[a, b]``, for a vectorized ``f`` that
+    increases, by the method of Ridders. Each step at least halves the bracket, so it also
+    converges to a jump of ``f``. NaN where the ends are no bracket or ``f`` is NaN.
+    """
+    a, b = np.array(a, dtype=float), np.array(b, dtype=float)
+    fa, fb = f(a) - level, f(b) - level
+    t = np.where(fa == 0, a, np.where(fb == 0, b, np.nan))
+    todo = np.flatnonzero((fa < 0) & (fb > 0))
+    for _ in range(max_iter):
+        if len(todo) == 0:
+            break
+        m = (a[todo] + b[todo]) / 2
+        fm = f(m) - level[todo]
+        with np.errstate(all="ignore"):
+            step = (m - a[todo]) * fm / np.sqrt(fm**2 - fa[todo] * fb[todo])
+        c = np.clip(m - step, a[todo], b[todo])
+        fc = f(c) - level[todo]
+        for point, value in ((m, fm), (c, fc)):
+            low = (value <= 0) & (point >= a[todo])
+            high = (value >= 0) & (point <= b[todo])
+            a[todo[low]], fa[todo[low]] = point[low], value[low]
+            b[todo[high]], fb[todo[high]] = point[high], value[high]
+        t[todo] = np.where(np.isnan(fm) | np.isnan(fc), np.nan, c)
+        size = np.maximum(np.abs(a[todo]), np.abs(b[todo]))
+        todo = todo[(fc != 0) & np.isfinite(t[todo]) & (b[todo] - a[todo] > 1e-15 * size)]
+    return t
 
 
 def _default_es_backend(backend, order):

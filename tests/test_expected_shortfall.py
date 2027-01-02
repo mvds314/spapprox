@@ -156,7 +156,7 @@ def test_expected_shortfall_risk_factor(q):
 def test_expected_shortfall_default(cgf, dist):
     """
     The default was Martin's first order, 2% to 13% too high for these. It is the Butler-Wood
-    version now, within 0.5% in the far tail.
+    version now, within 0.5% in the far tail, and for a skewed variable the mean of the quantiles.
     """
     approx = spa.UnivariateSaddlePointApprox(cgf)
     for q, rtol in [(0.9, 0.012), (0.99, 0.004), (0.999, 0.002)]:
@@ -164,7 +164,12 @@ def test_expected_shortfall_default(cgf, dist):
         exact = var + quad(dist.sf, var, np.inf, epsabs=0)[0] / (1 - q)
         es = approx.expected_shortfall(q)
         assert es == pytest.approx(exact, rel=rtol)
-        assert es == approx.expected_shortfall(q, backend="BW")
+        butler_wood = approx.expected_shortfall(q, backend="BW")
+        if approx._default_backend() == "auto":
+            assert es == pytest.approx(exact, rel=1e-6)
+            assert butler_wood == pytest.approx(exact, rel=rtol)
+        else:
+            assert es == butler_wood
         assert abs(approx.expected_shortfall(q, backend="Martin") - exact) > 3 * abs(es - exact)
         second = approx.expected_shortfall(q, order=2)
         assert second == approx.expected_shortfall(q, order=2, backend="Martin")

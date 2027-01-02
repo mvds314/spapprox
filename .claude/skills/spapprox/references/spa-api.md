@@ -76,14 +76,19 @@ does not underflow. A subclass that overrides `_spapprox_pdf` must override `_sp
 ## Univariate cdf: LR and BN backends
 
 ```python
-approx.cdf(x=None, t=None, fillna=np.nan, backend="LR", **solver_kwargs)
+approx.cdf(x=None, t=None, fillna=np.nan, backend=None, **solver_kwargs)
 ```
+
+`backend=None` is `_default_backend(order)`: `"auto"` at order 1 for an absolute skewness above `_skewed_from = 1.5` (if
+`cgf._has_analytic_d4K()`), else `"LR"`. `ppf`, `expected_shortfall` and `partial_expectation` follow it (the last two by
+integrating the cdf, `_integrated_tail`); internal methods take it as `base`. The formulas `"Martin"` and `"BW"` contain the LR cdf, so
+whoever combines them with a quantile or a cdf must ask for `backend="LR"`. `_batched_cdf` of the mixtures repeats the rule.
 
 Both backends share the auxiliary quantities
 
 $$w = \operatorname{sign}(t)\sqrt{2(tx - K(t))}, \qquad u = t\sqrt{K''(t)}.$$
 
-**`"LR"` -- Lugannani-Rice (1980), the default:**
+**`"LR"` -- Lugannani-Rice (1980), the default unless skewed:**
 
 $$F(x) \approx \Phi(w) + \phi(w)\left(\frac{1}{w} - \frac{1}{u}\right)$$
 
@@ -94,7 +99,7 @@ $$F(x) \approx \Phi\!\left(w + \frac{\log(u/w)}{w}\right)$$
 **`"chi2"`, `"IG"`, `"auto"` -- nonnormal base, Wood, Booth and Butler (1993)** (`_nonnormal_base` in `spa/base.py`,
 `_spapprox_cdf_base`): the normal is replaced by a chi-square or inverse Gaussian variable with the same exponent and tilted
 skewness. Exact for a gamma and an inverse Gaussian variable. `"auto"` weighs them by $6\rho_4/\rho_3^2-9$, clipped to
-[0, 1]; BN where neither exists, and for $\rho_4/\rho_3^2<1.35$, blended in up to 1.45, where neither fits (a sample with an outlier has 1). `docs/nonnormal_base_plan.md`, `tests/test_nonnormal_base.py`.
+[0, 1]; a normal base (`_normal_base`: LR, or BN where LR fails) where neither exists, and for $\rho_4/\rho_3^2<1.35$, blended in up to 1.45, where neither fits (a sample with an outlier has 1). `docs/nonnormal_base_plan.md`, `tests/test_nonnormal_base.py`.
 
 The first two expressions are singular at $t = 0$ (where $w = u = 0$) but the singularity
 is removable, and both are patched with the same limit:

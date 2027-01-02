@@ -69,7 +69,7 @@ cgf = spa.norm(loc=0, scale=1) + spa.exponential(scale=2)
 approx = spa.UnivariateSaddlePointApprox(cgf)
 
 approx.pdf(x=[0.0, 2.0, 5.0])
-approx.cdf(x=[0.0, 2.0, 5.0])  # Lugannani-Rice, or backend="BN" for Barndorff-Nielsen
+approx.cdf(x=[0.0, 2.0, 5.0])  # Lugannani-Rice by default, unless very skewed
 approx.ppf([0.05, 0.5, 0.95])
 
 # Check against the exact distribution in a simple case
@@ -91,13 +91,13 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   an affine transformation, `mcgf[i]` a marginal, and `mcgf.ldot(A)` the linear transformation
   `A X` of a random vector.
 - **Univariate approximations** (`UnivariateSaddlePointApprox`): pdf, cdf (Lugannani-Rice or
-  Barndorff-Nielsen, or with a nonnormal base for very skewed variables, `backend="auto"`) and ppf. `logpdf` stays finite far in the tails and gives a likelihood
+  Barndorff-Nielsen, or with a nonnormal base, `backend="auto"`, the default for a skewed variable) and ppf. `logpdf` stays finite far in the tails and gives a likelihood
   for fitting the parameters of a cgf. `UnivariateSaddlePointApproxMean` approximates the
   distribution of a sample mean.
 - **Risk measures:** `partial_expectation` approximates `E[X 1{X <= x}]` (or the upper tail)
   following Martin (2006) or Butler and Wood (2004), and `expected_shortfall(q)` the
   expected shortfall `E[X | X > VaR_q]`, with the value-at-risk `VaR_q` from `ppf`, by default
-  with the more accurate Butler and Wood version. `expected_excess(x)` is `E[(X - x)^+]`, the payoff
+  with the more accurate Butler and Wood version. For a skewed variable both integrate the cdf by default. `expected_excess(x)` is `E[(X - x)^+]`, the payoff
   of a call option or a stop-loss contract, following Huang and Oosterlee (2011), also for lattice
   variables.
 - **Discrete (lattice) variables:** pass the span of the lattice, e.g. `cdf(x, delta=1)` or

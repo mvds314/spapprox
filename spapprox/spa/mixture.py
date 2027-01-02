@@ -43,6 +43,8 @@ from .base import (
     _outlier_counts,
     _outlier_indices,
     _parse_delta,
+    _normal_base,
+    _normal_base_limit,
     _replace_too_small,
     _saddle_point_offset,
 )
@@ -698,7 +700,7 @@ class MixtureSaddlePointApprox:
         self, saddle_points, order=1, delta=None, correction=None, derivatives=None, **kwargs
     ):
         r"""
-        The Lugannani-Rice cdfs of all components at their saddle points at once, shape
+        The default cdfs of all components at their saddle points at once, shape
         ``(components, points)``, for a mixture whose components share their structure, from
         ``_batch_derivatives`` (the Bernoulli portfolios of :meth:`from_gaussian_copula`, the
         resample counts of :meth:`from_bootstrap_outlier`).
@@ -716,7 +718,8 @@ class MixtureSaddlePointApprox:
         """
         if derivatives is None:
             derivatives = getattr(self, "_batch_derivatives", None)
-        if derivatives is None or kwargs.get("backend", "LR") != "LR":
+        backend = kwargs.get("backend")
+        if derivatives is None or backend not in (None, "LR"):
             return None
         if set(kwargs) - {"backend", "tail"} or order not in (1, 2):
             return None
@@ -780,11 +783,11 @@ class MixtureSaddlePointApprox:
                     w = np.sign(t) * np.sqrt(2 * (t * X - Kt))
                     du = 1 / w - 1 / _lattice_u(t, d[0], *lattice)
                     rhos = d[1] / np.power(d[0], 3 / 2), d[2] / np.square(d[0])
-                    return _nonnormal_base(w, du, *rhos, "auto", tail, at(_barndorff_nielsen, t))
+                    return _nonnormal_base(w, du, *rhos, "auto", tail, at(_normal_base, t))
 
                 du = limit if tail == "lower" else -limit
                 rhos = rho3[:, None], (d4K0 / np.square(d2K0))[:, None]
-                y0 = _nonnormal_base(0.0, du, *rhos, "auto", tail, sps.norm.cdf(limit))
+                y0 = _nonnormal_base(0.0, du, *rhos, "auto", tail, _normal_base_limit(du, tail))
                 return interpolated(formula, y0)
 
             if order == 2:
@@ -795,6 +798,10 @@ class MixtureSaddlePointApprox:
                 y = np.where(bad, first, y)
             else:
                 y = _replace_too_small(y, X, T, Kt, tail, bn, replacement)
+                # As UnivariateSaddlePointApprox._default_backend
+                skewed = (np.abs(rho3) > UA._skewed_from) & np.isfinite(d4K0)
+                if backend is None and np.any(skewed):
+                    y = np.where(skewed[:, None], replacement(), y)
             y = _chernoff_cap(
                 y,
                 X,
@@ -1146,6 +1153,7 @@ class MixtureSaddlePointApprox:
             y = self._expected_shortfall_gordy(qa, order, delta, correction, **kwargs)
             return self._out(np.asarray(y), wrapper, fillna)
         backend = _default_es_backend(backend, order)
+        kwargs = {"backend": "LR", **kwargs}  # the partial expectation contains that cdf
         v = np.asarray(self.ppf(qa, order=order, **kwargs), dtype=float)
         F = np.asarray(self.cdf(v, order=order, **kwargs), dtype=float)
         pe = self.partial_expectation(v, tail=tail, backend=backend, order=order)
@@ -1558,6 +1566,8 @@ class MixtureSaddlePointApprox:
             given = q
             levels = np.atleast_1d(np.asarray(q, dtype=float))
             lattice = {} if delta is None else {"delta": delta, "correction": correction}
+            if backend != "Gordy":  # the tail expectations contain the Lugannani-Rice cdf
+                lattice["backend"] = "LR"
             x = np.asarray(self.ppf(levels, order=order, **lattice), dtype=float)
         xs = np.atleast_1d(np.asarray(x, dtype=float))
         offset = _saddle_point_offset(tail, delta, correction)
