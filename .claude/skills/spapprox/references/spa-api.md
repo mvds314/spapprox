@@ -766,11 +766,12 @@ for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan
 - Numerical derivatives of `g` are fourth-order central differences along the columns of the root
   of the tilted covariance matrix: about `2 k^2` calls of `g` per Hessian. About 20 ms per point for `k = 5`.
 - `_central_correction`: within 0.05 `std` of the centre `1/r - 1/q` is a cubic through four points.
-- A second constrained maximum: `_warn` (from `cdf`, `pdf`, `ppf`) looks at the nodes around each `w`.
-  `_others(node)` climbs (`_climb`, SLSQP, then `_newton(either_sign=True)`) from where the rays of
-  `_rays` cross `g = w`; `_weight(node)` is its tail probability over that of the node, cached, and over
-  `_weight_tol` (5%) gives a `RuntimeWarning`. The result itself is unchanged. First use costs a few
-  times the path; `starts=0` turns it off.
+- Several constrained maxima: `_others(node)` finds them at the nodes (`_search` climbs from where the
+  `_rays` cross `g = w`; `_follow` traces finds along the path), `_others_at(sol)` moves them to `w`.
+  `_combined_tail` adds the tails as half-spaces, without what they share (`_joint_tail`), or takes off
+  those where `lam` has the other sign; `_combined_pdf` is its derivative. `_Solution.capped` bounds
+  the eigenvalues of `B_T` at 0.25, as the tail is infinite at a fold; `_warn` / `_is_rough` warn there.
+  First use costs 2-5 s for `k = 5`, 10-20 s for `k = 14`; `starts=0` follows one maximum only.
 - Lognormal samples of 50 gave errors up
   to 0.05 for a correlation; normal samples of 15 at most 0.015, of 30 at most 0.005.
 

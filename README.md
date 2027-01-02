@@ -179,8 +179,8 @@ repeatedly, call `approx.fit_saddle_point_eqn()` first to tabulate the solution.
   approximation or, where that fails, by numerical integration (`backend="integrate"`).
 - **Smooth functions of several means** (`SmoothFunctionSaddlePointApprox`): the cdf and quantiles
   of `g(X)` for a random vector `X` of any dimension (DiCiccio, Martin and Young, 1994), e.g., the
-  bootstrap distribution of a correlation or a regression slope without resampling. It assumes
-  one most likely point per value of `g`, and warns when it finds a second one that matters.
+  bootstrap distribution of a correlation or a regression slope without resampling. Where
+  several points are about equally likely to give the same value of `g`, it adds them up.
 - **Quadratic forms in normal variables:** `quadratic_form` and `weighted_chi2`, with
   `imhof_sf`, Imhof's (1961) exact tail, as a reference.
 - **Shape of a gamma distribution** (`GammaShapeInference`): tests, confidence intervals and a
