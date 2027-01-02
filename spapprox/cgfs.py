@@ -4744,8 +4744,9 @@ def _finite_population_contour(x, n, t):
         total = g.real.sum()
         return g / total, np.log(total / M), q * e / factor, p / factor
 
-    q0 = n / N
-    log_p0 = probability(np.full(N, q0), np.full(N, 1 - q0), n * (1 - q0))[1]
+    # Computed as at the other t below, so that K(0) is exactly zero
+    q0, p0 = expit(alpha0), expit(-alpha0)
+    log_p0 = probability(np.full(N, q0), np.full(N, p0), np.full(N, q0 * p0).sum())[1]
     out = np.empty((5, len(t)))
     for i, ti in enumerate(t):
         y = ti * x

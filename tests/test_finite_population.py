@@ -77,7 +77,7 @@ def test_cumulants(N, n):
     cgf = spa.finite_population_sum(x, n)
     k1, k2, k3, k4 = _cumulants(x, n)
     sd = np.sqrt(k2)
-    assert cgf.K(0) == pytest.approx(0, abs=1e-14)
+    assert cgf.K(0) == pytest.approx(0, abs=1e-15)
     np.testing.assert_allclose([cgf.dK0, cgf.d2K0], [k1, k2], rtol=1e-11)
     np.testing.assert_allclose(
         [cgf.d3K0 / sd**3, cgf.d4K0 / sd**4], [k3 / sd**3, k4 / sd**4], atol=1e-9
