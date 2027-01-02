@@ -751,6 +751,24 @@ means (`multivariate_sample_mean`): the paper's `n` is then absorbed in the cgf.
   Broda and Kan's Table 2 (sleep data, a definite pair) between the exact `P(R<r)` and
   `P(R<=r)`; Bebu et al.'s generalized confidence intervals against Monte Carlo.
 
+## `SmoothFunctionSaddlePointApprox`
+
+`SmoothFunctionSaddlePointApprox(cgf, g, dg=None, d2g=None, support)`, `spa/smooth.py`: `P(g(X) <= w)`
+for a vector `X` of any dimension. Plan and math: `docs/smooth_function_cdf_plan.md`.
+
+- Works in standardized coordinates throughout: `s` with `t = _to_t @ s`, `X = E[X] + _from_y @ y` of
+  covariance `I`, and `w` as `(w - center) / std`, `std` the delta-method standard deviation. So no step
+  or tolerance depends on a unit.
+- `_nodes[side]` is the path of constrained maxima from the centre outwards, extended by `_extend`
+  when needed; `_solve(w)` starts from the last node before `w`. Nodes never depend on `w`, so the
+  order of calls doesn't matter. `_move` refuses jumps, `_solution` refuses anything but a constrained
+  maximum (`B_T` positive definite): `None`, hence NaN.
+- Numerical derivatives of `g` are fourth-order central differences along the columns of the root
+  of the tilted covariance matrix: about `2 k^2` calls of `g` per Hessian. About 20 ms per point for `k = 5`.
+- `_central_correction`: within 0.05 `std` of the centre `1/r - 1/q` is a cubic through four points.
+- Not noticed: a second constrained maximum (phase 3 of the plan). Lognormal samples of 50 gave errors up
+  to 0.05 for a correlation; normal samples of 15 at most 0.015, of 30 at most 0.005.
+
 ## Mixtures of approximations
 
 `MarginalSaddlePointApprox(cgf, g, g_inv, dg=None, d2g=None, support)`: Daniels and Young
