@@ -75,7 +75,7 @@ approximation classes, `Timer`, `ConditionalBootstrap`, `optimal_tilt`,
 `multinomial`, `bivariate_poisson`, `mixture`, `compound`, `compound_poisson`, `equilibrium`, `size_biased`, `truncated_cgf`,
 `discrete`, `creditrisk_plus`, `creditrisk_plus_tilted_mean`, `bernoulli_portfolio`,
 `bernoulli_portfolio_tilted_mean`, `univariate_empirical`,
-`univariate_sample_mean`, `multivariate_empirical`, `multivariate_sample_mean`, and
+`univariate_sample_mean`, `finite_population_sum` (sum of `n` values drawn without replacement), `multivariate_empirical`, `multivariate_sample_mean`, and
 `von_mises_cumulants` (four cumulants of a statistic from data, the input of `truncated_cgf`). The (asymmetric) generalized normal has no closed-form cgf except for
 shapes 1 and 2, and otherwise evaluates it by a fixed double exponential quadrature, vectorized over `t` (`_gn_half_line`, `_gn_tilted`); `truncated_gamma` does the same in `log y` (`_truncated_gamma_tilted`), as `hyp1f1` overflows, and its run time grows with `t`, and `beta` in `logit x` (`_beta_tilted`); `jensen_multivariate_gamma` has a non-linear
 domain, declared as its linear outer bound with `K` NaN beyond it. `multivariate_quadratic_form`
